@@ -340,6 +340,11 @@ enum UiCommand {
     SetAppearance {
         design: u8,
         theme: u16,
+        base_palette: Option<Box<storage::Palette>>,
+        #[serde(default)]
+        clear_base: bool,
+        #[serde(default)]
+        reset_colors: bool,
     },
     AppearancePanel {
         open: bool,
@@ -484,6 +489,7 @@ impl BrowserProxy {
 struct ToolbarState<'a> {
     settings_tab: bool,
     password_autosave: bool,
+    base_palette: &'a Option<storage::Palette>,
     saved_palettes: &'a std::collections::BTreeMap<String, storage::Palette>,
     service_panel: Option<&'static str>,
     sidebar: &'a layout::Sidebar,
@@ -1290,6 +1296,7 @@ impl Browser {
         let state = ToolbarState {
             settings_tab: url == storage::SETTINGS,
             service_panel: storage::service_panel(url),
+            base_palette: &self.data.base_palette,
             saved_palettes: &self.data.saved_palettes,
             password_autosave: self.data.password_autosave && !self.private_mode,
             sidebar: &self.data.sidebar,
@@ -2002,7 +2009,9 @@ impl Browser {
                     page.last_visible = now;
                 }
                 page.foreground = shown;
-                let _ = page.view.set_visible(shown && !self.appearance_open);
+                let _ = page.view.set_visible(
+                    shown && (!self.appearance_open || self.panel.as_deref() == Some("vpn")),
+                );
                 #[cfg(windows)]
                 {
                     page.idle_hint_approved = None;
@@ -2091,6 +2100,42 @@ impl Browser {
                 eprintln!("Navigation failed: {err}");
             }
         }
+    }
+
+    fn chrome_background(data: &BrowserData) -> (u8, u8, u8, u8) {
+        let prefs = data.display_customization();
+        let theme = usize::from(data.appearance.theme);
+        let palette = theme / 5;
+        let hue = [
+            155., 205., 265., 335., 35., 175., 235., 12., 85., 295., 215.,
+        ]
+        .get(palette)
+        .copied()
+        .unwrap_or_else(|| (palette.saturating_sub(11) as f64 * 360. / 55. + 0.7) % 360.);
+        let saturation = match palette {
+            10 => 0.06,
+            0..=9 => 0.24,
+            _ => (18 + (palette - 11) % 5 * 6) as f64 / 100.,
+        };
+        let light = [0.07_f64, 0.13, 0.97, 0.94, 0.][theme % 5];
+        let channel = |n: f64| {
+            let k = (n + hue / 30.) % 12.;
+            ((light - saturation * light.min(1. - light) * (k - 3.).min(9. - k).clamp(-1., 1.))
+                * 255.)
+                .round() as u8
+        };
+        let base = prefs
+            .background_color
+            .map(|rgb| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])
+            .unwrap_or_else(|| [channel(0.), channel(8.), channel(4.)]);
+        let rgb = prefs.palette[6].map_or(base, |rgba| {
+            let alpha = rgba & 255;
+            std::array::from_fn(|i| {
+                let fg = (rgba >> [24, 16, 8][i]) & 255;
+                ((fg * alpha + u32::from(base[i]) * (255 - alpha) + 127) / 255) as u8
+            })
+        });
+        (rgb[0], rgb[1], rgb[2], 255)
     }
 
     fn dark_theme(&self) -> bool {
@@ -3375,6 +3420,11 @@ impl Browser {
                 }
             }
             UiCommand::AppearancePanel { open, name } => {
+                if name.as_deref() == Some("vpn") {
+                    let _ = self
+                        .toolbar
+                        .set_background_color(Self::chrome_background(&self.data));
+                }
                 self.appearance_open = open;
                 self.panel = if open { name } else { None };
                 self.diagnostic_preview = None;
@@ -3397,11 +3447,38 @@ impl Browser {
                 self.resize();
                 self.sync_manager();
             }
-            UiCommand::SetAppearance { design, theme } => {
+            UiCommand::SetAppearance {
+                design,
+                theme,
+                base_palette,
+                clear_base,
+                reset_colors,
+            } => {
                 if design >= 30 || theme >= 330 {
                     return;
                 }
+                if let Some(base) = base_palette {
+                    if base.background_color.is_some_and(|v| v > 0xffffff)
+                        || base.accent.is_some_and(|v| v > 0xffffff)
+                    {
+                        return;
+                    }
+                    self.data.base_palette = Some(*base);
+                } else if clear_base {
+                    self.data.base_palette = None;
+                }
+                if reset_colors {
+                    self.data.customization.background_color = None;
+                    self.data.customization.accent = None;
+                    self.data.customization.palette = [None; 32];
+                    if let Some(id) = self.data.workspace.current {
+                        if let Some(space) = self.data.workspaces.get_mut(id) {
+                            space.display.accent = None;
+                        }
+                    }
+                }
                 self.data.appearance = storage::Appearance { design, theme };
+                self.sync_workspace_style();
                 self.persist();
                 self.sync_toolbar();
                 #[cfg(windows)]
@@ -3757,6 +3834,32 @@ impl Browser {
         ));
         let scale = self.window.scale_factor();
         let size = self.window.inner_size().to_logical::<f64>(scale);
+        #[cfg(windows)]
+        {
+            if self.panel.as_deref() == Some("vpn")
+                && storage::service_panel(self.current_url()).is_none()
+            {
+                let w = size.width - 2.0 * self.frame_inset();
+                let px = |value: f64| (value.max(0.0) * scale).round() as i32;
+                let clipped = windows_platform::popup_region(
+                    &self.toolbar,
+                    Some((
+                        px(w),
+                        px(self.content_top()),
+                        px((w - 570.0).max(10.0)),
+                        px(w - 10.0),
+                        px((self.content_top() + 440.0).min(self.toolbar_height())),
+                    )),
+                );
+                if clipped.is_ok() {
+                    self.vpn_clipped.set(true);
+                }
+            } else if self.vpn_clipped.get()
+                && windows_platform::popup_region(&self.toolbar, None).is_ok()
+            {
+                self.vpn_clipped.set(false);
+            }
+        }
         let _ = self.toolbar.set_bounds(physical_rect(
             self.frame_inset(),
             self.frame_inset(),
@@ -3779,27 +3882,6 @@ impl Browser {
         }
         #[cfg(windows)]
         {
-            if self.panel.as_deref() == Some("vpn") {
-                let w = size.width - 2.0 * self.frame_inset();
-                let px = |value: f64| (value.max(0.0) * scale).round() as i32;
-                let clipped = windows_platform::popup_region(
-                    &self.toolbar,
-                    Some((
-                        px(w),
-                        px(self.content_top()),
-                        px((w - 570.0).max(10.0)),
-                        px(w - 10.0),
-                        px((self.content_top() + 440.0).min(self.toolbar_height())),
-                    )),
-                );
-                if clipped.is_ok() {
-                    self.vpn_clipped.set(true);
-                }
-            } else if self.vpn_clipped.get()
-                && windows_platform::popup_region(&self.toolbar, None).is_ok()
-            {
-                self.vpn_clipped.set(false);
-            }
             let _ = windows_platform::raise(if self.appearance_open || self.suggestion_rows > 0 {
                 &self.toolbar
             } else {
@@ -4554,11 +4636,12 @@ fn create_browser(
     } else {
         concat!("LiteRust ", env!("CARGO_PKG_VERSION"))
     };
+    let chrome_background = Browser::chrome_background(&data);
     let mut builder = WindowBuilder::new()
         .with_maximized(true)
         .with_decorations(false)
         .with_visible(false)
-        .with_background_color((16, 20, 33, 255))
+        .with_background_color(chrome_background)
         .with_window_icon(
             tao::window::Icon::from_rgba(
                 include_bytes!("../packaging/default-icon.rgba").to_vec(),
@@ -4615,7 +4698,7 @@ fn create_browser(
     let toolbar_initial_document = std::cell::Cell::new(true);
     let toolbar = routed_builder(toolbar_builder, vpn_port)
         .with_visible(false)
-        .with_background_color((16, 20, 33, 255))
+        .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)
         .with_html(security::control_document(
@@ -4668,7 +4751,7 @@ fn create_browser(
     let dock_initial_document = std::cell::Cell::new(true);
     let dock = routed_builder(dock_builder, vpn_port)
         .with_visible(false)
-        .with_background_color((16, 20, 33, 255))
+        .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)
         .with_html(security::control_document(

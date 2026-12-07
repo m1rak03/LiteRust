@@ -355,6 +355,8 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut pinned_tab = 0;
     let mut idle_tab = 0;
     let mut settings_id = 0;
+    let mut vpn_tabs = Vec::new();
+    let mut vpn_active = 0;
     let mut pdf_result = None;
     let pdf_path = root.join("fixture-print.pdf");
     let renderer_continued = Arc::new(AtomicI32::new(0));
@@ -845,6 +847,22 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         return Err("PDF export failed or the page remained busy");
                     }
                 }
+                30 => {
+                    vpn_tabs = browser.data.tabs.iter().map(|t| t.id).collect();
+                    vpn_active = browser.active_id();
+                    browser.toolbar.evaluate_script("document.getElementById('vpn-toolbar').click()").map_err(|_| "VPN click failed")?;
+                }
+                31 if browser.panel.as_deref() == Some("vpn") => {
+                    if !browser.vpn_clipped.get() || browser.active_id() != vpn_active || !browser.data.tabs.iter().map(|t| t.id).eq(vpn_tabs.iter().copied()) {
+                        return Err("Opening VPN changed tabs or failed to clip the toolbar");
+                    }
+                    browser.toolbar.evaluate_script("document.getElementById('vpn-toolbar').click()").map_err(|_| "VPN close failed")?;
+                }
+                32 if !browser.appearance_open => {
+                    if browser.vpn_clipped.get() || browser.active_id() != vpn_active || !browser.data.tabs.iter().map(|t| t.id).eq(vpn_tabs.iter().copied()) {
+                        return Err("Closing VPN changed tabs or kept the toolbar clipped");
+                    }
+                }
                 _ => return Ok(false),
             }
             Ok(true)
@@ -854,7 +872,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = writeln!(log, "phase {stage}: true");
                 stage += 1;
                 since = Instant::now();
-                if stage == 30 {
+                if stage == 33 {
                     result = Ok(());
                     *flow = ControlFlow::Exit;
                 }

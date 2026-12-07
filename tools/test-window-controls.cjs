@@ -11,6 +11,10 @@ for(const width of [1280,690]){
  assert(await p.locator('#vpn,.vpn-connection,.power-orbit').evaluateAll(els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)));
 }
 await p.keyboard.press('Escape');assert(await p.locator('#vpn').isHidden());
+await p.locator('#vpn-toolbar').click();
+assert.equal(await p.locator('[id="vpn"]').count(),1);
+assert.equal(await p.locator('.vpn-connection').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+await p.locator('#vpn-toolbar').click();
 await p.locator('#vpn-toolbar').click();await p.keyboard.press('Control+t');assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:'shortcut',name:'new_tab'});
 await p.setContent(fs.readFileSync('ui/dock.html','utf8').replace('/* APPEARANCE_SCRIPT */',fs.readFileSync('ui/appearance.js','utf8')));await p.evaluate(()=>{window.sent=[];window.ipc={postMessage:x=>sent.push(JSON.parse(x))};});for(const action of ['new_tab','duplicate_tab','print_page','new_private_window']){await p.locator(`[data-action=${action}]`).click();assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action});}
 assert.deepEqual(errors,[]);console.log('PASS: compact account, window controls and drag, settings categories/search, isolated tools, Ctrl+T from VPN, dock actions');}finally{await b.close();}})().catch(e=>{console.error(e);process.exit(1)});

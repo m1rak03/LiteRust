@@ -66,7 +66,7 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 @media(max-width:800px){.settings-cards{grid-template-columns:1fr}.vpn-grid{grid-template-columns:1fr}.hub-panel{padding:16px}#profile-account{width:140px}}
 
 #vpn.vpn-workspace{padding:0;display:grid;grid-template-columns:minmax(290px,48%) 1fr;overflow:hidden}.vpn-servers{padding:22px 24px 0;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}.vpn-title{display:flex;align-items:center;justify-content:space-between}.vpn-title h2{font-size:25px;margin:6px 0 18px;letter-spacing:-.4px}.vpn-title>button{font-size:24px;padding:2px 10px}.server-search{display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--radius);padding:0 12px;height:40px;flex-shrink:0;background:var(--surface);margin-bottom:16px}.server-search input{width:100%;background:none;border:0;outline:none;color:var(--text);padding:10px 0;font:13px Segoe UI}.server-search span{font-size:24px;color:var(--muted)}.server-group{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius) var(--radius) 0 0}.server-group small{font-size:10px;margin-top:5px}.group-badge{color:var(--accent);font-size:9px;letter-spacing:1px;border:1px solid var(--line);padding:4px 6px;border-radius:5px}#vpn-server-list{overflow:auto;min-height:0;flex:1;scrollbar-width:thin}.server-row{width:100%;display:flex;align-items:center;gap:12px;text-align:left;border-radius:0!important;border:1px solid var(--line)!important;border-top:0!important;padding:13px 14px!important;margin:0!important;background:var(--bg)!important;min-height:62px}.server-row.selected{background:var(--surface)!important;box-shadow:inset 3px 0 var(--accent)}.server-avatar{width:28px;height:28px;display:grid;place-items:center;border-radius:50%;background:var(--surface);color:var(--accent);flex-shrink:0;font-size:18px}.server-copy{flex:1;min-width:0}.server-copy strong{display:block;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.server-copy small{font-size:9px;text-transform:uppercase;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}.server-chevron{color:var(--muted)}.vpn-list-footer{padding:12px 0;font-size:10px;color:var(--muted)}.vpn-empty{padding:32px 15px;text-align:center;color:var(--muted);line-height:1.8;font-size:13px}
-.vpn-connection{position:relative;display:flex;flex-direction:column;align-items:center;padding:20px 26px 12px;overflow:auto;background:linear-gradient(135deg,transparent 50%,color-mix(in srgb,var(--surface) 35%,transparent) 50%),linear-gradient(35deg,var(--bg) 60%,var(--surface))}.vpn-mode-row{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}.vpn-mode{background:var(--surface);border:1px solid var(--line);font-size:11px;padding:9px 14px;border-radius:8px;color:var(--muted);flex:1}.vpn-close{font-size:20px!important;padding:2px 10px!important}.power-orbit{margin:20px 0 6px;flex-shrink:0;width:174px;height:174px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:50%;box-shadow:inset 0 0 0 16px color-mix(in srgb,var(--surface) 65%,transparent)}#vpn-power{width:132px;height:132px;border-radius:50%;border:2px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:var(--bg);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 12%,transparent);padding:8px}.power-icon{font-size:35px;color:var(--accent);line-height:1}#vpn-power strong{font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-top:6px}#vpn-power-label{font-size:10px;color:var(--muted)}#vpn-power.running{border-color:var(--accent)}.connection-note{font-size:10px!important;text-align:center;max-width:300px;min-height:28px;margin:3px 0!important}.selected-server{margin-top:auto;padding-top:8px;width:100%;max-width:290px;text-align:center}.selected-symbol{font-size:28px;color:var(--accent)}.selected-server h3{font-size:15px;font-weight:500;margin:5px 0}.selected-server>p{font-size:9px!important;text-transform:uppercase;margin:3px 0 8px!important}.selected-server select{max-width:100%;font-size:11px;padding:6px 10px}#vpn-probe{width:100%;margin-top:12px;color:var(--bg);background:var(--accent);border-color:var(--accent);font-size:12px;padding:8px}#vpn-probe-result{font-size:10px;margin-top:7px;color:var(--muted)}.vpn-connection .vpn-actions{display:none}.connection-footnote{font-size:9px!important;text-align:center;max-width:330px;margin:10px 0 0!important;color:var(--muted)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.vpn-connection{position:relative;display:flex;flex-direction:column;align-items:center;padding:20px 26px 12px;overflow:auto;background:transparent}.vpn-mode-row{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}.vpn-mode{background:var(--surface);border:1px solid var(--line);font-size:11px;padding:9px 14px;border-radius:8px;color:var(--muted);flex:1}.vpn-close{font-size:20px!important;padding:2px 10px!important}.power-orbit{margin:20px 0 6px;flex-shrink:0;width:174px;height:174px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:50%;box-shadow:inset 0 0 0 16px color-mix(in srgb,var(--surface) 65%,transparent)}#vpn-power{width:132px;height:132px;border-radius:50%;border:2px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:var(--bg);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 12%,transparent);padding:8px}.power-icon{font-size:35px;color:var(--accent);line-height:1}#vpn-power strong{font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-top:6px}#vpn-power-label{font-size:10px;color:var(--muted)}#vpn-power.running{border-color:var(--accent)}.connection-note{font-size:10px!important;text-align:center;max-width:300px;min-height:28px;margin:3px 0!important}.selected-server{margin-top:auto;padding-top:8px;width:100%;max-width:290px;text-align:center}.selected-symbol{font-size:28px;color:var(--accent)}.selected-server h3{font-size:15px;font-weight:500;margin:5px 0}.selected-server>p{font-size:9px!important;text-transform:uppercase;margin:3px 0 8px!important}.selected-server select{max-width:100%;font-size:11px;padding:6px 10px}#vpn-probe{width:100%;margin-top:12px;color:var(--bg);background:var(--accent);border-color:var(--accent);font-size:12px;padding:8px}#vpn-probe-result{font-size:10px;margin-top:7px;color:var(--muted)}.vpn-connection .vpn-actions{display:none}.connection-footnote{font-size:9px!important;text-align:center;max-width:330px;margin:10px 0 0!important;color:var(--muted)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #vpn-import-dialog{position:absolute;inset:0;z-index:10;background:#0008;display:grid;place-items:center;padding:18px}.import-sheet{width:min(500px,100%);max-height:100%;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);padding:22px;background:var(--bg);box-shadow:0 20px 60px #0005}.import-sheet label{display:block;font-size:12px;margin:12px 0 8px}.import-sheet select{width:100%}.import-sheet small{font-size:10px}.import-sheet h3{font-size:20px;margin:0}
 @media(max-width:750px){#vpn.vpn-workspace{grid-template-columns:45% 55%}.vpn-servers{padding:16px 12px 0}.vpn-connection{padding:12px}.power-orbit{width:140px;height:140px;margin-top:12px}#vpn-power{width:110px;height:110px}.vpn-title h2{font-size:21px}.server-row{padding:10px 8px!important;gap:7px}.server-avatar{width:22px}.selected-server{padding-top:4px}.vpn-mode{font-size:9px;padding:7px}.selected-symbol{display:none}}
 
@@ -199,7 +199,8 @@ body.split-active{--page-start:172px}
 #resource-metrics dd{margin:0;max-width:120px;text-align:right;font-variant-numeric:tabular-nums;}
 #vpn.vpn-workspace{inset-inline:auto 10px;width:min(560px,calc(100% - 20px));bottom:auto;height:min(440px,calc(100vh - 110px));box-sizing:border-box;overflow:auto;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--line);border-radius:14px}
 #vpn .vpn-servers,#vpn .vpn-connection{min-width:0;padding:12px}#vpn .power-orbit{width:112px;height:112px;margin:8px auto}
-#vpn.vpn-workspace{grid-template-rows:minmax(0,1fr);overflow:hidden;top:var(--page-start,108px)}
+#theme-color-choice{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);padding:18px}#theme-color-choice .color-actions{display:flex;gap:8px;flex-wrap:wrap}
+#vpn.vpn-workspace{background:var(--bg);animation:none;z-index:2;grid-template-rows:minmax(0,1fr);overflow:hidden;top:var(--page-start,108px)}
 #vpn .vpn-connection{min-height:0;overflow-y:auto;scrollbar-width:thin}
 #vpn .vpn-mode{min-width:0}
 #vpn .vpn-mode select{width:100%;min-width:0;box-sizing:border-box}
@@ -289,7 +290,9 @@ body.split-active{--page-start:172px}
 <section id="appearance" hidden aria-label="Оформление">
   <div class="panel-heading"><div><span class="eyebrow">ВАШ LITERUST</span><h2>Пространство по вкусу</h2></div><button id="close-appearance" aria-label="Закрыть оформление">Готово ✓</button></div>
   <p class="appearance-intro">Сначала выберите характер интерфейса, затем — палитру. Все стили сочетаются с тёмными и светлыми темами.</p><div class="preset-row" id="presets"></div><h3 class="catalog-label">Форма вкладок <span>30 вариантов</span></h3><div id="designs" aria-label="30 стилей вкладок"></div>
-  <div class="theme-heading"><label>Фон / Background <input type="color" id="palette-background"></label><label>Акцент / Accent <input type="color" id="palette-accent"></label></div><details id="my-palettes"><summary>Мои палитры / My palettes</summary><select id="palette-list" aria-label="Сохранённые палитры"></select>
+  <div class="theme-heading"><label>Фон / Background <input type="color" id="palette-background"></label><label>Акцент / Accent <input type="color" id="palette-accent"></label><button id="reset-user-colors" type="button">Сбросить мои цвета</button></div>
+<dialog id="theme-color-choice" aria-labelledby="theme-choice-title"><h3 id="theme-choice-title">Применить новую тему</h3>
+<div class="color-actions"><button type="button" value="keep">Сохранить мои цвета</button><button type="button" value="reset">Сбросить мои цвета</button></div></dialog><details id="my-palettes"><summary>Мои палитры / My palettes</summary><select id="palette-list" aria-label="Сохранённые палитры"></select>
 <input id="palette-name" maxlength="40" aria-label="Название палитры"><button id="palette-save">Сохранить</button><button id="palette-use">Выбрать</button><button id="palette-delete">Удалить</button><button id="palette-undo">Отменить</button><button id="palette-export">Экспорт JSON</button><label>Импорт JSON <input type="file" accept=".json" id="palette-import"></label></details><details id="palette-editor"><summary>Расширенные цвета / Advanced colors</summary><div id="palette-rows"></div></details><details><summary>Готовые темы / Presets</summary><div class="theme-heading"><h3>330 тем</h3><input id="theme-search" type="search" placeholder="Название темы" aria-label="Поиск темы"><label>Показать <select id="theme-filter"><option value="all">Все темы</option><option value="dark">Тёмные</option><option value="light">Светлые</option><option value="contrast">Контрастные</option></select></label></div>
   <div id="themes" aria-label="Цветовые темы"></div></details>
   <p class="panel-note">Выбор сохраняется автоматически · Оформление панели и внутренних страниц</p>
@@ -978,7 +981,7 @@ function render(){
   vpnButton.title=state.vpn_running?'VPN включён':state.vpn_enabled?'VPN остановлен':'VPN выключен';
   const prefs={...window.customizationDefaults,...state.customization};
   const activeSpace=workspaceFor(state.current_workspace);
-  const display={...prefs,accent:activeSpace?.display?.accent??prefs.accent,
+  const display={...prefs,...resolvedColors(prefs),accent:activeSpace?.display?.accent??prefs.accent??state.base_palette?.accent??null,
     compact_tabs:activeSpace?.display?.compact_tabs??prefs.compact_tabs};
   renderWorkspaces(activeSpace);
   document.body.classList.toggle('motion-off',!prefs.animations);document.body.classList.toggle('compact-tabs',display.compact_tabs);
@@ -996,9 +999,9 @@ function render(){
   window.applyCustomization(display);
   for(const key of ['font_size','corner_radius','shortcut_count','home_layout','wallpaper_blur']){const el=document.getElementById('pref-'+key);if(document.activeElement!==el)el.value=prefs[key];}
   document.getElementById('pref-custom_accent').checked=prefs.accent!==null;
-  document.getElementById('palette-background').value='#'+(prefs.background_color??0x101421).toString(16).padStart(6,'0');
-  document.getElementById('palette-accent').value='#'+(prefs.accent??0xb5a2ff).toString(16).padStart(6,'0');
-  document.getElementById('pref-accent').value='#'+(prefs.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  document.getElementById('palette-background').value='#'+(display.background_color??0x101421).toString(16).padStart(6,'0');
+  document.getElementById('palette-accent').value='#'+(display.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  document.getElementById('pref-accent').value='#'+(display.accent??0xb5a2ff).toString(16).padStart(6,'0');
   renderBrowserSettings();
   updateAppearanceSelection();
   updateHub();
@@ -1295,9 +1298,10 @@ window.openPanel=name=>{
   const current=servicePanel(state);
   if(name&&serviceCommands[name]&&name!==current&&typeof state.settings_tab==='boolean'){send(serviceCommands[name]);return;}
   if(!name&&current)name=current;
+  if(name!=='appearance'&&colorChoice.open)colorChoice.close();
   panelName=name;closeTabGroupMenu();clearSuggestions();
   if(typeof cancelShortcutRecording==='function')cancelShortcutRecording();
-  for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','bookmarks-manager','downloads-manager','workspaces'])document.getElementById(id).hidden=id!==name;
+  for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','bookmarks-manager','downloads-manager','workspaces'])document.getElementById(id).hidden=id!==name&&!(name==='vpn'&&id===current);
   menu.classList.remove('open');send('appearance_panel',['settings','bookmarks-manager','downloads-manager','workspaces','tools','vpn'].includes(name)?{open:true,name}:{open:Boolean(name)});
   if(name==='tools'){renderToolsTabs();renderToolPreferences();renderNotes();}
   else resetTranslation();
@@ -1823,13 +1827,40 @@ document.getElementById('vpn-connect').onclick=()=>applyVpn(true);
 document.getElementById('vpn-disconnect').onclick=()=>applyVpn(false);
 document.getElementById('show-appearance').onclick=()=>setAppearanceOpen(true);
 document.getElementById('close-appearance').onclick=()=>setAppearanceOpen(false);
-window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!appearance.hidden)setAppearanceOpen(false);});
-function chooseAppearance(extra){
- if('theme' in extra && (state.customization?.background_color!=null || state.customization?.accent!=null || state.customization?.palette?.some(color=>color!=null))){
-   state.customization={...state.customization,background_color:null,accent:null,palette:Array(32).fill(null)};
-   window.applyCustomization(state.customization);send('set_customization',{value:state.customization});
- }
-state.appearance={design:0,theme:0,...state.appearance,...extra};window.applyAppearance(state.appearance);updateAppearanceSelection();send('set_appearance',state.appearance);}
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!appearance.hidden&&!colorChoice.open)setAppearanceOpen(false);});
+function resolvedColors(prefs){
+  const base=state.base_palette;
+  return {background_color:prefs.background_color??base?.background_color??null,accent:prefs.accent??base?.accent??null,
+    palette:Array.from({length:32},(_,i)=>prefs.palette?.[i]??base?.palette?.[i]??null)};
+}
+const colorChoice=document.getElementById('theme-color-choice');
+for(const button of colorChoice.querySelectorAll('button'))button.onclick=()=>colorChoice.close(button.value);
+function chooseAppearance(extra,base=null,resetOnly=false){
+  const colors=currentColors(),space=workspaceFor(state.current_workspace);
+  const hasColors=colors.background_color!=null||colors.accent!=null||colors.palette.some(v=>v!=null)||space?.display?.accent!=null;
+  const changeBase=base!==null||('theme' in extra&&(extra.theme!==state.appearance?.theme||state.base_palette));
+  function apply(reset){
+    const options={};
+    if(changeBase||reset)rememberColors();
+    if(changeBase){
+      if(base){options.base_palette=base;state.base_palette=base;}
+      else if(state.base_palette){options.clear_base=true;state.base_palette=null;}
+    }
+    if(reset){
+      options.reset_colors=true;
+      state.customization={...state.customization,background_color:null,accent:null,palette:Array(32).fill(null)};
+      if(space?.display)space.display.accent=null;
+    }
+    state.appearance={design:0,theme:0,...state.appearance,...extra};
+    render();updatePaletteRows();send('set_appearance',{...state.appearance,...options});
+  }
+  if(hasColors&&changeBase&&!resetOnly){
+    colorChoice.returnValue='';
+    colorChoice.onclose=()=>{if(colorChoice.returnValue==='keep'||colorChoice.returnValue==='reset')apply(colorChoice.returnValue==='reset');};
+    colorChoice.showModal();
+  }else apply(resetOnly);
+}
+document.getElementById('reset-user-colors').onclick=()=>chooseAppearance({},null,true);
 for(const [design,theme,name] of [[0,10,'Орбита'],[1,52,'Минимализм'],[2,12,'Студия'],[3,53,'Классика'],[4,50,'Терминал']]){const b=document.createElement('button');b.className='preset';b.textContent=name;b.onclick=()=>chooseAppearance({design,theme});document.getElementById('presets').append(b);}
 const previewStyle=document.createElement('style');previewStyle.textContent=window.designPreviewCSS;document.head.append(previewStyle);
 window.appearanceDesigns.forEach((name,design)=>{
@@ -1874,7 +1905,7 @@ function currentColors(){
  const c=state.customization||{};
  return {background_color:c.background_color??null,accent:c.accent??null,palette:Array.from({length:32},(_,i)=>c.palette?.[i]??null)};
 }
-function rememberColors(){previousColors.push(currentColors());if(previousColors.length>20)previousColors.shift();}
+function rememberColors(){previousColors.push({colors:currentColors(),base:state.base_palette??null,appearance:{...state.appearance}});if(previousColors.length>20)previousColors.shift();}
 function applyColors(colors,remember=true){
  if(remember)rememberColors();
  state.customization={...state.customization,...colors};
@@ -1891,13 +1922,18 @@ document.getElementById('my-palettes').ontoggle=listPalettes;
 document.getElementById('palette-save').onclick=()=>{
  const name=document.getElementById('palette-name').value.trim();if(!name||state.private_mode)return;
  if(Object.hasOwn(state.saved_palettes||{},name)&&!confirm('Заменить сохранённую палитру?'))return;
- send('save_palette',{name,value:currentColors()});
+ send('save_palette',{name,value:resolvedColors(currentColors())});
 };
-document.getElementById('palette-use').onclick=()=>{const colors=state.saved_palettes?.[paletteList.value];if(colors)applyColors(colors);};
+document.getElementById('palette-use').onclick=()=>{const colors=state.saved_palettes?.[paletteList.value];if(colors)chooseAppearance({},colors);};
 document.getElementById('palette-delete').onclick=()=>{if(paletteList.value&&confirm('Удалить палитру?'))send('save_palette',{name:paletteList.value,value:null});};
-document.getElementById('palette-undo').onclick=()=>{if(previousColors.length)applyColors(previousColors.pop(),false);};
+document.getElementById('palette-undo').onclick=()=>{
+  const previous=previousColors.pop();if(!previous)return;
+  state.base_palette=previous.base;state.appearance=previous.appearance;
+  send('set_appearance',{...previous.appearance,...(previous.base?{base_palette:previous.base}:{clear_base:true})});
+  applyColors(previous.colors,false);
+};
 document.getElementById('palette-export').onclick=()=>{
- const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(currentColors(),null,2)],{type:'application/json'}));
+ const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(resolvedColors(currentColors()),null,2)],{type:'application/json'}));
  a.href=url;a.download='literust-theme.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
 document.getElementById('palette-import').onchange=async e=>{
@@ -1907,7 +1943,7 @@ document.getElementById('palette-import').onchange=async e=>{
   const data=JSON.parse(await file.text());
   const valid=(v,max)=>v===null||(Number.isInteger(v)&&v>=0&&v<=max);
   if(!data||!Array.isArray(data.palette)||data.palette.length!==32||!data.palette.every(v=>valid(v,0xffffffff))||!valid(data.background_color,0xffffff)||!valid(data.accent,0xffffff))throw Error();
-  applyColors({background_color:data.background_color,accent:data.accent,palette:data.palette});
+  chooseAppearance({},{background_color:data.background_color,accent:data.accent,palette:data.palette});
  }catch{window.browserNotice('Некорректный файл палитры');}
 };
 function updatePaletteRows(){
@@ -1922,7 +1958,7 @@ function setPaletteSlot(index,value,save){
   const palette=Array.from({length:32},(_,i)=>state.customization?.palette?.[i]??null);
   palette[index]=value;
   const prefs={...state.customization,palette};
-  window.applyCustomization(prefs);
+  window.applyCustomization({...prefs,...resolvedColors(prefs)});
   if(save){rememberColors();state.customization=prefs;updatePaletteRows();send('set_customization',{value:prefs});}
 }
 for(const [index,[label]] of window.paletteSlots.entries()){
@@ -1939,7 +1975,8 @@ document.getElementById('palette-editor').ontoggle=updatePaletteRows;
 for(const id of ['palette-background','palette-accent']){
   document.getElementById(id).oninput=e=>{
     const key=id==='palette-background'?'background_color':'accent';
-    window.applyCustomization({...state.customization,[key]:parseInt(e.target.value.slice(1),16)});
+    const draft={...state.customization,[key]:parseInt(e.target.value.slice(1),16)};
+    window.applyCustomization({...draft,...resolvedColors(draft)});
   };
   document.getElementById(id).onchange=e=>{
     const key=id==='palette-background'?'background_color':'accent';

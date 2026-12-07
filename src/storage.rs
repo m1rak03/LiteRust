@@ -565,6 +565,8 @@ pub struct ProfileData {
     pub app_icon_rgba: String,
     #[serde(default)]
     pub password_autosave: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_palette: Option<Palette>,
     pub saved_palettes: std::collections::BTreeMap<String, Palette>,
     pub customization: Customization,
     pub browser_settings: BrowserSettings,
@@ -609,6 +611,7 @@ impl Default for ProfileData {
             custom_icons: std::collections::BTreeMap::new(),
             app_icon_rgba: String::new(),
             password_autosave: false,
+            base_palette: None,
             saved_palettes: Default::default(),
             customization: Customization::default(),
             browser_settings: BrowserSettings::default(),
@@ -660,6 +663,14 @@ impl BrowserData {
 
     pub fn display_customization(&self) -> Customization {
         let mut customization = self.customization;
+        if let Some(base) = &self.base_palette {
+            customization.background_color =
+                customization.background_color.or(base.background_color);
+            customization.accent = customization.accent.or(base.accent);
+            for (color, fallback) in customization.palette.iter_mut().zip(base.palette) {
+                *color = color.or(fallback);
+            }
+        }
         if let Some(space) = self.active_workspace() {
             customization.accent = space.display.accent.or(customization.accent);
             customization.compact_tabs = space
@@ -1191,6 +1202,38 @@ pub fn escape_html(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_colors_remain_overrides_above_the_selected_palette() {
+        let mut slots = [None; 32];
+        slots[8] = Some(0x123456ff_u32);
+        let legacy = serde_json::json!({
+            "appearance":{"design":2,"theme":12},
+            "customization":{"accent":0xabcdef,"palette":slots,"font_size":16}
+        });
+        let mut data: BrowserData = serde_json::from_value(legacy).unwrap();
+        assert!(data.base_palette.is_none());
+        let mut palette = [None; 32];
+        palette[8] = Some(0x112233ff);
+        palette[9] = Some(0x998877ff);
+        data.base_palette = Some(Palette {
+            accent: Some(0),
+            background_color: Some(0xfafafa),
+            palette,
+        });
+        let mut restored: BrowserData =
+            serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let effective = restored.display_customization();
+        assert_eq!(effective.accent, Some(0xabcdef));
+        assert_eq!(effective.background_color, Some(0xfafafa));
+        assert_eq!(effective.palette[8], slots[8]);
+        assert_eq!(effective.palette[9], palette[9]);
+        restored.customization.accent = None;
+        restored.customization.palette = [None; 32];
+        assert_eq!(restored.display_customization().accent, Some(0));
+        assert_eq!(restored.display_customization().palette, palette);
+        assert_eq!(restored.customization.font_size, 16);
+        assert_eq!(restored.appearance.theme, 12);
+    }
     use super::*;
     #[test]
     fn unrecoverable_profile_is_not_silently_reset() {
