@@ -2091,7 +2091,32 @@ document.getElementById('local-profile-create').onclick=()=>{const name=document
 document.getElementById('local-profile-rename').onclick=()=>{const p=currentLocalProfile();send('profile_update',{id:p.id,name:document.getElementById('local-profile-name').value.trim(),avatar:p.avatar||''});};
 document.getElementById('local-profile-avatar-reset').onclick=()=>{const p=currentLocalProfile();send('profile_update',{id:p.id,name:p.name,avatar:''});};
 document.getElementById('local-profile-settings').onclick=()=>window.openPanel('settings');
-document.getElementById('local-profile-avatar').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;const status=document.getElementById('local-profile-status');if(file.size>5*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){status.textContent='PNG, JPEG или WebP до 5 МБ';return;}try{const bitmap=await createImageBitmap(file);const canvas=document.createElement('canvas');canvas.width=96;canvas.height=96;const ctx=canvas.getContext('2d'),side=Math.min(bitmap.width,bitmap.height);ctx.drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,96,96);bitmap.close();const p=currentLocalProfile();send('profile_update',{id:p.id,name:p.name,avatar:canvas.toDataURL('image/png')});}catch{status.textContent='Не удалось прочитать изображение';}};
+document.getElementById('local-profile-avatar').onchange=async e=>{
+ const file=e.target.files?.[0];
+ e.target.value='';
+ if(!file)return;
+ const status=document.getElementById('local-profile-status');
+ if(file.size>5*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){
+   status.textContent='PNG, JPEG или WebP до 5 МБ';
+   return;
+ }
+ status.textContent='';
+ let bitmap;
+ try{
+   bitmap=await createImageBitmap(file);
+   const canvas=document.createElement('canvas');
+   // Profile storage and the new tab page both use icons::png_bytes.
+   canvas.width=canvas.height=64;
+   const side=Math.min(bitmap.width,bitmap.height);
+   canvas.getContext('2d').drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,canvas.width,canvas.height);
+   const p=currentLocalProfile();
+   send('profile_update',{id:p.id,name:p.name,avatar:canvas.toDataURL('image/png')});
+ }catch{
+   status.textContent='Не удалось прочитать изображение';
+ }finally{
+   bitmap?.close();
+ }
+};
 renderLocalProfiles();
 
 
