@@ -919,3 +919,17 @@ Google Password Manager открывается во вкладке LiteRust на
 Применить новую тему	Apply new theme
 Сохранить мои цвета	Keep my colors
 Сбросить мои цвета	Reset my colors
+Вернуть цвета темы	Restore theme colors
+Какие цвета использовать? Сохранённые палитры останутся в списке.	Which colors should be used? Your saved palettes will remain available.
+Использовать цвета темы	Use theme colors
+Поиск и подсказки	Search and suggestions
+Подсказки поисковика при вводе	Show suggestions from my search engine as I type
+В адресной строке и на главной доступны локальные подсказки. Если включить этот параметр, текст от трёх символов будет передаваться выбранному поисковику до нажатия Enter. В приватном окне эта функция отключена.	Local suggestions are available in both search boxes. If enabled, text of three or more characters is sent to your search engine before you press Enter. This feature is off in private windows.
+Принтер	Printer
+Выбор принтера, страниц и числа копий в окне печати Windows.	Select a printer, pages and copies in the Windows print dialog.
+Сохранение в PDF	Save as PDF
+Схема листа	Page layout
+мм	mm
+Очистить вычисление	Clear calculation
+Сменить знак	Change sign
+Удалить цифру	Delete digit

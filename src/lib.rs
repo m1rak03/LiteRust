@@ -10,6 +10,7 @@ pub mod notes;
 pub mod omnibox;
 pub mod page_tools;
 pub mod profile;
+pub mod search_hints;
 pub mod security;
 pub mod storage;
 pub mod vpn;

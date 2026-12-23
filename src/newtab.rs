@@ -82,21 +82,9 @@ fn render_localized(
             url: b.url.clone(),
         })
         .collect();
-    let suggestions: Vec<_> = if private_mode {
-        Vec::new()
-    } else {
-        crate::navigation::suggestion_candidates(data)
-            .filter(|entry| entry.title.len() + entry.url.len() <= 512)
-            .take(80)
-            .collect()
-    };
     let template = START_PAGE.replace("/* HOME_SCRIPT */", include_str!("../ui/home-editor.js"));
     crate::i18n::template(&template, language)
         .replace("__LOCALE__", language.pick("ru-RU", "en-US"))
-        .replace(
-            "__HOME_SUGGESTIONS__",
-            &crate::home::script_json(&suggestions),
-        )
         .replace("__HOME_JSON__", &crate::home::script_json(&home))
         .replace("__BOOKMARKS_JSON__", &crate::home::script_json(&bookmarks))
         .replace(
@@ -203,7 +191,8 @@ mod tests {
         assert!(normal.contains("lang=\"en\""));
         assert!(normal.contains("<title>New tab</title>"));
         assert!(normal.contains("Настройки"));
-        assert!(normal.contains("https://history.example/"));
+        // History is now queried on demand, never embedded in home HTML.
+        assert!(!normal.contains("https://history.example/"));
         assert!(!render(&data, true).contains("https://history.example/"));
     }
 

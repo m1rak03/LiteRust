@@ -581,6 +581,8 @@ pub struct ProfileData {
     pub account_prompt_seen: bool,
     pub account_prompt_always: bool,
     pub search_engine: crate::navigation::SearchEngine,
+    #[serde(default)]
+    pub online_suggestions: bool,
     pub appearance: Appearance,
     pub dock_position: crate::layout::DockPosition,
     pub bookmarks: Vec<Bookmark>,
@@ -622,6 +624,7 @@ impl Default for ProfileData {
             hidden_tools: Vec::new(),
             account_prompt_seen: false,
             account_prompt_always: false,
+            online_suggestions: false,
             search_engine: crate::navigation::SearchEngine::default(),
             appearance: Appearance::default(),
             dock_position: crate::layout::DockPosition::default(),
@@ -659,6 +662,19 @@ impl BrowserData {
         self.active_workspace()
             .and_then(|workspace| workspace.home.as_deref())
             .or(self.home.as_ref())
+    }
+
+    /// Clear active overrides without deleting the user's saved palettes.
+    pub fn reset_colors(&mut self) {
+        self.base_palette = None;
+        self.customization.background_color = None;
+        self.customization.accent = None;
+        self.customization.palette = [None; 32];
+        if let Some(id) = self.workspace.current {
+            if let Some(space) = self.workspaces.get_mut(id) {
+                space.display.accent = None;
+            }
+        }
     }
 
     pub fn display_customization(&self) -> Customization {
@@ -1234,6 +1250,34 @@ mod tests {
         assert_eq!(restored.customization.font_size, 16);
         assert_eq!(restored.appearance.theme, 12);
     }
+    #[test]
+    fn reset_removes_the_base_and_overrides_even_after_reopening() {
+        let mut data = BrowserData::default();
+        let palette = Palette {
+            background_color: Some(0x223344),
+            accent: Some(0),
+            palette: [Some(0xabcdef80); 32],
+        };
+        data.saved_palettes.insert("Night".into(), palette.clone());
+        data.base_palette = Some(palette);
+        data.appearance.theme = 42;
+        data.customization.accent = Some(0x459923);
+        data.customization.background_color = Some(0xffffff);
+        data.customization.palette[2] = Some(0x101010ff);
+        data.customization.font_size = 16;
+        data.reset_colors();
+        let reopened: BrowserData =
+            serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let colors = reopened.display_customization();
+        assert_eq!(colors.background_color, None);
+        assert_eq!(colors.accent, None);
+        assert_eq!(colors.palette, [None; 32]);
+        assert_eq!(colors.font_size, 16);
+        assert_eq!(reopened.appearance.theme, 42);
+        assert!(reopened.base_palette.is_none());
+        assert_eq!(reopened.saved_palettes["Night"].accent, Some(0));
+    }
+
     use super::*;
     #[test]
     fn unrecoverable_profile_is_not_silently_reset() {

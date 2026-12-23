@@ -9,6 +9,7 @@ use literust_browser::{
 };
 mod browser_diagnostics;
 mod browser_resources;
+mod browser_suggestions;
 mod startup_trace;
 use startup_trace::Phase as StartupPhase;
 #[cfg(windows)]
@@ -232,6 +233,16 @@ enum UiCommand {
         #[serde(default)]
         layout: PdfLayout,
     },
+    HomeSuggest {
+        query: String,
+        request: u32,
+    },
+    HomeSearch {
+        query: String,
+    },
+    SetOnlineSuggestions {
+        enabled: bool,
+    },
     Suggest {
         query: String,
         request: u32,
@@ -381,6 +392,7 @@ enum AppEvent {
     #[cfg(windows)]
     ExternalUrl(String),
     InitializePages,
+    SuggestionsReady(Vec<String>),
     InternalCommand {
         tab_id: u64,
         generation: u64,
@@ -508,6 +520,7 @@ struct ToolbarState<'a> {
     customization: storage::Customization,
     browser_settings: storage::BrowserSettings,
     search_engine: literust_browser::navigation::SearchEngine,
+    online_suggestions: bool,
     tabs: Vec<TabSummary<'a>>,
     tab_groups: &'a [tab_groups::TabGroup],
     split: Option<SplitSummary<'a>>,
@@ -615,6 +628,7 @@ struct Browser {
     dock_expanded: bool,
     dock_peek: bool,
     suggestion_rows: u8,
+    suggestions: browser_suggestions::Requests,
     panel: Option<String>,
     dock_state_cache: std::cell::RefCell<String>,
     toolbar_state_cache: std::cell::RefCell<String>,
@@ -702,6 +716,7 @@ impl Browser {
             dock_expanded: false,
             dock_peek: false,
             suggestion_rows: 0,
+            suggestions: Default::default(),
             panel: None,
             dock_state_cache: std::cell::RefCell::new(String::new()),
             toolbar_state_cache: Default::default(),
@@ -1376,6 +1391,7 @@ impl Browser {
             browser_settings: self.data.browser_settings.clone(),
             appearance: self.data.appearance,
             search_engine: self.data.search_engine,
+            online_suggestions: self.data.online_suggestions && !self.private_mode,
             dock_position: self.data.dock_position,
             vpn_enabled: self.vpn_vault.enabled,
             vpn_system_scope: self.vpn_vault.system_scope,
@@ -1788,7 +1804,10 @@ impl Browser {
                             if let Ok(command) = serde_json::from_str::<UiCommand>(&payload) {
                                 if matches!(
                                     command,
-                                    UiCommand::SaveHome { .. } | UiCommand::Navigate { .. }
+                                    UiCommand::SaveHome { .. }
+                                        | UiCommand::Navigate { .. }
+                                        | UiCommand::HomeSuggest { .. }
+                                        | UiCommand::HomeSearch { .. }
                                 ) {
                                     let _ = internal_proxy.send_event(AppEvent::InternalCommand {
                                         tab_id,
@@ -3061,21 +3080,27 @@ impl Browser {
             } => {
                 self.print_pdf(&header, &footer, captions, backgrounds, layout);
             }
+            UiCommand::SetOnlineSuggestions { enabled } => {
+                if !self.private_mode {
+                    self.data.online_suggestions = enabled;
+                    self.persist();
+                    self.sync_toolbar();
+                }
+            }
+            UiCommand::HomeSuggest { query, request } => self.suggest(query, request, true),
+            UiCommand::HomeSearch { query } => {
+                if self.current_url() == NEW_TAB {
+                    self.pick_omnibox(omnibox::Action::Search { query }, None);
+                }
+            }
             UiCommand::Suggest {
                 query,
                 request,
                 workspace,
             } => {
-                if workspace != self.workspace_id() {
-                    return;
+                if workspace == self.workspace_id() {
+                    self.suggest(query, request, false);
                 }
-                let matches =
-                    omnibox::suggestions(&self.data, &query, self.ui_language, self.private_mode);
-                let query = literust_browser::home::script_json(&query);
-                let matches = literust_browser::home::script_json(&matches);
-                let _ = self.toolbar.evaluate_script(&format!(
-                    "window.showSuggestions?.({query},{matches},{request});"
-                ));
             }
             UiCommand::OmniboxPick {
                 target,
@@ -3457,25 +3482,20 @@ impl Browser {
                 if design >= 30 || theme >= 330 {
                     return;
                 }
-                if let Some(base) = base_palette {
-                    if base.background_color.is_some_and(|v| v > 0xffffff)
+                if base_palette.as_ref().is_some_and(|base| {
+                    base.background_color.is_some_and(|v| v > 0xffffff)
                         || base.accent.is_some_and(|v| v > 0xffffff)
-                    {
-                        return;
-                    }
-                    self.data.base_palette = Some(*base);
+                }) {
+                    return;
+                }
+                if reset_colors {
+                    self.data.reset_colors();
                 } else if clear_base {
                     self.data.base_palette = None;
                 }
-                if reset_colors {
-                    self.data.customization.background_color = None;
-                    self.data.customization.accent = None;
-                    self.data.customization.palette = [None; 32];
-                    if let Some(id) = self.data.workspace.current {
-                        if let Some(space) = self.data.workspaces.get_mut(id) {
-                            space.display.accent = None;
-                        }
-                    }
+                // A newly selected palette replaces the old base after a reset.
+                if let Some(base) = base_palette {
+                    self.data.base_palette = Some(*base);
                 }
                 self.data.appearance = storage::Appearance { design, theme };
                 self.sync_workspace_style();
@@ -4872,6 +4892,7 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
             }
         }
         AppEvent::Ui(cmd) => browser.handle(cmd),
+        AppEvent::SuggestionsReady(results) => browser.suggestions_ready(results),
         AppEvent::ProfilesScanned { revision, result } => {
             browser.on_profiles_scanned(revision, result)
         }
