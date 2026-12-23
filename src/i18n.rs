@@ -52,3 +52,36 @@ pub fn template(source: &str, language: Language) -> String {
     }
     text.replace("lang=\"ru\"", "lang=\"en\"")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dictionary_has_one_translation_per_row() {
+        for (index, line) in include_str!("../ui/strings.tsv").lines().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            assert_eq!(line.matches('\t').count(), 1, "strings.tsv:{}", index + 1);
+        }
+    }
+
+    #[test]
+    fn english_notices_and_download_search_are_independent() {
+        for (source, expected) in [
+            (
+                "Достигнут предел открытых окон.",
+                "The open window limit has been reached.",
+            ),
+            ("Поиск загрузок", "Search downloads"),
+            (
+                "Проверьте имя папки. Имена папок должны быть уникальными.",
+                "Check the folder name. Folder names must be unique.",
+            ),
+        ] {
+            assert_eq!(template(source, Language::En), expected);
+            assert_eq!(template(source, Language::Ru), source);
+        }
+    }
+}

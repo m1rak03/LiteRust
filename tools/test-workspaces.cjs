@@ -41,6 +41,19 @@ const fs = require('node:fs');
     assert.equal(await page.locator('#workspace-label').textContent(), '<img src=x>');
     assert.equal(await page.locator('body').evaluate(body => body.classList.contains('compact-tabs')), true);
     assert.equal(await page.locator('#pref-accent').inputValue(), '#110022');
+    assert.equal(await page.locator('#palette-accent').inputValue(), '#110022');
+    const displayedAccent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    assert.equal(await displayedAccent(), '#116688');
+    await page.locator('#pref-font_size').evaluate(select => {
+      select.value = '14';
+      select.dispatchEvent(new Event('change'));
+    });
+    const saved = (await latest('set_customization')).value;
+    assert.equal(saved.font_size, 14);
+    assert.equal(saved.accent, 0x110022);
+    assert.equal(saved.compact_tabs, false);
+    await page.locator('#palette-background').dispatchEvent('input');
+    assert.equal(await displayedAccent(), '#116688');
     await page.locator('#workspace-switcher').click();
     assert.equal(await existing.getAttribute('aria-current'), 'true');
     await page.locator('#workspace-name').fill('Study');
@@ -53,6 +66,13 @@ const fs = require('node:fs');
     await page.locator('button[data-workspace-id="0"]').click();
     assert.deepEqual(await latest('workspace_switch'), {action:'workspace_switch',id:0});
     assert.equal(await page.locator('#workspaces').isVisible(), false);
+    await page.evaluate(() => window.browserUpdate({...state, current_workspace:0}));
+    assert.equal(await displayedAccent(), '#110022');
+    await page.evaluate(() => window.browserUpdate({...state, current_workspace:1,
+      customization:{...state.customization,accent:null},base_palette:{accent:0x002244}}));
+    assert.equal(await displayedAccent(), '#116688');
+    assert.equal(await page.locator('#pref-accent').inputValue(), '#002244');
+    assert.equal(await page.locator('#pref-custom_accent').isChecked(), false);
     assert.deepEqual(errors, []);
     console.log('PASS: workspace creation, selection, safe labels and profile-independent display options');
   } finally {
