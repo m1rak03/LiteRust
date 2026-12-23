@@ -981,8 +981,8 @@ function render(){
   vpnButton.title=state.vpn_running?'VPN включён':state.vpn_enabled?'VPN остановлен':'VPN выключен';
   const prefs={...window.customizationDefaults,...state.customization};
   const activeSpace=workspaceFor(state.current_workspace);
-  const display={...prefs,...resolvedColors(prefs),accent:activeSpace?.display?.accent??prefs.accent??state.base_palette?.accent??null,
-    compact_tabs:activeSpace?.display?.compact_tabs??prefs.compact_tabs};
+  const profile={...prefs,...resolvedColors(prefs)};
+  const display=workspaceDisplay(profile,activeSpace);
   renderWorkspaces(activeSpace);
   document.body.classList.toggle('motion-off',!prefs.animations);document.body.classList.toggle('compact-tabs',display.compact_tabs);
   for(const key of ['animations','compact_tabs','show_clock','show_greeting','show_shortcuts','show_services','wallpaper_contain','clock_24','custom_tab_shape'])document.getElementById('pref-'+key).checked=prefs[key];
@@ -999,9 +999,10 @@ function render(){
   window.applyCustomization(display);
   for(const key of ['font_size','corner_radius','shortcut_count','home_layout','wallpaper_blur']){const el=document.getElementById('pref-'+key);if(document.activeElement!==el)el.value=prefs[key];}
   document.getElementById('pref-custom_accent').checked=prefs.accent!==null;
-  document.getElementById('palette-background').value='#'+(display.background_color??0x101421).toString(16).padStart(6,'0');
-  document.getElementById('palette-accent').value='#'+(display.accent??0xb5a2ff).toString(16).padStart(6,'0');
-  document.getElementById('pref-accent').value='#'+(display.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  document.getElementById('palette-background').value='#'+(profile.background_color??0x101421).toString(16).padStart(6,'0');
+  const profileAccent='#'+(profile.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  document.getElementById('palette-accent').value=profileAccent;
+  document.getElementById('pref-accent').value=profileAccent;
   renderBrowserSettings();
   updateAppearanceSelection();
   updateHub();
@@ -1454,6 +1455,11 @@ const workspaceUseAccent=document.getElementById('workspace-accent-enabled');
 const workspaceAccent=document.getElementById('workspace-accent');
 let workspaceRenderKey='';
 function workspaceFor(id){return (state.workspaces||[]).find(space=>space.id===id);}
+// Workspace overrides affect rendering, while the profile editors keep their own values.
+function workspaceDisplay(profile,space=workspaceFor(state.current_workspace)){
+  return {...profile,accent:space?.display?.accent??profile.accent,
+    compact_tabs:space?.display?.compact_tabs??profile.compact_tabs};
+}
 function renderWorkspaces(active){
   const label=active?.name||'Пространства';
   document.getElementById('workspace-label').textContent=label;
@@ -1958,7 +1964,7 @@ function setPaletteSlot(index,value,save){
   const palette=Array.from({length:32},(_,i)=>state.customization?.palette?.[i]??null);
   palette[index]=value;
   const prefs={...state.customization,palette};
-  window.applyCustomization({...prefs,...resolvedColors(prefs)});
+  window.applyCustomization(workspaceDisplay({...prefs,...resolvedColors(prefs)}));
   if(save){rememberColors();state.customization=prefs;updatePaletteRows();send('set_customization',{value:prefs});}
 }
 for(const [index,[label]] of window.paletteSlots.entries()){
@@ -1976,7 +1982,7 @@ for(const id of ['palette-background','palette-accent']){
   document.getElementById(id).oninput=e=>{
     const key=id==='palette-background'?'background_color':'accent';
     const draft={...state.customization,[key]:parseInt(e.target.value.slice(1),16)};
-    window.applyCustomization({...draft,...resolvedColors(draft)});
+    window.applyCustomization(workspaceDisplay({...draft,...resolvedColors(draft)}));
   };
   document.getElementById(id).onchange=e=>{
     const key=id==='palette-background'?'background_color':'accent';
