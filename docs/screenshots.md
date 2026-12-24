@@ -1,3 +1,13 @@
+# LiteRust 0.18.0-alpha.10 · VPN
+
+Панель с тестовыми данными в Chromium. Форма импорта показана в окне 690 × 400.
+
+Chromium UI fixture with sample servers. The import form is shown in a 690 × 400 window.
+
+![Панель VPN / VPN panel](assets/alpha10/vpn.png)
+
+![Импорт / Import](assets/alpha10/import.png)
+
 # LiteRust 0.18.0-alpha.8 · Интерфейс / UI
 
 Снимки тестовых страниц LiteRust в Chromium. Для обеих строк поиска использованы одинаковые примеры ответов. Панель PDF показана при ширине окна 690 пикселей.
