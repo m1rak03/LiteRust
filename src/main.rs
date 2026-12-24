@@ -2118,7 +2118,11 @@ impl Browser {
         else {
             return;
         };
-        let html = match url.as_str() {
+        self.load_page_url(id, &url);
+    }
+
+    fn load_page_url(&mut self, id: u64, url: &str) {
+        let html = match url {
             NEW_TAB => Some(literust_browser::newtab::render_with_profile_localized(
                 &self.data,
                 self.private_mode,
@@ -2129,12 +2133,12 @@ impl Browser {
                 self.ui_language,
             )),
             BOOKMARKS | HISTORY | DOWNLOADS => {
-                Some(render_library(&url, &self.data, self.ui_language))
+                Some(render_library(url, &self.data, self.ui_language))
             }
             _ => None,
         };
         let html = html.map(|html| self.themed_html(html));
-        let block_for_url = self.filter_enabled_for(&url);
+        let block_for_url = self.filter_enabled_for(url);
         self.cancel_home_document_requests(id);
         if let Some(page) = self.pages.get_mut(&id) {
             page.navigation_serial
@@ -2150,17 +2154,41 @@ impl Browser {
             if html.is_some() {
                 let _ = page.view.set_background_color((16, 20, 33, 255));
             }
-            page.loading = valid_web_url(&url);
+            page.loading = valid_web_url(url);
             page.allow_internal_navigation.set(html.is_some());
             page.pending_html_navigation.set(html.is_some());
             let result = match html {
                 Some(html) => page.view.load_html(&html),
-                None => page.view.load_url(&url),
+                None => page.view.load_url(url),
             };
             if let Err(err) = result {
                 page.loading = false;
                 eprintln!("Navigation failed: {err}");
             }
+        }
+    }
+
+    /// A History tab can be cached in a Split pane, hidden tab, or parked
+    /// workspace. Its HTML is a snapshot, so merely syncing the toolbar
+    /// would leave erased visits readable. Do not reload any external page.
+    fn refresh_history_pages(&mut self) {
+        let ids = self
+            .pages
+            .iter()
+            .filter_map(|(&id, page)| {
+                // This flag is cleared synchronously by the native navigation
+                // handler when a page leaves internal HTML for an external site.
+                if !page.allow_internal_navigation.get() {
+                    return None;
+                }
+                self.data
+                    .tab_in_workspace(page.workspace, id)
+                    .is_some_and(|tab| tab.url == HISTORY)
+                    .then_some(id)
+            })
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.load_page_url(id, HISTORY);
         }
     }
 
@@ -3465,17 +3493,11 @@ impl Browser {
                 self.notice_localized("История завершённых загрузок очищена.");
             }
             UiCommand::ClearHistory => {
-                self.data.history.clear();
-                for tab in &mut self.data.tabs {
-                    tab.back.clear();
-                    tab.forward.clear();
-                }
+                self.data.clear_history();
+                self.closed_tabs.clear();
+                self.refresh_history_pages();
                 self.persist();
-                if self.current_url() == HISTORY {
-                    self.load_active();
-                } else {
-                    self.sync_toolbar();
-                }
+                self.sync_toolbar();
                 self.notice_localized("История LiteRust удалена. Cookies и кэш не затронуты.");
             }
             UiCommand::ImportBookmarks { html } => {
@@ -3824,8 +3846,7 @@ impl Browser {
     }
 
     fn on_download_start(&mut self, id: u64, url: String, file: String) {
-        let source = download_source(&url);
-        self.data.record_download_start(id, source, file);
+        self.data.record_download_start(id, url, file);
         note_diagnostic(diagnostics::Event::DownloadStarted);
         self.update_background_hints(std::time::Instant::now());
         if self.data.downloads.len() > storage::MAX_DOWNLOADS {
@@ -3968,19 +3989,6 @@ impl Browser {
             });
         }
     }
-}
-
-/// Do not grant top-level access to file:// or executable URL schemes.
-fn download_source(input: &str) -> String {
-    if !valid_web_url(input) || input.len() > 4096 {
-        return String::new();
-    }
-    let Ok(mut url) = url::Url::parse(input) else {
-        return String::new();
-    };
-    url.set_query(None);
-    url.set_fragment(None);
-    url.to_string()
 }
 
 fn permitted_page_navigation(url: &str) -> bool {
@@ -4427,6 +4435,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let now = std::time::Instant::now();
         let mut handled = None;
         let mut refresh = false;
+        let mut history_cleared = false;
         #[cfg(windows)]
         {
             if windows[0].vpn_running && vpn_tunnel.as_mut().is_some_and(|tunnel| !tunnel.alive()) {
@@ -4455,6 +4464,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::UserEvent(WindowMessage::Browser { window, event }) => {
                 if let Some(index) = windows.iter().position(|browser| browser.window.id() == window) {
+                    history_cleared = matches!(&event, AppEvent::Ui(UiCommand::ClearHistory));
                     dispatch_browser_event(&mut windows[index], event);
                     handled = Some(index);
                 }
@@ -4503,6 +4513,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut home_changed = false;
         if let Some(index) = handled {
+            if history_cleared {
+                // Pending restored windows have not been attached yet.
+                for session in &mut pending_sessions {
+                    session.clear_navigation_history();
+                }
+            }
             let profile = windows[index].data.profile.clone();
             let vpn_vault = windows[index].vpn_vault.clone();
             let vpn_importing = windows[index].vpn_importing;
@@ -4512,6 +4528,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             for (peer, browser) in windows.iter_mut().enumerate() {
                 if peer != index && !std::rc::Rc::ptr_eq(&browser.data.profile, &profile) {
                     browser.use_shared_profile(profile.clone());
+                    browser.sync_toolbar();
+                }
+                if history_cleared && peer != index {
+                    // The shared profile is already cleared; window-local
+                    // navigation and cached history must follow it.
+                    browser.data.clear_window_history();
+                    browser.closed_tabs.clear();
+                    browser.refresh_history_pages();
                     browser.sync_toolbar();
                 }
                 if !std::rc::Rc::ptr_eq(&browser.vpn_vault, &vpn_vault)

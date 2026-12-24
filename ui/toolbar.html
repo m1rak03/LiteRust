@@ -110,7 +110,7 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 .library-manager .library-tools,.library-editor,.library-record-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .library-manager .library-tools{margin:0 0 14px}
 .library-manager input[type=search]{flex:1;min-width:150px}
-.library-editor{padding:10px 0;margin-bottom:8px}
+.library-editor{padding:10px 0;margin-bottom:8px}.library-editor-status{flex-basis:100%}
 .library-manager .library-record{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
 .library-manager .library-record>div{min-width:0}
 .library-record-title,.library-record small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -817,6 +817,7 @@ body.split-active{--page-start:172px}
       <select id="bookmark-destination" aria-label="Переместить в папку"></select>
       <button type="submit">Сохранить</button>
       <button id="bookmark-edit-cancel" type="button">Отмена</button>
+      <small id="bookmark-editor-status" class="library-editor-status" role="status" hidden></small>
     </form>
     <div id="bookmark-list"></div>
     <p class="library-empty" id="bookmark-empty" role="status">Закладок пока нет.</p>
@@ -1343,7 +1344,9 @@ window.browserUpdate=value=>{const previous=state;state=value;
     closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
   }
   if(Boolean(previous.online_suggestions&&!previous.private_mode)!==Boolean(state.online_suggestions&&!state.private_mode))clearSuggestions();
-  render();if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
+  if(editingBookmark&&!bookmarkDraftContextValid())closeBookmarkEditor();
+  render();if(previous.private_mode!==state.private_mode&&panelName==='bookmarks-manager')renderBookmarkList();
+  if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
 let noticeTimer;
 window.browserNotice=message=>{
   const el=document.getElementById('notice');
@@ -1858,11 +1861,13 @@ const renameFolder=document.getElementById('bookmark-folder-rename');
 const deleteFolder=document.getElementById('bookmark-folder-delete');
 const bookmarkSort=document.getElementById('bookmark-sort');
 const bookmarkEditor=document.getElementById('bookmark-editor');
+const bookmarkList=document.getElementById('bookmark-list');
+const bookmarkEditorStatus=document.getElementById('bookmark-editor-status');
 const bookmarkTitle=document.getElementById('bookmark-title');
 const bookmarkDestination=document.getElementById('bookmark-destination');
 let bookmarkSnapshot={items:[],folders:[]};
 let bookmarkDigest='';
-let editingBookmark=null;
+let editingBookmark=null,bookmarkEditContext=null,bookmarkEditTrigger=null;
 
 function libraryButton(label,click){
   const button=document.createElement('button');
@@ -1894,6 +1899,8 @@ function downloadRow(id){
 }
 function renderDownloadList(){
   const query=downloadSearch.value.trim().toLocaleLowerCase();
+  const focused=document.activeElement;
+  const focusedRow=Array.from(downloadRows.values()).find(row=>row.element.contains(focused));
   let cursor=downloadList.firstElementChild;
   let visible=0;
   const retained=new Set();
@@ -1905,9 +1912,9 @@ function renderDownloadList(){
     const live=p.can_cancel;
     const scope=downloadFilter.value;
     const text=[entry.name,entry.source,label].join(' ').toLocaleLowerCase();
-    const match=scope==='all'||(scope==='live'&&live)
+    const match=scope==='all'||(scope==='live'&&['running','paused'].includes(entry.status))
       ||(scope==='completed'&&entry.status==='completed')
-      ||(scope==='stopped'&&!live&&entry.status!=='completed');
+      ||(scope==='stopped'&&['interrupted','cancelled'].includes(entry.status));
     row.element.hidden=!(match&&text.includes(query));
     if(!row.element.hidden)visible++;
     if(cursor!==row.element)downloadList.insertBefore(row.element,cursor);
@@ -1942,6 +1949,12 @@ function renderDownloadList(){
   empty.hidden=visible>0;
   downloadReset.disabled=!filtered;downloadReset.hidden=!filtered;
   document.getElementById('download-clear').disabled=!recentDownloads.some(d=>!d.progress.can_cancel);
+  if(focusedRow){
+    const present=focusedRow.element.isConnected&&!focusedRow.element.hidden;
+    const target=present?(focused.isConnected&&!focused.hidden?focused:
+      [focusedRow.resume,focusedRow.pause,focusedRow.folder,focusedRow.cancel].find(button=>!button.hidden&&!button.disabled)):null;
+    if(document.activeElement!==(target||downloadSearch))(target||downloadSearch).focus();
+  }
 }
 window.downloadManagerUpdate=items=>{
   if(panelName!=='downloads-manager')return;
@@ -1959,6 +1972,42 @@ document.getElementById('download-clear').onclick=()=>{
 };
 
 function libraryOption(value,label){return new Option(label,value);}
+function showBookmarkDestinationStatus(){
+  const unavailable=Boolean(editingBookmark&&bookmarkDestination.value&&!bookmarkSnapshot.folders.includes(bookmarkDestination.value));
+  const message=unavailable?'Выбранная папка недоступна. Выберите папку повторно.':'';
+  bookmarkDestination.setCustomValidity(message);
+  if(unavailable)bookmarkDestination.setAttribute('aria-invalid','true');else bookmarkDestination.removeAttribute('aria-invalid');
+  setText(bookmarkEditorStatus,message);bookmarkEditorStatus.hidden=!message;
+}
+function setBookmarkDestination(destination){
+  for(const option of bookmarkDestination.querySelectorAll('[data-unavailable]'))option.remove();
+  if(editingBookmark&&destination&&!bookmarkSnapshot.folders.includes(destination)){
+    const option=libraryOption(destination,destination);option.disabled=true;option.dataset.unavailable='true';bookmarkDestination.append(option);
+  }
+  bookmarkDestination.value=destination||'';
+  showBookmarkDestinationStatus();
+}
+bookmarkDestination.onchange=()=>{
+  const selected=bookmarkDestination.value;
+  for(const option of bookmarkDestination.querySelectorAll('[data-unavailable]'))if(option.value!==selected)option.remove();
+  showBookmarkDestinationStatus();
+};
+function bookmarkDraftContextValid(){
+  const context=bookmarkEditContext;
+  if(!context||state.private_mode||context.workspace!==(state.current_workspace??0)||context.profile!==(state.current_profile??null))return false;
+  if(context.tab===null)return true;
+  const active=state.tabs[state.active]?.id;
+  return state.tabs.some(tab=>tab.id===context.tab)&&
+    (servicePanel(state)==='bookmarks-manager'?active===context.tab:active!==context.tab);
+}
+function closeBookmarkEditor(restoreFocus=false){
+  const trigger=bookmarkEditTrigger;
+  editingBookmark=null;bookmarkEditContext=null;bookmarkEditTrigger=null;bookmarkEditor.hidden=true;
+  bookmarkTitle.value='';setBookmarkDestination('');
+  if(restoreFocus&&panelName==='bookmarks-manager'){
+    (trigger?.isConnected&&!trigger.closest('[hidden]')&&!trigger.disabled?trigger:bookmarkSearch).focus();
+  }
+}
 function syncBookmarkFolders(){
   const filter=folderFilter.value;
   const destination=bookmarkDestination.value;
@@ -1967,11 +2016,13 @@ function syncBookmarkFolders(){
     ...bookmarkSnapshot.folders.map(name=>libraryOption('folder:'+name,name))
   );
   if(Array.from(folderFilter.options).some(option=>option.value===filter))folderFilter.value=filter;
+  else folderName.value='';
   bookmarkDestination.replaceChildren(libraryOption('','Без папки'),
     ...bookmarkSnapshot.folders.map(name=>libraryOption(name,name)));
-  bookmarkDestination.value=bookmarkSnapshot.folders.includes(destination)?destination:'';
+  setBookmarkDestination(editingBookmark?destination:'');
 }
 function renderBookmarkList(){
+  const focused=document.activeElement,focusInList=bookmarkList.contains(focused);
   const folder=folderFilter.value;
   const specific=folder.startsWith('folder:');
   const query=bookmarkSearch.value.trim().toLocaleLowerCase();
@@ -1990,7 +2041,7 @@ function renderBookmarkList(){
     if(sort==='url')return compare.compare(a.url,b.url);
     return b.added_at-a.added_at;
   });
-  reconcileRows(document.getElementById('bookmark-list'),items,item=>item.url,item=>{
+  reconcileRows(bookmarkList,items,item=>item.url,item=>{
     const row=document.createElement('div');
     row.className='library-record';
     const body=document.createElement('div');
@@ -2003,13 +2054,15 @@ function renderBookmarkList(){
     body.append(title,subtitle);
     const actions=document.createElement('div');
     actions.className='library-record-actions';
-    const edit=libraryButton('Редактировать',()=>{
+    const edit=libraryButton('Редактировать',event=>{
       const entry=bookmarkSnapshot.items.find(value=>value.url===item.url);
-      if(!entry)return;
-      editingBookmark=entry.url;
+      if(!entry||state.private_mode)return;
+      editingBookmark=entry.url;bookmarkEditTrigger=event.currentTarget;
+      bookmarkEditContext={workspace:state.current_workspace??0,profile:state.current_profile??null,
+        tab:servicePanel(state)==='bookmarks-manager'?(state.tabs[state.active]?.id??null):null};
       bookmarkEditor.hidden=false;
       bookmarkTitle.value=entry.title||entry.url;
-      bookmarkDestination.value=entry.folder||'';
+      setBookmarkDestination(entry.folder||'');
       bookmarkTitle.focus();
       bookmarkTitle.select();
     });
@@ -2025,6 +2078,10 @@ function renderBookmarkList(){
     if(body.children[1].title!==item.url)body.children[1].title=item.url;
     actions.hidden=Boolean(state.private_mode);
   });
+  if(editingBookmark&&!bookmarkSnapshot.items.some(item=>item.url===editingBookmark)){
+    closeBookmarkEditor(bookmarkEditor.contains(focused));
+  }
+  if(focusInList&&document.activeElement!==focused)(focused.isConnected&&!focused.closest('[hidden]')?focused:bookmarkSearch).focus();
   const empty=document.getElementById('bookmark-empty');
   setText(empty,bookmarkSnapshot.items.length?'Закладки не найдены.':'Закладок пока нет.');
   empty.hidden=items.length>0;
@@ -2061,14 +2118,15 @@ deleteFolder.onclick=()=>{
 };
 bookmarkEditor.onsubmit=e=>{
   e.preventDefault();
-  if(editingBookmark)send('bookmark_update',{
-    url:editingBookmark,title:bookmarkTitle.value,folder:bookmarkDestination.value||null
-  });
-  editingBookmark=null;bookmarkEditor.hidden=true;
+  if(!editingBookmark||!bookmarkDraftContextValid()||!bookmarkSnapshot.items.some(item=>item.url===editingBookmark)){
+    closeBookmarkEditor(true);return;
+  }
+  showBookmarkDestinationStatus();
+  if(!bookmarkDestination.reportValidity())return;
+  send('bookmark_update',{url:editingBookmark,title:bookmarkTitle.value,folder:bookmarkDestination.value||null});
+  closeBookmarkEditor(true);
 };
-document.getElementById('bookmark-edit-cancel').onclick=()=>{
-  editingBookmark=null;bookmarkEditor.hidden=true;
-};
+document.getElementById('bookmark-edit-cancel').onclick=()=>closeBookmarkEditor(true);
 syncBookmarkFolders();renderBookmarkList();
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&['settings','accounts','tools','print'].some(id=>!document.getElementById(id).hidden))window.openPanel(null);});
 document.querySelectorAll('.close-panel').forEach(b=>b.onclick=closeCurrentPanel);

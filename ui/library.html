@@ -20,15 +20,19 @@ small{color:#9cabb9;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;fo
 <div class="eyebrow">LiteRust / Библиотека</div><h1>__TITLE__</h1><p>__LEAD__</p>
 <input id="filter" type="search" autocomplete="off" placeholder="Поиск по списку..." aria-label="Фильтр списка">
 <section id="list"><!-- ENTRIES --></section>
+<p class="empty" id="filter-empty" role="status" hidden>Ничего не найдено. Попробуйте другое слово.</p>
 </main><script>
 'use strict';
 const filter=document.getElementById('filter');
 const entries=Array.from(document.querySelectorAll('.entry'),item=>[item,item.textContent.toLocaleLowerCase()]);
 filter.oninput=()=>{
   const query=filter.value.trim().toLocaleLowerCase();
+  let visible=0;
   for(const [item,text] of entries){
     const hidden=!text.includes(query);
     if(item.hidden!==hidden)item.hidden=hidden;
+    if(!hidden)visible++;
   }
+  document.getElementById('filter-empty').hidden=entries.length===0||visible>0;
 };
 </script></body></html>

@@ -72,6 +72,7 @@ jobs:
       - run: node tools/test-newtab.cjs
       - run: node tools/test-navigation-context.cjs
       - run: node tools/test-library-manager.cjs
+      - run: node tools/test-library-context.cjs
       - run: node tools/test-tab-groups.cjs
       - run: node tools/test-workspaces.cjs
       - run: node tools/test-split-view.cjs

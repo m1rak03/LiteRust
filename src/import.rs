@@ -70,7 +70,11 @@ pub fn import_bookmarks(data: &mut BrowserData, html: &str) -> Result<ImportStat
         let title = compact_title(label.trim());
         data.bookmarks.push(Bookmark {
             url: normalized,
-            title: if title.is_empty() { href.into() } else { title },
+            title: if title.is_empty() {
+                compact_title(href)
+            } else {
+                title
+            },
             added_at: current,
             folder: None,
         });
@@ -121,6 +125,19 @@ mod tests {
         assert_eq!(stats.rejected, 1);
         assert_eq!(browser.bookmarks.len(), 1);
         assert_eq!(browser.clean().bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn empty_bookmark_title_uses_a_bounded_stable_fallback() {
+        let href = format!("https://example.test/{}", "a".repeat(300));
+        let mut data = BrowserData::default();
+        let stats = import_bookmarks(&mut data, &format!(r#"<a href="{href}"> </a>"#)).unwrap();
+        assert_eq!(stats.added, 1);
+        assert_eq!(data.bookmarks[0].title, compact_title(&href));
+        assert_eq!(
+            data.bookmarks_as_html(),
+            data.clone().clean().bookmarks_as_html()
+        );
     }
 
     #[test]

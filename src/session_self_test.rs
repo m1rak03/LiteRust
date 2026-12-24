@@ -898,6 +898,10 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     writeln!(log,"PASS: separate native WebViews, navigation, scroll, resize, layout, swap, closure and group state")?;
     writeln!(log, "PASS: service tabs never appear in Split View; direct selection and Back/Forward retain standalone tab identity")?;
+    writeln!(
+        log,
+        "PASS: clearing History refreshes the unfocused Split pane and preserves the peer site"
+    )?;
     writeln!(log, "PASS: workspace switching retained the original WebViews, selection, groups, Split View and display preferences")?;
     writeln!(
         log,
@@ -1069,6 +1073,51 @@ fn check_split_service_panel(browser: &mut super::Browser) -> Result<(), &'stati
             .eq(ids.iter().copied())
     {
         return Err("Forward navigation changed tab identity or created an invalid split");
+    }
+    // The History page is also a cached internal WebView. Clear from the
+    // other focused Split pane and verify only History is reloaded, without
+    // waiting for an asynchronous document callback or reopening a site.
+    select(browser, second)?;
+    browser
+        .data
+        .record_visit("https://history-fixture.example.test/", "Synthetic visit");
+    browser.navigate_internal(super::HISTORY);
+    browser.run_split(Operation::Open { tab: first });
+    let split = browser.data.split.ok_or("History split fixture missing")?;
+    browser.focus_split_pane(split.pane(first).ok_or("History peer missing")?);
+    let layout = browser.data.split;
+    let history_serial = browser
+        .pages
+        .get(&second)
+        .ok_or("History page missing")?
+        .navigation_serial
+        .get();
+    let site_serial = browser
+        .pages
+        .get(&first)
+        .ok_or("History peer view missing")?
+        .navigation_serial
+        .get();
+    browser.handle(UiCommand::ClearHistory);
+    if !browser.data.history.is_empty()
+        || !browser.closed_tabs.is_empty()
+        || browser
+            .data
+            .tabs
+            .iter()
+            .any(|tab| !tab.back.is_empty() || !tab.forward.is_empty())
+        || browser.data.split != layout
+        || browser.active_id() != first
+        || browser
+            .pages
+            .get(&second)
+            .is_none_or(|page| page.navigation_serial.get() == history_serial)
+        || browser
+            .pages
+            .get(&first)
+            .is_none_or(|page| page.navigation_serial.get() != site_serial)
+    {
+        return Err("Clear history retained visit stacks, missed the History pane, or reloaded the peer site");
     }
     Ok(())
 }
