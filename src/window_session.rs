@@ -1,5 +1,6 @@
 //! Window-local tabs and placement. Profile data is stored independently.
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use crate::storage::{compact_title, valid_tab_url, Tab, MAX_TABS};
 
@@ -57,7 +58,19 @@ impl WindowSession {
     }
 }
 
-pub(crate) fn clean_tabs(tabs: &mut Vec<Tab>, active: &mut usize) {
+/// Clean a session and return the unambiguous original IDs that survived.
+/// A freshly assigned ID is not a valid reference from an old Split View.
+pub(crate) fn clean_tabs(tabs: &mut Vec<Tab>, active: &mut usize) -> HashSet<u64> {
+    // Determine ambiguity against the original snapshot, before a duplicate
+    // might be removed for an invalid URL or by the tab limit.
+    let ambiguous = {
+        let mut originals = HashSet::new();
+        tabs.iter()
+            .filter_map(|tab| {
+                (tab.id != 0 && tab.id < 1 << 52 && !originals.insert(tab.id)).then_some(tab.id)
+            })
+            .collect::<HashSet<_>>()
+    };
     *active = tabs
         .iter()
         .take(*active)
@@ -73,12 +86,13 @@ pub(crate) fn clean_tabs(tabs: &mut Vec<Tab>, active: &mut usize) {
     // so callbacks from closed/suspended WebViews never affect other tabs.
     // Split sessions refer to stable tab IDs. Repair pre-ID tabs, duplicates
     // and out-of-range IDs while keeping valid references intact.
-    let mut used = std::collections::HashSet::new();
+    let mut used = HashSet::new();
     for tab in tabs.iter_mut() {
         if tab.id == 0 || tab.id >= 1 << 52 || !used.insert(tab.id) {
             tab.id = 0;
         }
     }
+    let stable = used.difference(&ambiguous).copied().collect();
     let mut unused = 1;
     for tab in tabs.iter_mut().filter(|tab| tab.id == 0) {
         while !used.insert(unused) {
@@ -98,6 +112,7 @@ pub(crate) fn clean_tabs(tabs: &mut Vec<Tab>, active: &mut usize) {
             tab.forward.drain(..tab.forward.len() - 40);
         }
     }
+    stable
 }
 
 /// Reorder tabs without recreating their WebViews or changing the selected tab.

@@ -883,6 +883,16 @@ const splitPanes=Array.from(document.querySelectorAll('.split-pane'),form=>({
   close:form.querySelector('button'),
 }));
 let splitTabsKey='';
+const addressContexts=new WeakMap();
+function addressContext(tab,mode){return JSON.stringify([state.current_profile??null,state.current_workspace??0,tab??null,mode]);}
+function syncAddress(input,value,context){
+  const changed=addressContexts.get(input)!==context;
+  if(changed){
+    if(suggestionInput===input||completion?.input===input)clearSuggestions();
+    addressContexts.set(input,context);
+  }
+  if(changed||document.activeElement!==input)input.value=value;
+}
 
 function sendSplit(kind,fields={}){
   send('split',{operation:{kind,...fields}});
@@ -892,7 +902,14 @@ function renderSplit(){
   splitToolbar.hidden=!split;
   address.parentElement.hidden=Boolean(split);
   document.body.classList.toggle('split-active',Boolean(split));
-  if(!split){splitTabsKey='';return;}
+  if(!split){
+    splitTabsKey='';
+    for(const entry of splitPanes){
+      if(suggestionInput===entry.address||completion?.input===entry.address)clearSuggestions();
+      addressContexts.delete(entry.address);
+    }
+    return;
+  }
   splitAxis.value=split.axis;
   if(document.activeElement!==splitRatio)splitRatio.value=String(split.percent);
   const tabsKey=JSON.stringify([state.tabs,split.panes]);
@@ -903,12 +920,12 @@ function renderSplit(){
     if(tabsKey!==splitTabsKey){
       entry.tabs.replaceChildren(...state.tabs.map(tab=>{
         const option=new Option(tab.title||'Новая вкладка',String(tab.id));
-        option.disabled=tab.id===split.panes[1-index];
+        option.disabled=tab.split_eligible===false||tab.id===split.panes[1-index];
         return option;
       }));
-      entry.tabs.value=String(split.panes[index]);
     }
-    if(document.activeElement!==entry.address)entry.address.value=split.urls[index]||'';
+    if(entry.tabs.value!==String(split.panes[index]))entry.tabs.value=String(split.panes[index]);
+    syncAddress(entry.address,split.urls[index]||'',addressContext(split.panes[index],entry.pane));
   });
   splitTabsKey=tabsKey;
 }
@@ -922,7 +939,16 @@ for(const entry of splitPanes){
     submitAddress(entry.address);
   };
   entry.address.onfocus=()=>sendSplit('focus',{pane:entry.pane});
-  entry.tabs.onchange=()=>sendSplit('choose',{pane:entry.pane,tab:Number(entry.tabs.value)});
+  entry.tabs.onchange=()=>{
+    const split=state.split;
+    if(!split)return;
+    const index=splitPanes.indexOf(entry),tab=Number(entry.tabs.value);
+    const target=state.tabs.find(item=>item.id===tab);
+    if(!target||target.split_eligible===false||tab===split.panes[1-index]){
+      entry.tabs.value=String(split.panes[index]);return;
+    }
+    sendSplit('choose',{pane:entry.pane,tab});
+  };
   entry.close.onclick=()=>sendSplit('close',{pane:entry.pane});
 }
 splitAxis.onchange=()=>sendSplit('axis',{axis:splitAxis.value});
@@ -933,13 +959,19 @@ document.getElementById('split-exit').onclick=()=>sendSplit('exit');
 function sendGroup(kind,fields={}){
   send('tab_group',{operation:{kind,...fields}});
 }
+function splitCandidate(tabId){
+  const active=state.tabs[state.active];
+  if(!active||active.split_eligible===false)return null;
+  const available=tab=>tab.id!==active.id&&tab.split_eligible!==false&&!state.split?.panes.includes(tab.id);
+  return (tabId===active.id?state.tabs.find(available):state.tabs.find(tab=>tab.id===tabId&&available(tab)))?.id??null;
+}
 function showTabGroupMenu(event,anchor,tabId,group){
   event.preventDefault();
   clearSuggestions();
   groupMenuAnchor=anchor;
   const ids=selectedTabIds.has(tabId)?Array.from(selectedTabIds):[tabId];
   groupContext={group,ids,tabId};
-  document.getElementById("split-open").hidden=state.tabs.length<2;
+  document.getElementById("split-open").hidden=splitCandidate(tabId)===null;
   const heading=document.getElementById('group-menu-heading');
   heading.textContent=group?group.title:ids.length>1?'Выбранные вкладки ('+ids.length+')':'Группы вкладок';
   groupTabActions.hidden=Boolean(group);
@@ -974,12 +1006,13 @@ function finishTabGroupOperation(kind,fields){
 }
 function showSelectedTabs(){
   for(const tab of tabsEl.querySelectorAll('[data-tab-id]')){
-    tab.classList.toggle('group-selected',selectedTabIds.has(Number(tab.dataset.tabId)));
+    const selected=selectedTabIds.has(Number(tab.dataset.tabId));
+    tab.classList.toggle('group-selected',selected);
+    tab.setAttribute('aria-pressed',String(selected));
   }
 }
 document.getElementById('split-open').onclick=()=>{
-  const current=state.tabs[state.active]?.id;
-  const tab=groupContext?.tabId===current?state.tabs.find(entry=>entry.id!==current)?.id:groupContext?.tabId;
+  const tab=splitCandidate(groupContext?.tabId);
   closeTabGroupMenu(true);
   if(tab)sendSplit('open',{tab});
 };
@@ -1112,6 +1145,7 @@ let lastTabsKey='';
 function renderTabStrip(){
   const groups=state.tab_groups||[];
   const ids=state.live_ids||[];
+  if(groupContext&&!groupContext.group)document.getElementById('split-open').hidden=splitCandidate(groupContext.tabId)===null;
   const tabsKey=JSON.stringify([state.tabs,state.active,ids.slice().sort(),groups]);
   if(tabsKey===lastTabsKey)return;
   lastTabsKey=tabsKey;
@@ -1121,12 +1155,15 @@ function renderTabStrip(){
     element=>[Number(element.dataset.tabGroupId),element]));
   const wanted=new Set(state.tabs.map(tab=>tab.id));
   const byGroup=new Map(groups.map(group=>[group.id,group]));
+  const visible=new Set(state.tabs.filter(tab=>!byGroup.get(tab.group)?.collapsed).map(tab=>tab.id));
   const live=new Set(ids);
+  if(groupContext&&(groupContext.group?!byGroup.has(groupContext.group.id):groupContext.ids.some(id=>!visible.has(id))))closeTabGroupMenu();
+  if((tabDrag!==null&&!visible.has(tabDrag))||(groupDrag!==null&&!byGroup.has(groupDrag)))clearTabDrag();
   const groupCounts=new Map();
   for(const tab of state.tabs){
     if(tab.group)groupCounts.set(tab.group,(groupCounts.get(tab.group)||0)+1);
   }
-  for(const id of selectedTabIds)if(!wanted.has(id))selectedTabIds.delete(id);
+  for(const id of selectedTabIds)if(!visible.has(id))selectedTabIds.delete(id);
   for(const [id,element] of tabs)if(!wanted.has(id))element.remove();
   for(const [id,element] of headers)if(!byGroup.has(id))element.remove();
   const ordered=[];
@@ -1142,7 +1179,9 @@ function renderTabStrip(){
       setText(header.children[2],group.collapsed?String(groupCounts.get(group.id)||0):'');
       header.title=group.pinned?group.title+' · Закреплена':group.title;
       header.setAttribute('aria-expanded',String(!group.collapsed));
-      header.classList.toggle('active',state.tabs[state.active]?.group===group.id);
+      const active=state.tabs[state.active]?.group===group.id;
+      header.classList.toggle('active',active);
+      if(active&&group.collapsed)header.setAttribute('aria-current','page');else header.removeAttribute('aria-current');
       header.onclick=()=>sendGroup('collapse',{id:group.id});
       header.oncontextmenu=event=>showTabGroupMenu(event,header,null,group);
       ordered.push(header);
@@ -1183,7 +1222,7 @@ function renderTabStrip(){
     item.hidden=Boolean(group?.collapsed);
     if(group)item.dataset.groupColor=group.color;else delete item.dataset.groupColor;
     item.classList.toggle('active',index===state.active);
-    item.setAttribute('aria-selected',String(index===state.active));
+    if(index===state.active)item.setAttribute('aria-current','page');else item.removeAttribute('aria-current');
     const title=tab.title||'Новая вкладка';
     if(item.title!==title)item.title=title;
     const icon=tab.icon||'globe';
@@ -1258,7 +1297,7 @@ function render(){
   updateHub();
   renderTabStrip();
   renderSplit();
-  if(document.activeElement!==address) address.value=state.url||'';
+  syncAddress(address,state.url||'',addressContext(state.tabs[state.active]?.id,state.split?'split':'single'));
   const isHttps=(state.url||'').startsWith('https://');
   secure.dataset.icon=state.url_warning?'warning':(isHttps?'lock':'info');
   window.updateLiteIcon(secure,secure.dataset.icon);
@@ -1291,7 +1330,11 @@ function render(){
   document.getElementById('google-passwords').title='Google Password Manager — passwords.google.com';
 }
 window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');b.textContent=maximized?'❐':'□';b.setAttribute('aria-label',maximized?'Восстановить окно':'Развернуть окно');};
-window.browserUpdate=value=>{const previous=state;state=value;render();if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
+window.browserUpdate=value=>{const previous=state;state=value;
+  if((previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile){
+    closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
+  }
+  render();if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
 let noticeTimer;
 window.browserNotice=message=>{
   const el=document.getElementById('notice');
@@ -1716,7 +1759,7 @@ const workspaceName=document.getElementById('workspace-name');
 const workspaceDensity=document.getElementById('workspace-density');
 const workspaceUseAccent=document.getElementById('workspace-accent-enabled');
 const workspaceAccent=document.getElementById('workspace-accent');
-let workspaceRenderKey='';
+let workspaceRenderKey='',workspaceEditorKey='';
 function workspaceFor(id){return (state.workspaces||[]).find(space=>space.id===id);}
 // Workspace overrides affect rendering, while the profile editors keep their own values.
 function workspaceDisplay(profile,space=workspaceFor(state.current_workspace)){
@@ -1730,19 +1773,23 @@ function renderWorkspaces(active){
   if(panelName!=='workspaces')return;
   const spaces=state.workspaces||[];
   const key=JSON.stringify([active?.id,spaces]);
-  if(workspaceRenderKey===key)return;
-  workspaceRenderKey=key;
-  const rows=[{id:0,name:'Вкладки этого окна'},...spaces].map(space=>{
-    const button=document.createElement('button');
-    button.type='button';
-    button.dataset.workspaceId=String(space.id);
-    button.textContent=space.name;
-    if((active?.id??0)===space.id)button.setAttribute('aria-current','true');
-    button.onclick=()=>{window.openPanel(null);send('workspace_switch',{id:space.id});};
-    return button;
-  });
-  workspaceList.replaceChildren(...rows);
+  if(workspaceRenderKey!==key){
+    workspaceRenderKey=key;
+    const rows=[{id:0,name:'Вкладки этого окна'},...spaces].map(space=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.dataset.workspaceId=String(space.id);
+      button.textContent=space.name;
+      if((active?.id??0)===space.id)button.setAttribute('aria-current','true');
+      button.onclick=()=>{window.openPanel(null);send('workspace_switch',{id:space.id});};
+      return button;
+    });
+    workspaceList.replaceChildren(...rows);
+  }
   workspacePrefs.hidden=!active;
+  const editorKey=active?JSON.stringify([active.id,active.name,active.display]):'';
+  if(workspaceEditorKey===editorKey)return;
+  workspaceEditorKey=editorKey;
   if(!active)return;
   workspaceName.value=active.name;
   const prefs=active.display||{};
@@ -1770,10 +1817,10 @@ document.getElementById('workspace-editor').onsubmit=event=>{
 document.getElementById('workspace-open-home').onclick=()=>{window.openPanel(null);send('new_tab');};
 window.workspaceChanged=()=>{
   document.getElementById('workspace-new-name').value='';
-  workspaceRenderKey='';
-  selectedTabIds.clear();
+  workspaceRenderKey='';workspaceEditorKey='';
+  selectedTabIds.clear();showSelectedTabs();clearTabDrag();
   window.openPanel(null);
-  address.blur();
+  for(const input of addressInputs)input.blur();
 };
 
 const downloadSearch=document.getElementById('download-search');
