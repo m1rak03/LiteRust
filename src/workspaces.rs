@@ -77,6 +77,12 @@ impl WindowWorkspaces {
         }
     }
 
+    pub(crate) fn clear_navigation_history(&mut self) {
+        if let Some(session) = &mut self.ordinary {
+            crate::storage::clear_tab_history(&mut session.tabs);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.current.is_none() && self.ordinary.is_none()
     }
@@ -162,6 +168,14 @@ impl Catalog {
             .iter()
             .any(|item| Some(item.id) != excluded && item.name.to_lowercase() == key))
         .then_some(name)
+    }
+
+    pub(crate) fn clear_navigation_history(&mut self) {
+        for workspace in &mut self.0 {
+            if let Some(session) = &mut workspace.session {
+                crate::storage::clear_tab_history(&mut Rc::make_mut(session).tabs);
+            }
+        }
     }
 
     pub fn clean(&mut self) {

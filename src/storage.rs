@@ -697,6 +697,19 @@ impl BrowserData {
         customization
     }
 
+    /// Locate a tab in the exact workspace that owns its cached view.
+    pub fn tab_in_workspace(&self, workspace: crate::workspaces::Id, id: u64) -> Option<&Tab> {
+        let current = self.workspace.current.unwrap_or(0);
+        let tabs = if workspace == current {
+            &self.tabs
+        } else if workspace == 0 {
+            &self.workspace.ordinary.as_ref()?.tabs
+        } else {
+            &self.workspaces.get(workspace)?.session.as_ref()?.tabs
+        };
+        tabs.iter().find(|tab| tab.id == id)
+    }
+
     pub fn tab_session(&self) -> crate::workspaces::TabSession {
         crate::workspaces::TabSession {
             tabs: self.tabs.clone(),
@@ -943,7 +956,9 @@ impl BrowserData {
             b.url = Url::parse(&b.url)
                 .map(|url| url.to_string())
                 .unwrap_or_default();
-            seen_bookmarks.insert(b.url.clone())
+            // The canonical form can grow past MAX_URL_LEN (e.g. escaped
+            // Unicode). Reject it during the first clean, not on the next load.
+            valid_web_url(&b.url) && seen_bookmarks.insert(b.url.clone())
         });
         self.bookmarks.truncate(MAX_BOOKMARKS);
         for b in &mut self.bookmarks {
@@ -951,7 +966,14 @@ impl BrowserData {
             b.folder = b
                 .folder
                 .take()
-                .and_then(|folder| folders.iter().find(|name| name.as_str() == folder).cloned());
+                .and_then(|folder| bookmark_folder_name(&folder))
+                .and_then(|folder| {
+                    let key = folder.to_lowercase();
+                    folders
+                        .iter()
+                        .find(|name| name.to_lowercase() == key)
+                        .cloned()
+                });
         }
         self.history.retain(|h| valid_web_url(&h.url));
         if self.history.len() > MAX_HISTORY {
@@ -970,6 +992,9 @@ impl BrowserData {
         for (index, entry) in self.downloads.iter_mut().enumerate() {
             // Downloads from older versions used IDs scoped to a process.
             entry.id = index as u64 + 1;
+            // Legacy metadata may still contain sensitive source parameters.
+            // Preserve the entry and destination, but never expose that URL.
+            entry.url = download_source(&entry.url);
             if matches!(
                 entry.state(),
                 DownloadStatus::Running | DownloadStatus::Paused
@@ -1163,6 +1188,23 @@ impl BrowserData {
         true
     }
 
+    /// Clear the shared visit log and all saved navigation stacks in this profile.
+    /// Keep open tabs, their current addresses, bookmarks, downloads and site data.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.workspaces.clear_navigation_history();
+        self.clear_window_history();
+    }
+
+    /// Window-local part, also applied to other live windows sharing the profile.
+    pub fn clear_window_history(&mut self) {
+        clear_tab_history(&mut self.tabs);
+        self.workspace.clear_navigation_history();
+        for session in &mut self.additional_windows {
+            session.clear_navigation_history();
+        }
+    }
+
     pub fn update_history_title(&mut self, url: &str, title: &str) {
         if self.browser_settings.history_enabled {
             if let Some(entry) = self.history.iter_mut().rev().find(|h| h.url == url) {
@@ -1198,7 +1240,7 @@ impl BrowserData {
     pub fn record_download_start(&mut self, id: u64, url: String, file: String) {
         self.downloads.push(DownloadEntry {
             id,
-            url,
+            url: download_source(&url),
             file,
             status: DownloadStatus::Running.label().into(),
             started_at: now(),
@@ -1224,6 +1266,31 @@ impl BrowserData {
             entry.total = progress.total;
         }
     }
+}
+
+pub(crate) fn clear_tab_history(tabs: &mut [Tab]) {
+    for tab in tabs {
+        tab.back.clear();
+        tab.forward.clear();
+    }
+}
+
+/// Download records show source addresses without query/fragment or credentials.
+/// Apply this to live records and older persisted data through the same path.
+fn download_source(input: &str) -> String {
+    const MAX_SOURCE_LEN: usize = 4096;
+    if input.len() > MAX_SOURCE_LEN || !valid_web_url(input) {
+        return String::new();
+    }
+    let Ok(mut url) = Url::parse(input) else {
+        return String::new();
+    };
+    url.set_query(None);
+    url.set_fragment(None);
+    if url.as_str().len() > MAX_SOURCE_LEN {
+        return String::new();
+    }
+    url.to_string()
 }
 
 fn bookmark_folder_name(name: &str) -> Option<String> {
@@ -1351,6 +1418,116 @@ mod tests {
         );
         assert!(data.downloads.is_empty());
     }
+    #[test]
+    fn legacy_bookmark_folder_aliases_keep_membership() {
+        let data: BrowserData = serde_json::from_value(serde_json::json!({
+            "bookmark_folders": [" Projects ", "PROJECTS", "Other"],
+            "bookmarks": [
+                {"url":"https://first.example.test/", "title":"Keep", "added_at":2, "folder":" Projects "},
+                {"url":"https://second.example.test/", "title":"Also keep", "added_at":3, "folder":"PROJECTS"},
+                {"url":"https://root.example.test/", "title":"Root", "added_at":4, "folder":"Unknown"}
+            ]
+        })).unwrap();
+        let data = data.clean();
+        assert_eq!(data.bookmark_folders, ["Projects", "Other"]);
+        assert_eq!(data.bookmarks[0].folder.as_deref(), Some("Projects"));
+        assert_eq!(data.bookmarks[1].folder.as_deref(), Some("Projects"));
+        assert_eq!(data.bookmarks[2].folder, None);
+    }
+
+    #[test]
+    fn legacy_bookmark_normalization_is_stable_and_keeps_folder_membership() {
+        let too_long = format!("https://example.test/{}", "あ".repeat(1000));
+        assert!(valid_web_url(&too_long));
+        assert!(!valid_web_url(Url::parse(&too_long).unwrap().as_str()));
+        let data: BrowserData = serde_json::from_value(serde_json::json!({
+            "bookmark_folders": [" Projects ", "PROJECTS", "Other"],
+            "bookmarks": [
+                {"url": too_long, "title":"Cannot navigate", "added_at":1, "folder":"Projects"},
+                {"url":"https://EXAMPLE.test", "title":"Keep", "added_at":2, "folder":" Projects "},
+                {"url":"https://other.example.test/", "title":"Also keep", "added_at":3, "folder":"PROJECTS"},
+                {"url":"https://root.example.test/", "title":"Root", "added_at":4, "folder":"Unknown"}
+            ]
+        })).unwrap();
+        let first = data.clean();
+        assert_eq!(first.bookmark_folders, ["Projects", "Other"]);
+        assert_eq!(first.bookmarks.len(), 3);
+        assert_eq!(first.bookmarks[0].url, "https://example.test/");
+        assert_eq!(first.bookmarks[0].folder.as_deref(), Some("Projects"));
+        assert_eq!(first.bookmarks[1].folder.as_deref(), Some("Projects"));
+        assert_eq!(first.bookmarks[2].folder, None);
+        let second = first.clone().clean();
+        assert_eq!(first.bookmarks_as_html(), second.bookmarks_as_html());
+        assert_eq!(first.bookmarks.len(), second.bookmarks.len());
+    }
+
+    #[test]
+    fn legacy_download_source_never_displays_query_fragment_or_credentials() {
+        let data: BrowserData = serde_json::from_value(serde_json::json!({"downloads":[
+            {"url":"https://example.test/a?token=synthetic#private","file":"a","status":"Готово","started_at":1},
+            {"url":"https://user:synthetic@example.test/b","file":"b","status":"Отменено","started_at":2}
+        ]})).unwrap();
+        let restored = data.clean();
+        assert_eq!(restored.downloads[0].url, "https://example.test/a");
+        assert_eq!(restored.downloads[1].url, "");
+        assert_eq!(restored.downloads[0].file, "a");
+        assert_eq!(restored.downloads[0].state(), DownloadStatus::Completed);
+        assert_eq!(restored.downloads[1].file, "b");
+        assert_eq!(restored.downloads[1].state(), DownloadStatus::Cancelled);
+    }
+
+    #[test]
+    fn download_sources_are_sanitized_at_recording_and_migration() {
+        let mut data = BrowserData::default();
+        let cases = [
+            (
+                "https://EXAMPLE.test/file?token=synthetic#private",
+                "https://example.test/file",
+            ),
+            ("https://user:synthetic@example.test/file", ""),
+            ("file:///C:/synthetic", ""),
+            ("https://example.test/é", "https://example.test/%C3%A9"),
+        ];
+        for (i, (source, _)) in cases.iter().enumerate() {
+            data.record_download_start(i as u64 + 1, source.to_string(), format!("file-{i}"));
+        }
+        let oversized = format!("https://example.test/{}", "あ".repeat(500));
+        assert!(oversized.len() <= 4096);
+        assert!(Url::parse(&oversized).unwrap().as_str().len() > 4096);
+        data.record_download_start(5, oversized.clone(), "file-4".into());
+        for (item, expected) in data
+            .downloads
+            .iter()
+            .zip(cases.iter().map(|(_, expected)| *expected).chain([""]))
+        {
+            assert_eq!(item.url, expected);
+        }
+        for (item, source) in data.downloads.iter_mut().zip(
+            cases
+                .iter()
+                .map(|(source, _)| *source)
+                .chain([oversized.as_str()]),
+        ) {
+            item.url = source.into(); // simulate historical profile format
+            item.status = DownloadStatus::Completed.label().into();
+            item.received = 128;
+            item.total = Some(128);
+        }
+        let migrated = data.clean();
+        for (i, (item, expected)) in migrated
+            .downloads
+            .iter()
+            .zip(cases.iter().map(|(_, expected)| *expected).chain([""]))
+            .enumerate()
+        {
+            assert_eq!(item.url, expected);
+            assert_eq!(item.file, format!("file-{i}"));
+            assert_eq!(item.state(), DownloadStatus::Completed);
+            assert_eq!(item.received, 128);
+            assert_eq!(item.total, Some(128));
+        }
+    }
+
     #[test]
     fn canonical_bookmarks_and_capacity_never_drop_existing() {
         let mut data = BrowserData::default();
@@ -1726,6 +1903,109 @@ mod expanded_settings_tests {
             assert_eq!(data.browser_settings.clone().validated().home(), NEW_TAB);
         }
     }
+    #[test]
+    fn cached_library_lookup_uses_the_owning_workspace_not_the_active_tab_id() {
+        use crate::workspaces::TabSession;
+        let mut data = BrowserData::default();
+        let current = data.workspaces.create("Active").unwrap();
+        let parked = data.workspaces.create("Parked").unwrap();
+        data.workspace.current = Some(current);
+        let mut web = Tab::web("https://example.test/");
+        web.id = 7;
+        let mut history = Tab::internal(HISTORY);
+        history.id = 7;
+        data.tabs = vec![web.clone()];
+        data.workspace.ordinary = Some(TabSession {
+            tabs: vec![history.clone()],
+            ..Default::default()
+        });
+        data.workspaces.get_mut(parked).unwrap().session = Some(std::rc::Rc::new(TabSession {
+            tabs: vec![history],
+            ..Default::default()
+        }));
+        assert_eq!(data.tab_in_workspace(current, 7).unwrap().url, web.url);
+        assert_eq!(data.tab_in_workspace(0, 7).unwrap().url, HISTORY);
+        assert_eq!(data.tab_in_workspace(parked, 7).unwrap().url, HISTORY);
+        assert!(data.tab_in_workspace(99, 7).is_none());
+        assert!(data.tab_in_workspace(parked, 99).is_none());
+    }
+
+    #[test]
+    fn clearing_history_removes_navigation_stacks_in_every_session_without_closing_tabs() {
+        use crate::{window_session::WindowSession, workspaces::TabSession};
+        fn visited(id: u64) -> Tab {
+            let mut tab = Tab::web("https://current.example.test/");
+            tab.id = id;
+            tab.title = format!("Tab {id}");
+            tab.back.push("https://past.example.test/".into());
+            tab.forward.push("https://future.example.test/".into());
+            tab
+        }
+        let mut data = BrowserData {
+            tabs: vec![visited(1)],
+            ..Default::default()
+        };
+        data.workspace.ordinary = Some(TabSession {
+            tabs: vec![visited(2)],
+            ..Default::default()
+        });
+        data.additional_windows.push(WindowSession {
+            tabs: vec![visited(3)],
+            workspace: crate::workspaces::WindowWorkspaces {
+                current: None,
+                ordinary: Some(TabSession {
+                    tabs: vec![visited(4)],
+                    ..Default::default()
+                }),
+            },
+            ..Default::default()
+        });
+        let id = data.workspaces.create("Parked").unwrap();
+        data.workspaces.get_mut(id).unwrap().session = Some(std::rc::Rc::new(TabSession {
+            tabs: vec![visited(5)],
+            ..Default::default()
+        }));
+        data.record_visit("https://past.example.test/", "Past");
+        data.toggle_bookmark("https://saved.example.test/", "Saved");
+        let shared_before = data.profile.clone();
+        data.clear_history();
+        let tabs = [
+            &data.tabs[0],
+            &data.workspace.ordinary.as_ref().unwrap().tabs[0],
+            &data.additional_windows[0].tabs[0],
+            &data.additional_windows[0]
+                .workspace
+                .ordinary
+                .as_ref()
+                .unwrap()
+                .tabs[0],
+            &data
+                .workspaces
+                .get(id)
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .tabs[0],
+        ];
+        for (i, tab) in tabs.into_iter().enumerate() {
+            let tab_id = i as u64 + 1;
+            assert_eq!(tab.id, tab_id);
+            assert_eq!(tab.url, "https://current.example.test/");
+            assert_eq!(tab.title, format!("Tab {tab_id}"));
+            assert!(
+                tab.back.is_empty() && tab.forward.is_empty(),
+                "History remains in tab {tab_id}"
+            );
+        }
+        assert!(data.history.is_empty());
+        assert_eq!(data.bookmarks.len(), 1);
+        // Independent snapshot/COW data is not changed implicitly.
+        assert_eq!(shared_before.history.len(), 1);
+        data.record_visit("https://new.example.test/", "New");
+        assert_eq!(data.history.len(), 1);
+    }
+
     #[test]
     fn disabling_history_keeps_existing_records_without_recording_new_ones() {
         let mut data = BrowserData::default();

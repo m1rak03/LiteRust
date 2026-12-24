@@ -6,6 +6,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 
+// The loopback server must recognize real open-ended HTTP Range requests.
+const parseResumeRange = value => /^bytes=(\d+)-$/i.exec(value || '');
+assert.equal(parseResumeRange('bytes=1024-')?.[1], '1024');
+assert.equal(parseResumeRange('BYTES=0-')?.[1], '0');
+assert.equal(parseResumeRange('bytes=invalid-'), null);
+assert.equal(parseResumeRange(undefined), null);
+
 async function run() {
   const executable = fs.realpathSync(process.argv[2]);
   const temp = fs.realpathSync(process.env.LITERUST_TEST_TEMP || os.tmpdir());
@@ -19,7 +26,7 @@ async function run() {
       response.writeHead(404).end();
       return;
     }
-    const range = /^bytes=(\\d+)-$/i.exec(request.headers.range || '');
+    const range = parseResumeRange(request.headers.range);
     let sent = range ? Number(range[1]) : 0;
     if (sent >= size) {
       response.writeHead(416, { 'Content-Range': 'bytes */' + size }).end();
@@ -80,4 +87,4 @@ async function run() {
   }
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });

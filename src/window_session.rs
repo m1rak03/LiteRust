@@ -47,6 +47,12 @@ pub struct WindowSession {
 }
 
 impl WindowSession {
+    /// Clear navigation history in this window, including its parked ordinary space.
+    pub fn clear_navigation_history(&mut self) {
+        crate::storage::clear_tab_history(&mut self.tabs);
+        self.workspace.clear_navigation_history();
+    }
+
     pub fn clean(&mut self) {
         crate::workspaces::validate_tabs(
             &mut self.tabs,
