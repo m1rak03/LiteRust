@@ -2,7 +2,7 @@ use crate::storage::{valid_web_url, NEW_TAB};
 use url::Url;
 
 /// Only HTTP(S) addresses may be typed/opened. All other input is a search.
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchEngine {
     #[default]
@@ -102,33 +102,6 @@ pub fn typed_address(input: &str) -> Option<String> {
 
 pub fn destination_with_theme(input: &str, engine: SearchEngine, dark: bool) -> String {
     destination_for(input, engine, Some(dark))
-}
-
-#[derive(serde::Serialize)]
-pub struct Suggestion<'a> {
-    pub title: &'a str,
-    pub url: &'a str,
-}
-
-pub fn suggestion_candidates(
-    data: &crate::storage::BrowserData,
-) -> impl Iterator<Item = Suggestion<'_>> {
-    let history = data
-        .history
-        .iter()
-        .rev()
-        .filter(|_| data.browser_settings.history_enabled)
-        .map(|entry| Suggestion {
-            title: &entry.title,
-            url: &entry.url,
-        });
-    let bookmarks = data.bookmarks.iter().rev().map(|entry| Suggestion {
-        title: &entry.title,
-        url: &entry.url,
-    });
-    bookmarks
-        .chain(history)
-        .filter(|entry| crate::security::safe_top_level_navigation(entry.url))
 }
 
 #[cfg(test)]

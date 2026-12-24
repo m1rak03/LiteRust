@@ -1,4 +1,4 @@
-//! Local address-bar ranking. Suggestions never issue network requests.
+//! Rank local matches and merge optional provider results for both search fields.
 
 use std::{
     cmp::Reverse,
@@ -207,10 +207,81 @@ pub fn suggestions(
     language: Language,
     private_mode: bool,
 ) -> Vec<Match> {
+    if input.trim().is_empty() {
+        if private_mode || !data.browser_settings.history_enabled {
+            return vec![];
+        }
+        let mut seen = std::collections::HashSet::new();
+        return data
+            .history
+            .iter()
+            .rev()
+            .filter_map(|entry| {
+                let query = data
+                    .search_engine
+                    .query_from(&url::Url::parse(&entry.url).ok()?)?;
+                if query.trim().is_empty()
+                    || query.len() > 512
+                    || reject_address_input(&query)
+                    || !seen.insert(query.to_lowercase())
+                {
+                    return None;
+                }
+                let mut row = search_match(query, data.search_engine.name(), language);
+                row.label = language.pick("Недавний запрос", "Recent search").into();
+                Some(row)
+            })
+            .take(LIMIT)
+            .collect();
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs());
     ranked(data, input, language, private_mode, now)
+}
+
+/// The start page can open a site or run a search. Browser commands stay in the toolbar.
+pub fn home_rows(rows: &mut Vec<Match>) {
+    rows.retain(|row| !matches!(row.action, Action::Command { .. }));
+    for row in rows {
+        if matches!(row.action, Action::Tab { .. }) {
+            row.action = Action::Visit {
+                url: row.detail.clone(),
+            };
+        }
+    }
+}
+
+/// Reserve room for local matches and the original query, then add unique completions.
+pub fn add_completions(
+    rows: &mut Vec<Match>,
+    input: &str,
+    results: Vec<String>,
+    language: Language,
+) {
+    let Some(last) = rows.last() else { return };
+    if !matches!(&last.action, Action::Search {query} if query == input.trim()) {
+        return;
+    }
+    let engine = last.detail.clone();
+    let mut seen: std::collections::HashSet<_> = rows
+        .iter()
+        .map(|item| item.completion.to_lowercase())
+        .collect();
+    let extra: Vec<_> = results
+        .into_iter()
+        .filter(|text| seen.insert(text.to_lowercase()))
+        .take(3)
+        .map(|text| {
+            let mut row = search_match(text, &engine, language);
+            row.label = language.pick("Подсказка", "Suggestion").into();
+            row
+        })
+        .collect();
+    let fallback = rows.pop().unwrap();
+    rows.truncate(LIMIT - 1 - extra.len());
+    rows.extend(extra);
+    rows.push(fallback);
 }
 
 fn ranked(
@@ -424,6 +495,49 @@ mod tests {
             title: title.into(),
             visited_at: (100 - days) * DAY,
         });
+    }
+
+    #[test]
+    fn both_search_boxes_deduplicate_recent_and_provider_queries() {
+        let mut data = BrowserData::default();
+        for _ in 0..2 {
+            visit(
+                &mut data,
+                "https://www.google.com/search?q=rust+book",
+                "Book",
+                1,
+            );
+        }
+        assert_eq!(suggestions(&data, "", Language::En, false).len(), 1);
+        assert!(suggestions(&data, "", Language::En, true).is_empty());
+        let mut items = rows(&data, "rust", false);
+        home_rows(&mut items);
+        add_completions(
+            &mut items,
+            "rust",
+            vec![
+                "Rust".into(),
+                "Rust Book".into(),
+                "rust tutorial".into(),
+                "Rust Tutorial".into(),
+            ],
+            Language::En,
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            ["rust book", "rust tutorial", "rust"]
+        );
+        assert!(items
+            .iter()
+            .all(|row| matches!(row.action, Action::Search { .. })));
+        let mut commands = rows(&data, "> settings", false);
+        home_rows(&mut commands);
+        assert!(commands.is_empty());
+        data.browser_settings.history_enabled = false;
+        assert!(suggestions(&data, "", Language::En, false).is_empty());
     }
 
     #[test]

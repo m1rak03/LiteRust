@@ -209,7 +209,131 @@ body.split-active{--page-start:172px}
 #vpn .selected-server select{box-sizing:border-box;width:100%;min-width:0}
 #vpn .vpn-empty{padding:12px 8px}
 .vpn-actions,.panel-heading{flex-wrap:wrap}.vpn-actions button{max-width:100%}
-#palette-rows{display:grid;gap:8px}#palette-rows label{display:grid;align-items:center;grid-template-columns:minmax(90px,1fr) 44px 9ch auto;gap:6px}#palette-rows input{min-width:0;max-width:100%}#site-actions{position:absolute;right:6px;top:86px;z-index:11;background:var(--surface);font-size:12px}#site-actions:not([open]){background:transparent}#site-actions>summary{cursor:pointer}#site-actions button{padding:7px}
+#site-actions{position:absolute;right:6px;top:86px;z-index:11;background:var(--surface);font-size:12px}#site-actions:not([open]){background:transparent}#site-actions>summary{cursor:pointer}#site-actions button{padding:7px}
+#address-suggestions{z-index:20;padding:3px;box-shadow:0 12px 28px #0003}
+#address-suggestions button{border-radius:6px}
+#address-suggestions button[aria-selected=true],#address-suggestions button:hover{background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
+#address-suggestions .suggestion-label{font-size:11px}
+#address-suggestions button[data-kind=search] .suggestion-label{color:var(--accent)}
+/* Page tools and printing use the current theme, including profile overrides. */
+#tools,#print{padding:22px clamp(16px,4vw,64px) 40px;scrollbar-width:thin;container-type:inline-size}
+#tools .library-body,.print-body{max-width:990px;margin:auto}
+.utility-heading,.native-print,.calc-display{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.utility-heading{margin-bottom:20px}
+.utility-heading h2{font-weight:600;letter-spacing:-.8px;font-size:26px;line-height:1.2;margin:0}
+.utility-heading .close-panel{display:grid;place-items:center;padding:9px;border-radius:50%}
+#tools .tool-actions{display:flex;flex-wrap:wrap;gap:8px}
+#tools .tool-actions button,#print-pdf{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+#tools .tool-actions .ui-icon,#print-pdf .ui-icon{width:16px;height:16px}
+#tools .tool-actions .ui-icon{color:var(--accent)}
+#tools .tool-actions button{padding:9px 12px}
+#tool-preferences summary{color:var(--muted);padding:6px 0;font-weight:500;width:fit-content}
+#tools .settings-cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,.8fr);gap:16px;align-items:stretch;margin-top:12px}
+#tools article,#print article{padding:20px;border-radius:16px;border:1px solid var(--line);min-width:0}
+#tools h3,#print h3{font-size:16px;font-weight:600;margin:0 0 16px;letter-spacing:-.2px}
+#tools article button,#print article button{margin:0}
+#tools article input:not([type=checkbox]),#tool-notes{width:100%;min-width:0}
+#tools .library-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+#tools-tabs{margin:12px 0}
+#tools-tabs button,#notes-list button{text-align:start;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+#tools-tabs button,#notes-list button:not([aria-current=true]){border-color:transparent;background:var(--bg)}
+#notes-editor label{font-size:12px;color:var(--muted)}
+#notes-editor textarea{height:112px}
+#notes-editor button{margin:6px 4px 0 0}
+#notes-empty{padding:42px 10px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:10px}
+#tools .calculator{grid-column:2;grid-row:1;align-self:start}
+.calc-fields{display:grid;grid-template-columns:minmax(0,1fr) 58px minmax(0,1fr);gap:8px}
+.calc-fields input,.calc-fields select{font-variant-numeric:tabular-nums;text-align:center;min-width:0}
+#tools .calc-fields .current{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 14%,transparent)}
+.calc-display{margin:12px 0;min-height:62px;background:var(--bg);border-radius:10px;font-size:22px;color:var(--muted);padding:9px 14px}
+#calc-result{font-size:28px;font-weight:550;letter-spacing:-.7px;overflow-wrap:anywhere;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+#calc-result.long{font-size:16px;letter-spacing:0}
+.calc-keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#tools .calc-keys button{padding:8px 4px;min-height:37px;font-size:15px;border:1px solid transparent;border-radius:10px;background:color-mix(in srgb,var(--text) 7%,var(--surface));font-variant-numeric:tabular-nums}
+#tools .calc-keys button:nth-child(4n),#tools .calc-keys button:nth-child(-n+3){color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
+#tools .calc-keys button:hover{border-color:var(--accent)}
+.calc-keys [data-key="0"]{grid-column:span 2}
+#tools .calc-keys [data-key="="],#print #print-pdf,#theme-color-choice [value=reset]{background:var(--accent);color:var(--accent-ink,var(--bg));font-weight:650;border-color:transparent}
+#tools .calc-keys [data-key="="]:hover,#print-pdf:hover,#theme-color-choice [value=reset]:hover{filter:brightness(1.08)}
+#print .native-print{padding:18px 22px;margin-bottom:16px}
+#print .native-print h3{margin-bottom:4px}
+.native-print>div{flex:1}
+.native-print small,.paper-preview figcaption,#sheet-size{color:var(--muted);font-size:12px}
+.utility-symbol{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
+.utility-symbol .ui-icon{width:23px;height:23px}
+#print-native{border-color:var(--accent);color:var(--accent)}
+#print .pdf-grid{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:clamp(20px,3vw,44px);padding:24px}
+.paper-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#print label{font-size:12px;color:var(--muted);margin:0}
+#print label select,#print label input:not([type=checkbox]){display:block;width:100%;min-width:0;margin-top:6px;min-height:38px}
+#print .pdf-check{display:flex;gap:9px;align-items:center;margin-top:16px;color:var(--text);font-size:13px}
+.pdf-check input{accent-color:var(--accent);width:16px;height:16px;margin:0}
+#print #pdf-captions label{margin-top:12px}
+#print #print-pdf{width:100%;margin-top:20px;min-height:41px}
+.paper-preview{display:flex;flex-direction:column;align-items:center;justify-content:space-between;min-width:0;gap:18px;min-height:275px;margin:0;border-radius:12px;padding:18px;background-color:var(--bg);background-image:radial-gradient(color-mix(in srgb,var(--line) 60%,transparent) .8px,transparent .8px);background-size:13px 13px}
+.paper-preview figcaption,#sheet-size{padding:4px 10px;background:var(--bg);font-variant-numeric:tabular-nums}
+.paper-stage{width:min(100%,264px);display:grid;place-items:center}
+#pdf-sheet{position:relative;background:#fff;box-shadow:0 8px 22px #0003,0 0 0 1px #8884;border-radius:2px;overflow:hidden}
+#sheet-content{position:absolute;inset:var(--sheet-y) var(--sheet-x);border:1px dashed #9ba9bb;display:flex;flex-direction:column;justify-content:space-between;padding:4%;gap:6%}
+#pdf-sheet.with-background #sheet-content{background:#e4edf5}
+#sheet-header,#sheet-footer{font-size:7px;color:#5a667a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:8px}
+#sheet-footer{text-align:right}
+.sheet-lines{flex:1;min-height:0;background:repeating-linear-gradient(to bottom,#c9d0da 0 3px,transparent 3px 11px);overflow:hidden}
+.sheet-lines:before{content:"";display:block;width:65%;height:6px;background:#738398;box-shadow:0 0 0 7px #fff}
+.with-background .sheet-lines:before{box-shadow:0 0 0 7px #e4edf5}
+#appearance .palette-controls{justify-content:flex-start;gap:12px 24px}
+#appearance .palette-controls label{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text)}
+#reset-user-colors{margin-left:auto}
+#appearance details{background:var(--surface);border:1px solid var(--line);border-radius:12px;margin:10px 0;padding:0 16px}
+#appearance details[open]{padding-bottom:16px}
+#appearance summary{cursor:pointer;font-weight:600;font-size:14px;padding:15px 0}
+#appearance summary::marker{color:var(--accent)}
+#appearance details .theme-heading{margin-top:0}
+.palette-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.palette-actions+.palette-actions{margin-top:10px}
+.palette-actions input,.palette-actions select{flex:1 1 160px;min-width:0}
+#my-palettes button,#my-palettes input,#my-palettes select,#palette-rows button,#palette-rows input{
+  box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);
+  border-radius:8px;font:inherit;padding:7px 10px;min-height:35px
+}
+#appearance input[type=color]{box-sizing:border-box;width:48px;height:35px;padding:3px;cursor:pointer;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+#appearance input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+#appearance input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
+#my-palettes button,#palette-rows button{cursor:pointer}
+#my-palettes button:disabled{cursor:default;opacity:.55}
+#my-palettes button:enabled:hover,#palette-rows button:hover,#appearance input[type=color]:hover{border-color:var(--accent)}
+#my-palettes #palette-use:enabled{color:var(--accent);border-color:var(--accent)}
+#palette-rows{display:grid;gap:8px}
+#palette-rows .palette-slot{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 48px 100px auto;gap:10px}
+#palette-rows input{min-width:0;width:100%}
+#palette-rows input[maxlength]{font:13px Consolas,monospace;padding:6px}
+@media(max-width:570px){
+  #palette-rows .palette-slot{grid-template-columns:48px minmax(0,1fr) auto}
+  #palette-rows label{grid-column:1/-1}
+  #reset-user-colors{margin-left:0}
+}
+#theme-color-choice{max-width:min(470px,90vw);padding:24px;border-radius:16px}
+#theme-color-choice::backdrop{background:#0008}
+#theme-color-choice h3{margin:0;font-size:19px}
+#theme-color-choice p{color:var(--muted);line-height:1.5;margin:12px 0 18px}
+#theme-color-choice button,#reset-user-colors{padding:10px 14px;cursor:pointer;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:9px}
+#theme-color-choice button:hover,#reset-user-colors:hover{border-color:var(--accent)}
+@container (max-width:690px){
+  #tools .settings-cards{grid-template-columns:minmax(0,1fr)}
+  #tools .calculator{grid-column:1}
+  #print .pdf-grid{grid-template-columns:minmax(0,1fr) 34%;gap:16px;padding:16px}
+  #print .native-print{padding:16px}
+  #print .native-print .utility-symbol{display:none}
+  .paper-preview{padding:12px}
+}
+@container (max-width:530px){
+  #print .pdf-grid{grid-template-columns:minmax(0,1fr)}
+  #print .native-print{flex-wrap:wrap}
+  #print .native-print>div{flex-basis:100%}
+  #print-native{width:100%}
+  .paper-stage{width:min(100%,190px)}
+  .paper-grid{grid-template-columns:repeat(auto-fit,minmax(min(136px,100%),1fr))}
+}
 </style></head><body>
 <div class="tabstrip"><button id="profile-account" title="Аккаунты Google, Яндекс и другие" aria-label="Аккаунты"><span class="google-g" data-icon="user"></span><span>Аккаунты<small>Google · Яндекс</small></span></button><button type="button" id="workspace-switcher" aria-label="Рабочие пространства" title="Рабочие пространства"><i class="workspace-icon" aria-hidden="true"></i><span id="workspace-label">Пространства</span></button><div class="tabs" id="tabs" aria-label="Вкладки"></div><div id="window-drag-space" aria-hidden="true"></div><div class="window-controls"><button id="window-minimize" aria-label="Свернуть окно">−</button><button id="window-maximize" aria-label="Развернуть окно">□</button><button id="window-close" aria-label="Закрыть окно">×</button></div></div>
 <div class="controls">
@@ -290,10 +414,33 @@ body.split-active{--page-start:172px}
 <section id="appearance" hidden aria-label="Оформление">
   <div class="panel-heading"><div><span class="eyebrow">ВАШ LITERUST</span><h2>Пространство по вкусу</h2></div><button id="close-appearance" aria-label="Закрыть оформление">Готово ✓</button></div>
   <p class="appearance-intro">Сначала выберите характер интерфейса, затем — палитру. Все стили сочетаются с тёмными и светлыми темами.</p><div class="preset-row" id="presets"></div><h3 class="catalog-label">Форма вкладок <span>30 вариантов</span></h3><div id="designs" aria-label="30 стилей вкладок"></div>
-  <div class="theme-heading"><label>Фон / Background <input type="color" id="palette-background"></label><label>Акцент / Accent <input type="color" id="palette-accent"></label><button id="reset-user-colors" type="button">Сбросить мои цвета</button></div>
+  <div class="theme-heading palette-controls"><label>Фон <input type="color" id="palette-background"></label><label>Акцент <input type="color" id="palette-accent"></label><button id="reset-user-colors" type="button">Вернуть цвета темы</button></div>
 <dialog id="theme-color-choice" aria-labelledby="theme-choice-title"><h3 id="theme-choice-title">Применить новую тему</h3>
-<div class="color-actions"><button type="button" value="keep">Сохранить мои цвета</button><button type="button" value="reset">Сбросить мои цвета</button></div></dialog><details id="my-palettes"><summary>Мои палитры / My palettes</summary><select id="palette-list" aria-label="Сохранённые палитры"></select>
-<input id="palette-name" maxlength="40" aria-label="Название палитры"><button id="palette-save">Сохранить</button><button id="palette-use">Выбрать</button><button id="palette-delete">Удалить</button><button id="palette-undo">Отменить</button><button id="palette-export">Экспорт JSON</button><label>Импорт JSON <input type="file" accept=".json" id="palette-import"></label></details><details id="palette-editor"><summary>Расширенные цвета / Advanced colors</summary><div id="palette-rows"></div></details><details><summary>Готовые темы / Presets</summary><div class="theme-heading"><h3>330 тем</h3><input id="theme-search" type="search" placeholder="Название темы" aria-label="Поиск темы"><label>Показать <select id="theme-filter"><option value="all">Все темы</option><option value="dark">Тёмные</option><option value="light">Светлые</option><option value="contrast">Контрастные</option></select></label></div>
+<p>Какие цвета использовать? Сохранённые палитры останутся в списке.</p>
+<div class="color-actions"><button type="button" value="reset" autofocus>Использовать цвета темы</button><button type="button" value="keep">Сохранить мои цвета</button><button type="button" value="cancel">Отмена</button></div></dialog>
+  <details id="my-palettes">
+    <summary>Мои палитры</summary>
+    <div class="palette-actions">
+      <select id="palette-list" aria-label="Сохранённые палитры"></select>
+      <button id="palette-use">Выбрать</button>
+      <button id="palette-delete">Удалить</button>
+    </div>
+    <div class="palette-actions">
+      <input id="palette-name" maxlength="40" aria-label="Название палитры" placeholder="Название палитры">
+      <button id="palette-save">Сохранить</button>
+    </div>
+    <div class="palette-actions">
+      <button id="palette-undo">Отменить изменение</button>
+      <button id="palette-export">Экспорт JSON</button>
+      <button id="palette-open-file">Импорт JSON</button>
+      <input type="file" accept=".json" id="palette-import" hidden>
+    </div>
+  </details>
+  <details id="palette-editor">
+    <summary>Расширенные цвета</summary>
+    <div id="palette-rows"></div>
+  </details>
+  <details><summary>Готовые темы</summary><div class="theme-heading"><h3>330 тем</h3><input id="theme-search" type="search" placeholder="Название темы" aria-label="Поиск темы"><label>Показать <select id="theme-filter"><option value="all">Все темы</option><option value="dark">Тёмные</option><option value="light">Светлые</option><option value="contrast">Контрастные</option></select></label></div>
   <div id="themes" aria-label="Цветовые темы"></div></details>
   <p class="panel-note">Выбор сохраняется автоматически · Оформление панели и внутренних страниц</p>
 </section>
@@ -319,7 +466,8 @@ body.split-active{--page-start:172px}
 <p><label><input id="browser-background_links" type="checkbox"> Открывать новые ссылки в фоне</label></p>
 <p><label>Масштаб страниц <select id="browser-zoom_percent"><option>50</option><option>75</option><option>90</option><option>100</option><option>110</option><option>125</option><option>150</option><option>175</option><option>200</option></select> %</label></p>
 <p><label><input id="browser-history_enabled" type="checkbox"> Записывать историю посещений</label></p><small>Выключение не удаляет старую историю и не включает приватный режим: вкладки и данные сайтов сохраняются.</small>
-<p><button id="save-browser-settings">Сохранить настройки браузера</button><button id="reset-browser-settings">Сбросить настройки браузера</button></p><small id="browser-settings-status" role="status"></small></article><article data-category="search"><h3>Поиск из адресной строки</h3><p>Выберите сервис для запросов из адресной строки и новой вкладки.</p><label for="search-engine">Поисковая система</label><select id="search-engine" style="padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--line)"><option value="google">Google</option><option value="yandex">Яндекс</option><option value="duckduckgo">DuckDuckGo</option><option value="bing">Bing</option><option value="brave">Brave Search</option></select><small>Поисковик не меняет движок WebView2 и доверие TLS-сертификатам.</small></article><article data-category="privacy"><h3>История и данные сайтов</h3><button class="settings-action-row" data-menu="clear-history"><span><strong>Очистить историю</strong><small>Удаление записей после подтверждения</small></span><span data-icon="chevron"></span></button><button class="settings-action-row" data-menu="clear-site-data"><span><strong>Очистить cookies и кэш</strong><small>Вы выйдете из аккаунтов сайтов</small></span><span data-icon="chevron"></span></button><button class="settings-action-row" data-menu="new-private-window"><span><strong>Открыть приватное окно</strong><small>Отдельная временная сессия</small></span><span data-icon="chevron"></span></button><p>Для отключения записи истории откройте раздел «Запуск и вкладки».</p></article><article data-category="privacy"><h3>Фильтрация рекламы</h3><button data-menu="toggle-network-blocking">Сетевой фильтр</button><button data-menu="toggle-cosmetic-filter">Косметический фильтр</button><small>Экспериментальные функции. Могут влиять на работу некоторых сайтов.</small></article><article data-category="performance">
+<p><button id="save-browser-settings">Сохранить настройки браузера</button><button id="reset-browser-settings">Сбросить настройки браузера</button></p><small id="browser-settings-status" role="status"></small></article><article data-category="search"><h3>Поиск и подсказки</h3><p>Выберите сервис для запросов из адресной строки и новой вкладки.</p><label for="search-engine">Поисковая система</label><select id="search-engine" style="padding:10px;border-radius:10px;background:var(--surface);color:var(--text);border:1px solid var(--line)"><option value="google">Google</option><option value="yandex">Яндекс</option><option value="duckduckgo">DuckDuckGo</option><option value="bing">Bing</option><option value="brave">Brave Search</option></select><p><label><input id="online-suggestions" type="checkbox"> Подсказки поисковика при вводе</label></p>
+<small>В адресной строке и на главной доступны локальные подсказки. Если включить этот параметр, текст от трёх символов будет передаваться выбранному поисковику до нажатия Enter. В приватном окне эта функция отключена.</small></article><article data-category="privacy"><h3>История и данные сайтов</h3><button class="settings-action-row" data-menu="clear-history"><span><strong>Очистить историю</strong><small>Удаление записей после подтверждения</small></span><span data-icon="chevron"></span></button><button class="settings-action-row" data-menu="clear-site-data"><span><strong>Очистить cookies и кэш</strong><small>Вы выйдете из аккаунтов сайтов</small></span><span data-icon="chevron"></span></button><button class="settings-action-row" data-menu="new-private-window"><span><strong>Открыть приватное окно</strong><small>Отдельная временная сессия</small></span><span data-icon="chevron"></span></button><p>Для отключения записи истории откройте раздел «Запуск и вкладки».</p></article><article data-category="privacy"><h3>Фильтрация рекламы</h3><button data-menu="toggle-network-blocking">Сетевой фильтр</button><button data-menu="toggle-cosmetic-filter">Косметический фильтр</button><small>Экспериментальные функции. Могут влиять на работу некоторых сайтов.</small></article><article data-category="performance">
 <h3>Ресурсы вкладок</h3>
 <label for="resource-mode">Режим управления памятью</label>
 <select id="resource-mode">
@@ -393,7 +541,7 @@ body.split-active{--page-start:172px}
 <pre id="diagnostics-preview" tabindex="0"></pre>
 <button id="diagnostics-export" disabled>Сохранить отчёт</button>
 </div>
-</article><article data-category="accounts"><button id="open-password-settings">Пароли и автозаполнение</button></article><article data-category="about"><h3>LiteRust {{LITERUST_VERSION}}</h3><p>Экспериментальный браузер для Windows на Rust и Microsoft WebView2.</p><button id="set-default-browser">Браузер по умолчанию / Default browser</button><button id="open-about">О браузере</button><button id="settings-release">Открыть выпуски на GitHub</button><small>Версия установщика указана в описании выпуска. Обновление выполняется запуском нового установщика.</small></article></div><div id="settings-pending" hidden><span>Есть несохранённые настройки запуска.</span><button id="settings-back-to-draft">Вернуться к ним</button></div></div></div></section>
+</article><article data-category="accounts"><button id="open-password-settings">Пароли и автозаполнение</button></article><article data-category="about"><h3>LiteRust {{LITERUST_VERSION}}</h3><p>Экспериментальный браузер для Windows на Rust и Microsoft WebView2.</p><button id="set-default-browser">Браузер по умолчанию</button><button id="open-about">О браузере</button><button id="settings-release">Открыть выпуски на GitHub</button><small>Версия установщика указана в описании выпуска. Обновление выполняется запуском нового установщика.</small></article></div><div id="settings-pending" hidden><span>Есть несохранённые настройки запуска.</span><button id="settings-back-to-draft">Вернуться к ним</button></div></div></div></section>
 <section id="vpn" class="hub-panel vpn-workspace" hidden aria-label="VPN-хаб">
 <div class="vpn-servers">
   <div class="vpn-title"><div><span class="eyebrow">LITERUST / VPN</span><h2>Серверы</h2></div><button id="vpn-open-import" title="Добавить ключ или подписку" aria-label="Добавить серверы">＋</button></div>
@@ -446,29 +594,59 @@ body.split-active{--page-start:172px}
 </div>
 <input type="file" id="bookmark-file" accept=".html,.htm,text/html" hidden>
 <div id="notice" role="status" aria-live="polite"></div>
-<section id="passwords" class="hub-panel" hidden><button class="close-panel">Закрыть</button><article id="password-controls"><h3>Пароли и автозаполнение</h3><label><input type="checkbox" id="password-autosave"> Предлагать сохранение и обновление паролей в этом профиле WebView2</label><p>Ранее сохранённые пароли могут предлагаться для заполнения и после отключения сохранения.</p></article></section><section id="about-page" class="hub-panel" hidden><button class="close-panel">Закрыть</button><h2>LiteRust {{LITERUST_VERSION}}</h2><p>Rust · Tao · Wry · Microsoft WebView2</p><button id="about-release">GitHub Releases</button></section><section id="print" class="hub-panel" hidden><button class="close-panel">Закрыть</button><h2>Печать и PDF</h2><article>
-<label><input id="print-captions" type="checkbox" checked> Колонтитулы в PDF</label>
-<label for="print-header">Заголовок страницы вверху</label><input id="print-header" type="text" maxlength="240">
-<label for="print-footer">Текст внизу страницы</label><input id="print-footer" type="text" maxlength="240">
-<label>Бумага <select id="pdf-paper"><option value="a4">A4</option><option value="letter">Letter</option></select></label>
-<label>Ориентация <select id="pdf-orientation"><option value="portrait">Книжная</option><option value="landscape">Альбомная</option></select></label>
-<label>Масштаб печати (%) <input type="number" id="pdf-scale" required min="25" max="200" value="100"></label>
-<label>Поля (мм) <input type="number" id="pdf-margin" required min="0" max="40" value="10"></label>
-<label><input id="print-backgrounds" type="checkbox"> Печатать фон страницы</label>
-<button id="print-pdf">Сохранить PDF</button><button id="print-native">Предпросмотр и печать</button>
-<p>Чтобы напечатать страницу с вашим текстом, сохраните PDF и отправьте его на принтер.</p>
-</article></section><section id="tools" class="hub-panel library-manager" hidden aria-label="Инструменты">
+<section id="passwords" class="hub-panel" hidden><button class="close-panel">Закрыть</button><article id="password-controls"><h3>Пароли и автозаполнение</h3><label><input type="checkbox" id="password-autosave"> Предлагать сохранение и обновление паролей в этом профиле WebView2</label><p>Ранее сохранённые пароли могут предлагаться для заполнения и после отключения сохранения.</p></article></section><section id="about-page" class="hub-panel" hidden><button class="close-panel">Закрыть</button><h2>LiteRust {{LITERUST_VERSION}}</h2><p>Rust · Tao · Wry · Microsoft WebView2</p><button id="about-release">GitHub Releases</button></section>
+<section id="print" class="hub-panel" hidden aria-labelledby="print-title">
+  <div class="print-body">
+    <div class="utility-heading"><h2 id="print-title">Печать и PDF</h2>
+      <button class="close-panel" aria-label="Закрыть" data-icon="close"></button>
+    </div>
+    <article class="native-print">
+      <span class="utility-symbol" data-icon="print"></span>
+      <div><h3>Принтер</h3><small>Выбор принтера, страниц и числа копий в окне печати Windows.</small></div>
+      <button id="print-native">Предпросмотр и печать</button>
+    </article>
+    <article class="pdf-grid">
+      <div class="pdf-controls">
+        <h3>Сохранение в PDF</h3>
+        <div class="paper-grid">
+          <label>Бумага<select id="pdf-paper"><option value="a4">A4</option><option value="letter">Letter</option></select></label>
+          <label>Ориентация<select id="pdf-orientation"><option value="portrait">Книжная</option><option value="landscape">Альбомная</option></select></label>
+          <label>Масштаб печати (%)<input type="number" id="pdf-scale" required min="25" max="200" value="100"></label>
+          <label>Поля (мм)<input type="number" id="pdf-margin" required min="0" max="40" value="10"></label>
+        </div>
+        <label class="pdf-check"><input id="print-backgrounds" type="checkbox"> Печатать фон страницы</label>
+        <label class="pdf-check"><input id="print-captions" type="checkbox" checked> Колонтитулы в PDF</label>
+        <div id="pdf-captions">
+          <label>Заголовок страницы вверху<input id="print-header" type="text" maxlength="240"></label>
+          <label>Текст внизу страницы<input id="print-footer" type="text" maxlength="240"></label>
+        </div>
+        <button id="print-pdf"><span data-icon="downloads"></span>Сохранить PDF</button>
+      </div>
+      <figure class="paper-preview">
+        <figcaption>Схема листа</figcaption>
+        <div class="paper-stage" aria-hidden="true">
+          <div id="pdf-sheet">
+            <div id="sheet-content"><div id="sheet-header"></div><div class="sheet-lines"></div><div id="sheet-footer"></div></div>
+          </div>
+        </div>
+        <output id="sheet-size"></output>
+      </figure>
+    </article>
+  </div>
+</section>
+<section id="tools" class="hub-panel library-manager" hidden aria-label="Инструменты">
   <div class="library-body">
-    <button class="close-panel" type="button">Закрыть</button>
-    <h2>Инструменты</h2>
+    <div class="utility-heading"><h2>Инструменты</h2>
+      <button class="close-panel" aria-label="Закрыть" data-icon="close"></button>
+    </div>
     <nav class="tool-actions" aria-label="Действия со страницей">
-      <button id="tool-print" data-tool="print">Печать / PDF</button>
-      <button id="tool-find" data-tool="find">Поиск по странице</button>
-      <button id="tool-save-page" data-tool="save">Сохранить страницу</button>
-      <button id="tool-translate" data-tool="translate">Перевести выделение…</button>
-      <button data-quick="show_bookmarks" data-tool="bookmarks">Закладки</button>
-      <button data-quick="show_history" data-tool="history">История</button>
-      <button data-quick="show_downloads" data-tool="downloads">Загрузки</button>
+      <button id="tool-print" data-tool="print"><span data-icon="print"></span>Печать / PDF</button>
+      <button id="tool-find" data-tool="find"><span data-icon="search"></span>Поиск по странице</button>
+      <button id="tool-save-page" data-tool="save"><span data-icon="downloads"></span>Сохранить страницу</button>
+      <button id="tool-translate" data-tool="translate"><span data-icon="globe"></span>Перевести выделение…</button>
+      <button data-quick="show_bookmarks" data-tool="bookmarks"><span data-icon="bookmarks"></span>Закладки</button>
+      <button data-quick="show_history" data-tool="history"><span data-icon="history"></span>История</button>
+      <button data-quick="show_downloads" data-tool="downloads"><span data-icon="downloads"></span>Загрузки</button>
     </nav>
     <p id="translation-status" role="status" hidden></p>
     <article id="translation-preview" hidden aria-label="Перевод выделения">
@@ -484,6 +662,25 @@ body.split-active{--page-start:172px}
       <div id="tool-preference-options" class="tool-preference-options"></div>
     </details>
     <div class="settings-cards">
+      <article data-tool="calculator" class="calculator">
+        <h3>Калькулятор</h3>
+        <div class="calc-fields">
+          <input id="calc-a" type="text" inputmode="decimal" maxlength="24" value="0" aria-label="Первое число">
+          <select id="calc-op" aria-label="Действие"><option>+</option><option>−</option><option>×</option><option>÷</option></select>
+          <input id="calc-b" type="text" inputmode="decimal" maxlength="24" value="0" aria-label="Второе число">
+        </div>
+        <div class="calc-display"><span>=</span><output id="calc-result" aria-live="polite">0</output></div>
+        <div class="calc-keys">
+          <button data-key="AC" aria-label="Очистить вычисление">AC</button>
+          <button data-key="±" aria-label="Сменить знак">±</button>
+          <button data-key="back" aria-label="Удалить цифру">⌫</button>
+          <button data-key="÷">÷</button>
+          <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button><button data-key="×">×</button>
+          <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button><button data-key="−">−</button>
+          <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button><button data-key="+">+</button>
+          <button data-key="0">0</button><button data-key=".">.</button><button data-key="=">=</button>
+        </div>
+      </article>
       <article data-tool="notes">
         <h3>Заметки</h3>
         <div class="library-tools">
@@ -511,13 +708,7 @@ body.split-active{--page-start:172px}
         <div id="tools-tabs"></div>
         <button id="tool-duplicate">Дублировать текущую вкладку</button>
       </article>
-      <article data-tool="calculator">
-        <h3>Калькулятор</h3>
-        <input id="calc-a" type="number" value="0" aria-label="Первое число">
-        <select id="calc-op" aria-label="Действие"><option>+</option><option>−</option><option>×</option><option>÷</option></select>
-        <input id="calc-b" type="number" value="0" aria-label="Второе число">
-        <p><output id="calc-result">0</output></p>
-      </article>
+
       <article>
         <h3>Браузер</h3>
         <button id="tools-memory">Освободить память…</button>
@@ -989,6 +1180,9 @@ function render(){
   if(document.activeElement!==document.getElementById('pref-wallpaper_dim'))document.getElementById('pref-wallpaper_dim').value=prefs.wallpaper_dim;document.getElementById('dim-value').textContent=document.getElementById('pref-wallpaper_dim').value+'%';
   const engine=document.getElementById('search-engine');
   engine.value=state.search_engine||'google';
+  const online=document.getElementById('online-suggestions');
+  online.checked=Boolean(state.online_suggestions&&!state.private_mode);
+  online.disabled=Boolean(state.private_mode);
   const engineName=engine.selectedOptions[0]?.textContent?.trim()||'Google';
   if(shownSearchEngine!==engineName){
     shownSearchEngine=engineName;
@@ -999,8 +1193,8 @@ function render(){
   window.applyCustomization(display);
   for(const key of ['font_size','corner_radius','shortcut_count','home_layout','wallpaper_blur']){const el=document.getElementById('pref-'+key);if(document.activeElement!==el)el.value=prefs[key];}
   document.getElementById('pref-custom_accent').checked=prefs.accent!==null;
-  document.getElementById('palette-background').value='#'+(profile.background_color??0x101421).toString(16).padStart(6,'0');
-  const profileAccent='#'+(profile.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  document.getElementById('palette-background').value=pickerValue(profile.background_color,window.themeColors.bg);
+  const profileAccent=pickerValue(profile.accent,window.themeColors.accent);
   document.getElementById('palette-accent').value=profileAccent;
   document.getElementById('pref-accent').value=profileAccent;
   renderBrowserSettings();
@@ -1179,7 +1373,7 @@ function clearSuggestions(){
 function requestSuggestions(input,immediate=false,executeCommand=false){
   clearSuggestions();
   const query=input.value;
-  if(!query.trim()||panelName||!groupMenu.hidden)return;
+  if((panelName&&panelName!==servicePanel(state))||!groupMenu.hidden)return;
   suggestionInput=input;
   const request=suggestionRequest;
   if(executeCommand)pendingCommand=request;
@@ -1189,12 +1383,13 @@ function requestSuggestions(input,immediate=false,executeCommand=false){
     }
   };
   if(immediate)search();
-  else suggestTimer=setTimeout(search,100);
+  else suggestTimer=setTimeout(search,state.online_suggestions?220:100);
 }
 
-window.showSuggestions=(query,items,request)=>{
+window.showSuggestions=(query,items,request,online=false)=>{
+  if(online&&suggestionIndex>=0)return;
   const input=suggestionInput;
-  if(!input||request!==suggestionRequest||document.activeElement!==input||input.value!==query||panelName||!groupMenu.hidden)return;
+  if(!input||request!==suggestionRequest||document.activeElement!==input||input.value!==query||(panelName&&panelName!==servicePanel(state))||!groupMenu.hidden)return;
   if(pendingCommand===request){
     pendingCommand=null;
     if(items[0]?.action.kind==='command'){submitAddress(input,items[0]);return;}
@@ -1219,6 +1414,7 @@ window.showSuggestions=(query,items,request)=>{
     const label=document.createElement('span');
     label.className='suggestion-label';label.textContent=item.label;
     row.append(content,label);
+    row.dataset.kind=item.action.kind;
     row.title=item.detail||item.title;
     row.onmousedown=event=>event.preventDefault();
     row.onclick=()=>submitAddress(input,item);
@@ -1250,14 +1446,16 @@ function submitAddress(input,row=null){
   input.blur();
 }
 for(const input of addressInputs){
-  input.oninput=()=>requestSuggestions(input);
+  input.oninput=event=>event.isComposing?clearSuggestions():requestSuggestions(input);
+  input.oncompositionend=()=>requestSuggestions(input);
+  input.onclick=()=>{if(!input.value&&!suggestionItems.length)requestSuggestions(input,true);};
   input.onblur=clearSuggestions;
   input.onkeydown=event=>{
     if(event.isComposing||event.ctrlKey||event.altKey||event.metaKey)return;
     const items=suggestionInput===input?suggestionItems:[];
     if(event.key==='ArrowDown'||event.key==='ArrowUp'){
       if(!items.length){
-        if(event.key==='ArrowDown'&&input.value.trim()){
+        if(event.key==='ArrowDown'){
           event.preventDefault();requestSuggestions(input,true);
         }
         return;
@@ -1312,6 +1510,7 @@ window.openPanel=name=>{
   if(name==='print'){
     document.getElementById('print-header').value=Array.from(state.tabs[state.active]?.title||'').slice(0,240).join('');
     document.getElementById('print-footer').value=Array.from(state.url||'').slice(0,240).join('');
+    updateSheet();
   }
   if(name)document.getElementById(name).querySelector('button')?.focus();else document.getElementById('settings-button').focus();
 };
@@ -1834,6 +2033,14 @@ document.getElementById('vpn-disconnect').onclick=()=>applyVpn(false);
 document.getElementById('show-appearance').onclick=()=>setAppearanceOpen(true);
 document.getElementById('close-appearance').onclick=()=>setAppearanceOpen(false);
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!appearance.hidden&&!colorChoice.open)setAppearanceOpen(false);});
+// Native color inputs require hex. Let the browser convert the theme's HSL colors.
+let colorParser;
+function pickerValue(custom,themeColor){
+  if(custom!=null)return '#'+custom.toString(16).padStart(6,'0');
+  colorParser??=document.createElement('canvas').getContext('2d');
+  colorParser.fillStyle=themeColor;
+  return colorParser.fillStyle;
+}
 function resolvedColors(prefs){
   const base=state.base_palette;
   return {background_color:prefs.background_color??base?.background_color??null,accent:prefs.accent??base?.accent??null,
@@ -1844,13 +2051,13 @@ for(const button of colorChoice.querySelectorAll('button'))button.onclick=()=>co
 function chooseAppearance(extra,base=null,resetOnly=false){
   const colors=currentColors(),space=workspaceFor(state.current_workspace);
   const hasColors=colors.background_color!=null||colors.accent!=null||colors.palette.some(v=>v!=null)||space?.display?.accent!=null;
-  const changeBase=base!==null||('theme' in extra&&(extra.theme!==state.appearance?.theme||state.base_palette));
+  const changeBase=base!==null||'theme' in extra||resetOnly;
   function apply(reset){
     const options={};
     if(changeBase||reset)rememberColors();
     if(changeBase){
       if(base){options.base_palette=base;state.base_palette=base;}
-      else if(state.base_palette){options.clear_base=true;state.base_palette=null;}
+      else if(state.base_palette||reset){options.clear_base=true;state.base_palette=null;}
     }
     if(reset){
       options.reset_colors=true;
@@ -1898,6 +2105,7 @@ document.getElementById('discard-background').onclick=()=>{
   menu.classList.remove('open');
   if(confirm('Выгрузить подходящие фоновые вкладки? При возврате сайты загрузятся заново.'))send('discard_background');
 };
+document.getElementById('online-suggestions').onchange=e=>send('set_online_suggestions',{enabled:e.target.checked});
 document.getElementById('search-engine').onchange=e=>send('set_search_engine',{engine:e.target.value});
 document.getElementById('wallpaper-save').onclick=()=>{const value=document.getElementById('wallpaper-url').value.trim();if(!value.startsWith('https://')){document.getElementById('wallpaper-status').textContent='Нужна HTTPS-ссылка на изображение.';return;}send('set_background',{value});};
 document.getElementById('wallpaper-reset').onclick=()=>send('set_background',{value:''});
@@ -1911,7 +2119,12 @@ function currentColors(){
  const c=state.customization||{};
  return {background_color:c.background_color??null,accent:c.accent??null,palette:Array.from({length:32},(_,i)=>c.palette?.[i]??null)};
 }
-function rememberColors(){previousColors.push({colors:currentColors(),base:state.base_palette??null,appearance:{...state.appearance}});if(previousColors.length>20)previousColors.shift();}
+function rememberColors(){
+ const space=workspaceFor(state.current_workspace);
+ previousColors.push({colors:currentColors(),base:state.base_palette??null,appearance:{...state.appearance},
+   workspace:space?.id,accent:space?.display?.accent??null});
+ if(previousColors.length>20)previousColors.shift();
+}
 function applyColors(colors,remember=true){
  if(remember)rememberColors();
  state.customization={...state.customization,...colors};
@@ -1922,6 +2135,11 @@ function listPalettes(){
  const selected=paletteList.value;
  paletteList.replaceChildren(...Object.keys(state.saved_palettes||{}).map(name=>new Option(name,name)));
  if(Object.hasOwn(state.saved_palettes||{},selected))paletteList.value=selected;
+ if(!paletteList.length)paletteList.add(new Option('Нет сохранённых палитр',''));
+ paletteList.disabled=!paletteList.value;
+ document.getElementById('palette-use').disabled=!paletteList.value;
+ document.getElementById('palette-delete').disabled=!paletteList.value||!!state.private_mode;
+ document.getElementById('palette-save').disabled=!!state.private_mode;
 }
 paletteList.onchange=()=>document.getElementById('palette-name').value=paletteList.value;
 document.getElementById('my-palettes').ontoggle=listPalettes;
@@ -1936,12 +2154,18 @@ document.getElementById('palette-undo').onclick=()=>{
   const previous=previousColors.pop();if(!previous)return;
   state.base_palette=previous.base;state.appearance=previous.appearance;
   send('set_appearance',{...previous.appearance,...(previous.base?{base_palette:previous.base}:{clear_base:true})});
+  const space=workspaceFor(state.current_workspace);
+  if(space&&space.id===previous.workspace&&(space.display?.accent??null)!==previous.accent){
+    space.display={...space.display,accent:previous.accent};
+    send('workspace_update',{id:space.id,name:space.name,display:space.display});
+  }
   applyColors(previous.colors,false);
 };
 document.getElementById('palette-export').onclick=()=>{
  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(resolvedColors(currentColors()),null,2)],{type:'application/json'}));
  a.href=url;a.download='literust-theme.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
+document.getElementById('palette-open-file').onclick=()=>document.getElementById('palette-import').click();
 document.getElementById('palette-import').onchange=async e=>{
  const file=e.target.files[0];e.target.value='';if(!file)return;
  try{
@@ -1968,14 +2192,18 @@ function setPaletteSlot(index,value,save){
   if(save){rememberColors();state.customization=prefs;updatePaletteRows();send('set_customization',{value:prefs});}
 }
 for(const [index,[label]] of window.paletteSlots.entries()){
-  const row=document.createElement('label'),color=document.createElement('input'),hex=document.createElement('input'),reset=document.createElement('button');
+  const row=document.createElement('div'),caption=document.createElement('label');
+  const color=document.createElement('input'),hex=document.createElement('input'),reset=document.createElement('button');
+  row.className='palette-slot';
+  color.id=caption.htmlFor='palette-slot-'+index;
+  caption.textContent=label;
   color.type='color';color.setAttribute('aria-label',label);
   hex.maxLength=9;hex.setAttribute('aria-label',label+' HEX');reset.type='button';reset.textContent='Сброс';
   color.oninput=()=>{hex.value=color.value+'ff';setPaletteSlot(index,parseInt(hex.value.slice(1),16),false);};
   color.onchange=()=>setPaletteSlot(index,parseInt(color.value.slice(1)+'ff',16),true);
   hex.onchange=()=>{const v=hex.value.trim();if(!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v)){updatePaletteRows();return;}setPaletteSlot(index,parseInt(v.slice(1)+(v.length===7?'ff':''),16),true);};
   reset.onclick=()=>setPaletteSlot(index,null,true);
-  row.append(label,color,hex,reset);document.getElementById('palette-rows').append(row);paletteInputs.push({color,hex});
+  row.append(caption,color,hex,reset);document.getElementById('palette-rows').append(row);paletteInputs.push({color,hex});
 }
 document.getElementById('palette-editor').ontoggle=updatePaletteRows;
 for(const id of ['palette-background','palette-accent']){
@@ -1986,6 +2214,7 @@ for(const id of ['palette-background','palette-accent']){
   };
   document.getElementById(id).onchange=e=>{
     const key=id==='palette-background'?'background_color':'accent';
+    rememberColors();
     state.customization={...state.customization,[key]:parseInt(e.target.value.slice(1),16)};
     render();send('set_customization',{value:state.customization});
   };
@@ -1993,7 +2222,7 @@ for(const id of ['palette-background','palette-accent']){
 function saveCustomization(){const value={...state.customization};for(const key of customBools)value[key]=document.getElementById('pref-'+key).checked;for(const key of customNumbers)value[key]=Number(document.getElementById('pref-'+key).value);value.accent=document.getElementById('pref-custom_accent').checked?parseInt(document.getElementById('pref-accent').value.slice(1),16):null;state.customization=value;render();send('set_customization',{value});}
 for(const key of [...customBools,...customNumbers,'custom_accent','accent'])document.getElementById('pref-'+key).onchange=saveCustomization;
 document.getElementById('pref-wallpaper_dim').oninput=e=>document.getElementById('dim-value').textContent=e.target.value+'%';
-document.getElementById('reset-customization').onclick=()=>{document.activeElement?.blur();state.customization={...window.customizationDefaults};render();send('set_customization',{value:state.customization});};
+document.getElementById('reset-customization').onclick=()=>{document.activeElement?.blur();chooseAppearance({},null,true);state.customization={...window.customizationDefaults};render();send('set_customization',{value:state.customization});};
 const browserDefaults={language:'ru',home_url:'',startup:'restore',background_links:false,history_enabled:true,zoom_percent:100};
 let browserSettingsDirty=false;
 function renderBrowserSettings(){if(browserSettingsDirty)return;const p={...browserDefaults,...state.browser_settings};for(const key of Object.keys(browserDefaults)){const el=document.getElementById('browser-'+key);if(el.type==='checkbox')el.checked=p[key];else el.value=p[key];}}
@@ -2286,9 +2515,29 @@ document.getElementById('account-save').onclick=()=>{send('set_account_prompt',{
 document.getElementById('bg-save').onclick=()=>send('set_background_style',{value:{mode:Number(document.getElementById('bg-mode').value),color_a:parseInt(document.getElementById('bg-a').value.slice(1),16),color_b:parseInt(document.getElementById('bg-b').value.slice(1),16),angle:Number(document.getElementById('bg-angle').value)}});
 document.getElementById('tls-store').onclick=()=>send('open_certificates');
 document.getElementById('tool-print').onclick=()=>window.openPanel('print');
-document.getElementById('print-captions').onchange=e=>{
-  for(const id of ['print-header','print-footer'])document.getElementById(id).disabled=!e.target.checked;
-};
+function updateSheet(){
+  const paper=document.getElementById('pdf-paper').value;
+  const landscape=document.getElementById('pdf-orientation').value==='landscape';
+  const [short,long]=paper==='a4'?[210,297]:[215.9,279.4];
+  const [width,height]=landscape?[long,short]:[short,long];
+  const margin=Math.min(40,Math.max(0,document.getElementById('pdf-margin').valueAsNumber||0));
+  const sheet=document.getElementById('pdf-sheet');
+  sheet.style.aspectRatio=width+'/'+height;
+  sheet.style.width=(landscape?100:100*short/long)+'%';
+  sheet.style.setProperty('--sheet-x',100*margin/width+'%');
+  sheet.style.setProperty('--sheet-y',100*margin/height+'%');
+  sheet.classList.toggle('with-background',document.getElementById('print-backgrounds').checked);
+  document.getElementById('sheet-size').textContent=(paper==='a4'?'A4':'Letter')+' · '+width+' × '+height+' мм';
+  const captions=document.getElementById('print-captions').checked;
+  document.getElementById('pdf-captions').hidden=!captions;
+  for(const slot of ['header','footer']){
+    const field=document.getElementById('print-'+slot);
+    field.disabled=!captions;
+    document.getElementById('sheet-'+slot).textContent=captions?field.value:'';
+  }
+}
+document.getElementById('print').addEventListener('input',updateSheet);
+document.getElementById('print').addEventListener('change',updateSheet);
 document.getElementById('print-native').onclick=()=>{window.openPanel(null);send('print_native');};
 document.getElementById('print-pdf').onclick=()=>{
   const header=document.getElementById('print-header').value,footer=document.getElementById('print-footer').value;
@@ -2319,6 +2568,56 @@ document.getElementById('tool-duplicate').onclick=()=>{window.openPanel(null);se
 document.getElementById('tools-memory').onclick=()=>document.getElementById('discard-background').click();
 document.getElementById('tools-settings').onclick=()=>window.openPanel('settings');
 document.querySelectorAll('[data-quick]').forEach(b=>b.onclick=()=>{window.openPanel(null);send(b.dataset.quick);});
-function calculate(){const a=Number(document.getElementById('calc-a').value),b=Number(document.getElementById('calc-b').value),op=document.getElementById('calc-op').value;const result=op==='+'?a+b:op==='−'?a-b:op==='×'?a*b:a/b;document.getElementById('calc-result').textContent=Number.isFinite(result)?String(result):'Нет конечного результата';}
-for(const id of ['calc-a','calc-b','calc-op'])document.getElementById(id).oninput=calculate;
+const calcA=document.getElementById('calc-a'),calcB=document.getElementById('calc-b');
+const calcOp=document.getElementById('calc-op'),calcResult=document.getElementById('calc-result');
+let operand=calcA,replaceOperand=true;
+function selectOperand(field,replace){
+  operand=field;replaceOperand=replace;
+  calcA.classList.toggle('current',field===calcA);
+  calcB.classList.toggle('current',field===calcB);
+}
+function calculate(){
+  const number=field=>field.value.trim()?Number(field.value.replace(',','.')):NaN;
+  const a=number(calcA),b=number(calcB),op=calcOp.value;
+  const result=op==='+'?a+b:op==='−'?a-b:op==='×'?a*b:a/b;
+  const finite=Number.isFinite(result);
+  calcResult.textContent=finite?String(Number(result.toPrecision(15))):'Нет конечного результата';
+  calcResult.classList.toggle('long',calcResult.textContent.length>14);
+  return finite;
+}
+for(const field of [calcA,calcB]){
+  field.onfocus=()=>selectOperand(field,false);
+  field.oninput=()=>{selectOperand(field,false);calculate();};
+  field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();useResult();}};
+}
+calcOp.oninput=()=>{selectOperand(calcB,true);calculate();};
+function useResult(){
+  if(!calculate())return;
+  calcA.value=calcResult.textContent;calcB.value='0';calcOp.value='+';
+  selectOperand(calcA,true);
+}
+document.querySelector('.calc-keys').onclick=event=>{
+  const key=event.target.closest('button')?.dataset.key;
+  if(!key)return;
+  if(key==='AC'){
+    calcA.value=calcB.value='0';calcOp.value='+';selectOperand(calcA,true);
+  }else if(key==='='){useResult();return;}
+  else if(['+','−','×','÷'].includes(key)){
+    calcOp.value=key;selectOperand(calcB,true);
+  }else{
+    let value=operand.value;
+    if(key==='back')value=value.slice(0,-1);
+    else if(key==='±')value=value.startsWith('-')?value.slice(1):'-'+value;
+    else{
+      if(replaceOperand)value='';
+      if(key==='.'){
+        if(!/[.,]/.test(value))value=(value||'0')+'.';
+      }else value=(value==='0'?'':value)+key;
+    }
+    if(value.length<=operand.maxLength)operand.value=value||'0';
+    replaceOperand=false;
+  }
+  calculate();
+};
+selectOperand(calcA,true);
 </script></body></html>

@@ -1,3 +1,19 @@
+# LiteRust 0.18.0-alpha.8 · Интерфейс / UI
+
+Снимки тестовых страниц LiteRust в Chromium. Для обеих строк поиска использованы одинаковые примеры ответов. Панель PDF показана при ширине окна 690 пикселей.
+
+These Chromium screenshots use LiteRust UI fixtures with sample suggestions in both fields. The PDF panel is shown at a window width of 690 pixels.
+
+![Адресная строка / Address bar](assets/alpha8/toolbar-search.png)
+
+![Поиск на главной / Home search](assets/alpha8/home-search.png)
+
+![Палитры и сброс цветов / Palettes and color reset](assets/alpha8/palette.png)
+
+![Инструменты и калькулятор / Tools and calculator](assets/alpha8/tools.png)
+
+![Печать и PDF / Print and PDF](assets/alpha8/print-light.png)
+
 # LiteRust 0.18.0-alpha.7 · Windows
 
 Снимки сделаны в работающем браузере с временным локальным профилем. Настройки принтера зависят от драйвера Windows.
