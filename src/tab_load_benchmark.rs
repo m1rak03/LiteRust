@@ -62,6 +62,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if cycles > 400 || (cycles > 0 && count < 2) {
         return Err("The churn fixture requires at least two tabs and at most 400 cycles".into());
     }
+    // The existing churn test deliberately holds every controller live. The
+    // cache comparison instead uses the normal defaults in both builds.
+    let compare_cache = std::env::var_os("LITERUST_BENCHMARK_HOME_CACHE").is_some();
     let started = Instant::now();
     let mut events = EventLoopBuilder::<WindowMessage>::with_user_event().build();
     let options = WindowOptions {
@@ -73,7 +76,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         vpn_running: false,
         system_vpn_active: false,
     };
-    let data = BrowserData {
+    let mut data = BrowserData {
         profile: std::rc::Rc::new(literust_browser::storage::ProfileData {
             account_prompt_seen: true,
             ..Default::default()
@@ -81,6 +84,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     }
     .clean();
+    if !compare_cache {
+        data.background_policy = literust_browser::tab_resources::BackgroundPolicy::Off;
+    }
     let proxy = events.create_proxy();
     let mut browser = create_browser(&events, &proxy, data, options, None)?;
     let runtime = wry::webview_version()?;
@@ -143,10 +149,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(settle_at) = settle_at {
             if now >= settle_at {
-                let inventory = webview_resources::inventory(
+                let mut inventory = webview_resources::inventory(
                     [&browser.toolbar, &browser.dock]
                         .into_iter().chain(browser.pages.values().map(|page| &page.view)),
                 );
+                if compare_cache {
+                    inventory.include_host();
+                }
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = tx.send(webview_resources::sample(inventory, Some(Duration::from_secs(2))));
@@ -217,9 +226,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ready.load(Ordering::Relaxed)
         )
     })?;
-    if browser.pages.len() != count || sample.memory_coverage == 0 {
+    if browser.data.tabs.len() != count
+        || !browser.pages.contains_key(&browser.active_id())
+        || (!compare_cache && browser.pages.len() != count)
+        || sample.memory_coverage == 0
+    {
         return Err(format!(
-            "Expected {count} live tabs, got {}. Process sample: {sample:?}",
+            "Invalid sample for {count} tabs, {} live. Process sample: {sample:?}",
             browser.pages.len()
         )
         .into());

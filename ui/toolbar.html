@@ -1498,6 +1498,7 @@ window.openPanel=name=>{
   if(name&&serviceCommands[name]&&name!==current&&typeof state.settings_tab==='boolean'){send(serviceCommands[name]);return;}
   if(!name&&current)name=current;
   if(name!=='appearance'&&colorChoice.open)colorChoice.close();
+  if(name==='appearance')ensureAppearanceChoices();
   panelName=name;closeTabGroupMenu();clearSuggestions();
   if(typeof cancelShortcutRecording==='function')cancelShortcutRecording();
   for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','bookmarks-manager','downloads-manager','workspaces'])document.getElementById(id).hidden=id!==name&&!(name==='vpn'&&id===current);
@@ -1986,6 +1987,9 @@ function updateHub(){
   resourceMode.value=mode;
   resourceModeDescription.textContent=resourceDescriptions[mode]||'';
   const policy=state.background_policy||'browser_pages';
+  if(mode==='manual'&&policy!=='off'){
+    resourceModeDescription.textContent='Сайты выгружаются вручную. Из пустых главных страниц в фоне остаётся одна. Черновики сохраняются.';
+  }
   backgroundPolicy.value=policy;
   backgroundPolicy.disabled=mode==='performance';
   backgroundDescription.textContent=backgroundDescriptions[mode==='performance'?'off':policy]||'';
@@ -2075,24 +2079,30 @@ function chooseAppearance(extra,base=null,resetOnly=false){
 }
 document.getElementById('reset-user-colors').onclick=()=>chooseAppearance({},null,true);
 for(const [design,theme,name] of [[0,10,'Орбита'],[1,52,'Минимализм'],[2,12,'Студия'],[3,53,'Классика'],[4,50,'Терминал']]){const b=document.createElement('button');b.className='preset';b.textContent=name;b.onclick=()=>chooseAppearance({design,theme});document.getElementById('presets').append(b);}
-const previewStyle=document.createElement('style');previewStyle.textContent=window.designPreviewCSS;document.head.append(previewStyle);
-window.appearanceDesigns.forEach((name,design)=>{
-  const button=document.createElement('button');button.className='design-choice';button.dataset.design=design;
-  button.setAttribute('aria-label',name+' — '+window.designDescriptions[design]);
-  const preview=document.createElement('span');preview.className='design-preview';preview.setAttribute('aria-hidden','true');
-  const tabs=document.createElement('span');tabs.className='preview-tabs';
-  for(const [i,title] of ['Работа','Новая вкладка','+'].entries()){const tab=document.createElement('span');tab.className='sample-tab'+(i===1?' active':'');tab.style.setProperty('--preview-radius',window.appearanceRadii[design]+'px');tab.textContent=title;tabs.append(tab);}
-  const address=document.createElement('span');address.className='preview-address';address.textContent='⌕  Поиск или адрес';preview.append(tabs,address);
-  const title=document.createElement('strong');title.textContent=name;const description=document.createElement('small');description.textContent=window.designDescriptions[design];
-  button.append(preview,title,description);button.onclick=()=>chooseAppearance({design});document.getElementById('designs').append(button);
-});
-window.appearanceThemes.forEach((t,theme)=>{
-  const button=document.createElement('button');button.className='theme-choice';button.dataset.theme=theme;button.dataset.mode=t.m;
-  const swatch=document.createElement('span');swatch.className='swatch';swatch.style.background=`linear-gradient(135deg,hsl(${t.h} ${t.s}% ${t.m===2||t.m===3?94:12}%) 50%,hsl(${t.h} 60% 65%) 50%)`;
-  button.append(swatch,document.createTextNode(t.name));button.onclick=()=>chooseAppearance({theme});document.getElementById('themes').append(button);
-});
+// Do not allocate the 360 preview buttons for every browser window at startup.
+function ensureAppearanceChoices(){
+  if(document.getElementById('themes').childElementCount)return;
+  const previewStyle=document.createElement('style');previewStyle.textContent=window.designPreviewCSS;document.head.append(previewStyle);
+  window.appearanceDesigns.forEach((name,design)=>{
+    const button=document.createElement('button');button.className='design-choice';button.dataset.design=design;
+    button.setAttribute('aria-label',name+' — '+window.designDescriptions[design]);
+    const preview=document.createElement('span');preview.className='design-preview';preview.setAttribute('aria-hidden','true');
+    const tabs=document.createElement('span');tabs.className='preview-tabs';
+    for(const [i,title] of ['Работа','Новая вкладка','+'].entries()){const tab=document.createElement('span');tab.className='sample-tab'+(i===1?' active':'');tab.style.setProperty('--preview-radius',window.appearanceRadii[design]+'px');tab.textContent=title;tabs.append(tab);}
+    const address=document.createElement('span');address.className='preview-address';address.textContent='⌕  Поиск или адрес';preview.append(tabs,address);
+    const title=document.createElement('strong');title.textContent=name;const description=document.createElement('small');description.textContent=window.designDescriptions[design];
+    button.append(preview,title,description);button.onclick=()=>chooseAppearance({design});document.getElementById('designs').append(button);
+  });
+  window.appearanceThemes.forEach((t,theme)=>{
+    const button=document.createElement('button');button.className='theme-choice';button.dataset.theme=theme;button.dataset.mode=t.m;
+    const swatch=document.createElement('span');swatch.className='swatch';swatch.style.background=`linear-gradient(135deg,hsl(${t.h} ${t.s}% ${t.m===2||t.m===3?94:12}%) 50%,hsl(${t.h} 60% 65%) 50%)`;
+    button.append(swatch,document.createTextNode(t.name));button.onclick=()=>chooseAppearance({theme});document.getElementById('themes').append(button);
+  });
+  updateAppearanceSelection();
+}
 let lastAppearanceSelection='';
 function updateAppearanceSelection(){
+  if(!document.getElementById('themes').childElementCount)return;
   const key=JSON.stringify(state.appearance||{});if(key===lastAppearanceSelection)return;lastAppearanceSelection=key;
   document.querySelectorAll('.design-choice').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.design)===(state.appearance?.design||0)));
   document.querySelectorAll('.theme-choice').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.theme)===(state.appearance?.theme||0)));

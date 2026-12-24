@@ -1,0 +1,63 @@
+name: Compare Windows memory with alpha.8
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/memory-comparison.yml
+      - src/browser_resources.rs
+      - src/tab_resources.rs
+      - src/tab_load_benchmark.rs
+      - src/webview_resources.rs
+      - tools/benchmark-tab-resources-windows.ps1
+permissions:
+  contents: read
+jobs:
+  memory:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0462adb486e55fda9ee7f43e02432eb6c7da4323
+          path: reference
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the two browsers with identical measurement code
+        shell: pwsh
+        run: |
+          Copy-Item candidate/src/tab_load_benchmark.rs reference/src/
+          Copy-Item candidate/src/webview_resources.rs reference/src/
+          foreach ($tree in 'reference', 'candidate') {
+            cargo build --locked --release --manifest-path "$tree/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { throw "Build failed for $tree" }
+            Copy-Item target/release/literust-browser.exe "$tree/literust-browser.exe"
+            if ($tree -eq 'reference') {
+              cargo clean --release -p literust-browser --manifest-path reference/Cargo.toml
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to isolate the two builds' }
+            }
+          }
+          $loader = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0.39.1.*[\\/]x64[\\/]' } | Select-Object -First 1
+          if (!$loader) { throw 'Missing WebView2 loader' }
+          foreach ($tree in 'reference', 'candidate') {
+            Copy-Item $loader.FullName "$tree/WebView2Loader.dll"
+          }
+      - name: Check native tabs, drafts, pinned groups, split view and workspaces
+        run: node candidate/tools/test-split-windows.cjs candidate/literust-browser.exe
+      - name: Compare private home tabs in alternating launch order
+        shell: pwsh
+        run: |
+          $rows = & ./candidate/tools/benchmark-tab-resources-windows.ps1 -Baseline reference/literust-browser.exe -Candidate candidate/literust-browser.exe -CompareHomeCache -Repeats 3 -Tabs 1,5,12
+          if ($rows.Count -ne 18 -or ($rows.Runtime | Select-Object -Unique).Count -ne 1) { throw 'Incomplete comparison or runtime mismatch' }
+          $rows | Export-Csv home-memory.csv -NoTypeInformation
+          Get-Content home-memory.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: home-memory
+          path: home-memory.csv
+          if-no-files-found: error
