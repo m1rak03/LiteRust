@@ -20,10 +20,10 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 .btn.active{color:#b9dfcc}.btn:disabled{opacity:.35;cursor:default}
 .sep{height:23px;width:1px;background:#3a4450;margin:0 2px}
 .address-wrap{min-width:105px;flex:1;height:39px;background:#282f39;border:1px solid #414a57;border-radius:10px;display:flex;align-items:center;gap:7px;padding:0 11px}
-.secure{color:#a5c7b5;font-size:16px}
+.secure{color:#a5c7b5;font-size:16px}.split-security{flex:none}.split-security .ui-icon{width:15px;height:15px}
 #address{flex:1;min-width:0;width:100%;font-family:inherit;font-size:13px;background:transparent;border:0;outline:0;color:#e8eef7}
 #address::placeholder{color:#7d8a99}.loading{color:#abcac0;font-size:11px;white-space:nowrap;display:none}.loading.show{display:block}
-.mark.private{color:#f5c7f4}.mark{color:#c8d6dc;font-size:10px;font-weight:750;letter-spacing:.8px;white-space:nowrap}
+.mark.private{display:block;flex:none;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 6px}.mark{color:#c8d6dc;font-size:10px;font-weight:750;letter-spacing:.8px;white-space:nowrap}
 #menu{display:none;position:absolute;top:2px;right:10px;width:min(920px,calc(100% - 20px));height:104px;grid-template-columns:repeat(3,minmax(0,1fr));overflow-y:auto;background:#2a343f;border:1px solid #485664;border-radius:10px;z-index:4;padding:3px;box-shadow:0 5px 16px #0009}
 #menu.open{display:grid}#menu button{font:11px Segoe UI,Arial,sans-serif;background:none;border:0;color:#eef4fa;text-align:left;padding:4px 7px;cursor:pointer;border-radius:7px;white-space:normal;line-height:1.2;min-width:0}#menu button:hover{background:#3b4b58}#menu button:disabled{opacity:.45;cursor:default}
 #notice{display:none;position:absolute;bottom:1px;left:20%;width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;color:#c6efdb;background:#273a39;border:1px solid #608c79;border-radius:8px;padding:3px 10px;z-index:6;font-size:11px;box-shadow:0 3px 12px #0006}#notice.show{display:block}
@@ -395,7 +395,7 @@ body.split-active{--page-start:172px}
   <button class="btn" id="forward" title="Вперёд" aria-label="Вперёд"><span data-icon="forward"></span></button>
   <button class="btn" id="reload" title="Обновить" aria-label="Обновить"><span data-icon="reload"></span></button>
   <button class="btn" id="home" title="Новая вкладка" aria-label="Домой"><span data-icon="home"></span></button>
-  <div class="address-wrap"><span class="secure" id="secure">&#9675;</span>
+  <div class="address-wrap"><span class="secure" id="secure" role="img">&#9675;</span>
     <span class="search-provider" data-search-provider title="Текущая поисковая система">Google</span>
     <input id="address" type="text" autocomplete="off" spellcheck="false" placeholder="Адрес сайта или поисковый запрос" aria-label="Адресная строка" role="combobox" aria-autocomplete="list" aria-controls="address-suggestions" aria-expanded="false"><div id="address-suggestions" role="listbox" hidden></div>
     <button class="btn" id="toggle-site-adblock" hidden><span data-icon="shield"></span></button>
@@ -408,7 +408,7 @@ body.split-active{--page-start:172px}
   <button class="btn" id="downloads" title="Загрузки" aria-label="Загрузки"><span data-icon="downloads"></span></button>
   <button class="btn" id="vpn-toolbar" title="VPN" aria-label="VPN"><span data-icon="shield"></span></button><button class="btn" id="google-passwords" title="Google Password Manager — открыть официальный сайт" aria-label="Google Password Manager"><span data-icon="key"></span></button>
   <button class="btn" id="settings-button" title="Настройки" aria-label="Настройки"><span data-icon="settings"></span></button>
-  <div class="mark" id="mode-badge" hidden></div>
+  <div class="mark" id="mode-badge" role="status" hidden></div>
 </div>
 <section id="split-view" hidden aria-label="Разделение экрана">
   <div class="split-actions">
@@ -422,12 +422,14 @@ body.split-active{--page-start:172px}
   <div class="split-addresses">
     <form class="split-pane" data-pane="first">
       <select aria-label="Вкладка первой области"></select>
+      <span class="secure split-security" role="img"></span>
       <span class="search-provider" data-search-provider title="Текущая поисковая система">Google</span>
       <input type="text" aria-label="Адрес первой области" placeholder="Адрес или поиск" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="address-suggestions" aria-expanded="false">
       <button type="button" aria-label="Закрыть первую область" title="Закрыть первую область">×</button>
     </form>
     <form class="split-pane" data-pane="second">
       <select aria-label="Вкладка второй области"></select>
+      <span class="secure split-security" role="img"></span>
       <span class="search-provider" data-search-provider title="Текущая поисковая система">Google</span>
       <input type="text" aria-label="Адрес второй области" placeholder="Адрес или поиск" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="address-suggestions" aria-expanded="false">
       <button type="button" aria-label="Закрыть вторую область" title="Закрыть вторую область">×</button>
@@ -879,7 +881,7 @@ const splitToolbar=document.getElementById('split-view');
 const splitAxis=document.getElementById('split-axis');
 const splitRatio=document.getElementById('split-ratio');
 const splitPanes=Array.from(document.querySelectorAll('.split-pane'),form=>({
-  form,pane:form.dataset.pane,tabs:form.querySelector('select'),address:form.querySelector('input'),
+  form,pane:form.dataset.pane,tabs:form.querySelector('select'),address:form.querySelector('input'),security:form.querySelector('.split-security'),
   close:form.querySelector('button'),
 }));
 let splitTabsKey='';
@@ -896,6 +898,14 @@ function syncAddress(input,value,context){
 
 function sendSplit(kind,fields={}){
   send('split',{operation:{kind,...fields}});
+}
+function renderSecurityStatus(element,url,warning){
+  const isHttps=(url||'').startsWith('https://');
+  const description=warning||(isHttps?'HTTPS (зашифрованное соединение, не гарантия безопасности сайта)':'Нет сведений о HTTPS');
+  element.dataset.icon=warning?'warning':(isHttps?'lock':'info');
+  window.updateLiteIcon(element,element.dataset.icon);
+  element.title=description;element.setAttribute('aria-label',description);
+  element.style.color=warning?'#e8b16d':'';
 }
 function renderSplit(){
   const split=state.split;
@@ -926,6 +936,8 @@ function renderSplit(){
     }
     if(entry.tabs.value!==String(split.panes[index]))entry.tabs.value=String(split.panes[index]);
     syncAddress(entry.address,split.urls[index]||'',addressContext(split.panes[index],entry.pane));
+    const warning=split.warnings?split.warnings[index]:(active?state.url_warning:null);
+    renderSecurityStatus(entry.security,split.urls[index],warning);
   });
   splitTabsKey=tabsKey;
 }
@@ -1298,11 +1310,7 @@ function render(){
   renderTabStrip();
   renderSplit();
   syncAddress(address,state.url||'',addressContext(state.tabs[state.active]?.id,state.split?'split':'single'));
-  const isHttps=(state.url||'').startsWith('https://');
-  secure.dataset.icon=state.url_warning?'warning':(isHttps?'lock':'info');
-  window.updateLiteIcon(secure,secure.dataset.icon);
-  secure.title=state.url_warning|| (isHttps?'HTTPS (зашифрованное соединение, не гарантия безопасности сайта)':'Нет сведений о HTTPS');
-  secure.style.color=state.url_warning?'#e8b16d':'';
+  renderSecurityStatus(secure,state.url,state.url_warning);
   loading.classList.toggle('show',Boolean(state.loading));
   document.getElementById('back').disabled=!state.can_back;
   document.getElementById('forward').disabled=!state.can_forward;
@@ -1314,7 +1322,7 @@ function render(){
   document.getElementById('downloads').title=`Загрузки (${state.downloads})`;
   const mark=document.getElementById('mode-badge');
   mark.textContent=state.private_mode?'ПРИВАТНО':'LiteRust';
-  mark.classList.toggle('private',Boolean(state.private_mode));
+  mark.classList.toggle('private',Boolean(state.private_mode));mark.hidden=!state.private_mode;
   document.getElementById('toggle-network-blocking').textContent='Сетевой AdBlock (ограниченные правила): '+(state.network_blocking?'вкл.':'выкл.');
   document.getElementById('toggle-auto-discard').textContent='Автовыгрузка: '+(state.auto_discard?'вкл.':'выкл.');
   document.getElementById('cycle-memory-mode').textContent='Цель автовыгрузки: '+(state.live_tab_budget||3);
@@ -1334,6 +1342,7 @@ window.browserUpdate=value=>{const previous=state;state=value;
   if((previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile){
     closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
   }
+  if(Boolean(previous.online_suggestions&&!previous.private_mode)!==Boolean(state.online_suggestions&&!state.private_mode))clearSuggestions();
   render();if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
 let noticeTimer;
 window.browserNotice=message=>{
@@ -1446,7 +1455,7 @@ const engineLabels=document.querySelectorAll('[data-search-provider]');
 const addressInputs=[address,...splitPanes.map(entry=>entry.address)];
 let shownSearchEngine;
 let suggestTimer,suggestionItems=[],suggestionIndex=-1,suggestionRows=0;
-let suggestionInput=null,suggestionRequest=0,pendingCommand=null,completion=null;
+let suggestionInput=null,suggestionRequest=0,pendingCommand=null,completion=null,sentSuggestionRequest=null;
 
 function updateSuggestionSelection(){
   addressSuggestions.querySelectorAll('[role=option]').forEach((row,i)=>{
@@ -1463,6 +1472,10 @@ function updateSuggestionRows(rows){
 }
 function clearSuggestions(){
   clearTimeout(suggestTimer);
+  if(sentSuggestionRequest){
+    const token=sentSuggestionRequest;sentSuggestionRequest=null;
+    send('cancel_suggest',token);
+  }
   suggestionRequest=(suggestionRequest+1)>>>0;
   pendingCommand=null;
   completion=null;
@@ -1484,7 +1497,9 @@ function requestSuggestions(input,immediate=false,executeCommand=false){
   if(executeCommand)pendingCommand=request;
   const search=()=>{
     if(request===suggestionRequest&&document.activeElement===input&&input.value===query){
-      send('suggest',{query,request,workspace:state.current_workspace??0});
+      if(!window.ipc)return;
+      sentSuggestionRequest={request,workspace:state.current_workspace??0};
+      send('suggest',{query,...sentSuggestionRequest});
     }
   };
   if(immediate)search();
@@ -1492,7 +1507,7 @@ function requestSuggestions(input,immediate=false,executeCommand=false){
 }
 
 window.showSuggestions=(query,items,request,online=false)=>{
-  if(online&&suggestionIndex>=0)return;
+  if(online&&(suggestionIndex>=0||!state.online_suggestions||state.private_mode))return;
   const input=suggestionInput;
   if(!input||request!==suggestionRequest||document.activeElement!==input||input.value!==query||(panelName&&panelName!==servicePanel(state))||!groupMenu.hidden)return;
   if(pendingCommand===request){
@@ -1552,7 +1567,8 @@ function submitAddress(input,row=null){
 }
 for(const input of addressInputs){
   input.oninput=event=>event.isComposing?clearSuggestions():requestSuggestions(input);
-  input.oncompositionend=()=>requestSuggestions(input);
+  input.addEventListener('compositionstart',clearSuggestions);
+  input.addEventListener('compositionend',()=>requestSuggestions(input));
   input.onclick=()=>{if(!input.value&&!suggestionItems.length)requestSuggestions(input,true);};
   input.onblur=clearSuggestions;
   input.onkeydown=event=>{

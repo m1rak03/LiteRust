@@ -1,11 +1,14 @@
 //! One provider request per window at a time, keeping only the newest waiting query.
 use super::{omnibox, workspaces, AppEvent, Browser, NEW_TAB};
-use literust_browser::{home::script_json, navigation::SearchEngine, search_hints};
+use literust_browser::{
+    home::script_json,
+    navigation::SearchEngine,
+    search_hints::{self, Completion, RequestQueue, RequestSource, RequestToken},
+};
 
 #[derive(Default)]
 pub(super) struct Requests {
-    running: Option<Query>,
-    waiting: Option<Query>,
+    queue: RequestQueue<Query>,
 }
 
 struct Query {
@@ -15,6 +18,26 @@ struct Query {
     engine: SearchEngine,
     tab: u64,
     home: Option<(u64, u64)>,
+}
+
+impl Query {
+    fn token(&self) -> RequestToken {
+        let source = if let Some((generation, navigation)) = self.home {
+            RequestSource::Home {
+                tab: self.tab,
+                generation,
+                navigation,
+            }
+        } else {
+            RequestSource::Toolbar {
+                workspace: self.workspace,
+            }
+        };
+        RequestToken {
+            source,
+            request: self.request,
+        }
+    }
 }
 
 impl Browser {
@@ -34,7 +57,7 @@ impl Browser {
     fn home_document(&self) -> Option<(u64, u64)> {
         let page = self.pages.get(&self.active_id())?;
         (self.current_url() == NEW_TAB && page.allow_internal_navigation.get())
-            .then_some((page.generation, page.navigation_serial))
+            .then_some((page.generation, page.navigation_serial.get()))
     }
 
     fn show_suggestions(&self, query: &Query, results: Option<Vec<String>>) {
@@ -79,14 +102,57 @@ impl Browser {
             engine: self.data.search_engine,
         };
         self.show_suggestions(&query, None);
-        self.suggestions.waiting = None;
-        if self.can_suggest_online(&query) {
-            if self.suggestions.running.is_some() {
-                self.suggestions.waiting = Some(query);
-            } else {
-                self.start_suggestions(query);
-            }
+        let next = self
+            .can_suggest_online(&query)
+            .then(|| (query.token(), query));
+        if let Some(next) = self.suggestions.queue.replace(next) {
+            self.start_suggestions(next);
         }
+    }
+
+    pub(super) fn cancel_toolbar_suggestions(&mut self, request: u32, workspace: workspaces::Id) {
+        self.suggestions.queue.cancel(RequestToken {
+            source: RequestSource::Toolbar { workspace },
+            request,
+        });
+    }
+
+    pub(super) fn cancel_home_suggestions(
+        &mut self,
+        request: u32,
+        tab: u64,
+        generation: u64,
+        navigation: u64,
+    ) {
+        self.suggestions.queue.cancel(RequestToken {
+            source: RequestSource::Home {
+                tab,
+                generation,
+                navigation,
+            },
+            request,
+        });
+    }
+
+    pub(super) fn cancel_all_suggestions(&mut self) {
+        let _ = self.suggestions.queue.replace(None);
+    }
+
+    pub(super) fn cancel_obsolete_suggestions(&mut self) {
+        let workspace = self.workspace_id();
+        let tab = self.active_id();
+        let home = self.home_document();
+        self.suggestions.queue.invalidate_where(|query| {
+            query.workspace != workspace
+                || query.tab != tab
+                || query.home.is_some_and(|document| Some(document) != home)
+        });
+    }
+
+    pub(super) fn cancel_home_document_requests(&mut self, tab: u64) {
+        self.suggestions
+            .queue
+            .invalidate_where(|query| query.tab == tab && query.home.is_some());
     }
 
     fn start_suggestions(&mut self, query: Query) {
@@ -101,20 +167,19 @@ impl Browser {
             })
             .is_ok()
         {
-            self.suggestions.running = Some(query);
+            self.suggestions.queue.started(query.token(), query);
         }
     }
 
     pub(super) fn suggestions_ready(&mut self, results: Vec<String>) {
-        let Some(query) = self.suggestions.running.take() else {
-            return;
-        };
-        if let Some(next) = self.suggestions.waiting.take() {
-            if self.can_suggest_online(&next) {
-                self.start_suggestions(next);
+        match self.suggestions.queue.complete() {
+            Completion::Start(next) if self.can_suggest_online(&next) => {
+                self.start_suggestions(next)
             }
-        } else if !results.is_empty() && self.can_suggest_online(&query) {
-            self.show_suggestions(&query, Some(results));
+            Completion::Show(query) if !results.is_empty() && self.can_suggest_online(&query) => {
+                self.show_suggestions(&query, Some(results));
+            }
+            _ => {}
         }
     }
 }

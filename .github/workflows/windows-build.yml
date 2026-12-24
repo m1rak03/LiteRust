@@ -68,6 +68,9 @@ jobs:
           cd "$UI_DEPS"
           npx --no-install playwright install --with-deps chromium
       - run: node tools/test-omnibox.cjs
+      - run: node tools/test-security.cjs
+      - run: node tools/test-newtab.cjs
+      - run: node tools/test-navigation-context.cjs
       - run: node tools/test-library-manager.cjs
       - run: node tools/test-tab-groups.cjs
       - run: node tools/test-workspaces.cjs

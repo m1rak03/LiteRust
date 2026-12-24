@@ -240,11 +240,18 @@ enum UiCommand {
     HomeSearch {
         query: String,
     },
+    CancelHomeSuggest {
+        request: u32,
+    },
     SetOnlineSuggestions {
         enabled: bool,
     },
     Suggest {
         query: String,
+        request: u32,
+        workspace: workspaces::Id,
+    },
+    CancelSuggest {
         request: u32,
         workspace: workspaces::Id,
     },
@@ -396,6 +403,7 @@ enum AppEvent {
     InternalCommand {
         tab_id: u64,
         generation: u64,
+        navigation_serial: u64,
         command: UiCommand,
     },
     Ui(UiCommand),
@@ -579,6 +587,7 @@ struct SplitSummary<'a> {
     #[serde(flatten)]
     layout: split_view::SplitView,
     urls: [&'a str; 2],
+    warnings: [Option<String>; 2],
 }
 
 struct LivePage {
@@ -592,7 +601,7 @@ struct LivePage {
     last_used: u64,
     last_visible: std::time::Instant,
     generation: u64,
-    navigation_serial: u64,
+    navigation_serial: std::rc::Rc<std::cell::Cell<u64>>,
     #[cfg(windows)]
     idle_hint_approved: Option<bool>,
     #[cfg(windows)]
@@ -1121,8 +1130,13 @@ impl Browser {
             self.shortcuts.borrow_mut().bindings = profile.shortcuts.clone();
         }
         let policy_changed = self.data.background_policy != profile.background_policy;
+        let suggestions_changed = profile.search_engine != self.data.search_engine
+            || profile.online_suggestions != self.data.online_suggestions;
         let old_mode = self.resource_mode();
         self.data.profile = profile;
+        if suggestions_changed {
+            self.cancel_all_suggestions();
+        }
         if policy_changed || old_mode != self.resource_mode() {
             self.background_policy_changed();
         }
@@ -1391,6 +1405,14 @@ impl Browser {
                         .iter()
                         .find(|tab| tab.id == id && !tab.url.starts_with("literust://"))
                         .map_or("", |tab| tab.url.as_str())
+                }),
+                warnings: layout.panes.map(|id| {
+                    self.data
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .and_then(|tab| security::hostname_warning(&tab.url))
+                        .map(|warning| literust_browser::i18n::template(warning, self.ui_language))
                 }),
             }),
             customization: self.data.customization,
@@ -1789,6 +1811,8 @@ impl Browser {
         let navigation_mode = allow_internal_navigation.clone();
         let pending_html_navigation = std::rc::Rc::new(std::cell::Cell::new(false));
         let pending_html = pending_html_navigation.clone();
+        let navigation_serial = std::rc::Rc::new(std::cell::Cell::new(0));
+        let internal_navigation_serial = navigation_serial.clone();
         let mut builder = builder
             .with_visible(false)
             .with_bounds(bounds)
@@ -1816,10 +1840,12 @@ impl Browser {
                                         | UiCommand::Navigate { .. }
                                         | UiCommand::HomeSuggest { .. }
                                         | UiCommand::HomeSearch { .. }
+                                        | UiCommand::CancelHomeSuggest { .. }
                                 ) {
                                     let _ = internal_proxy.send_event(AppEvent::InternalCommand {
                                         tab_id,
                                         generation,
+                                        navigation_serial: internal_navigation_serial.get(),
                                         command,
                                     });
                                 }
@@ -1930,7 +1956,7 @@ impl Browser {
             last_used: self.usage_clock,
             last_visible: std::time::Instant::now(),
             generation,
-            navigation_serial: 0,
+            navigation_serial,
             #[cfg(windows)]
             idle_hint_approved: None,
             #[cfg(windows)]
@@ -2023,6 +2049,7 @@ impl Browser {
                 self.persist();
             }
         }
+        self.cancel_obsolete_suggestions();
         let split = self.data.split;
         let now = std::time::Instant::now();
         for (id, page) in &mut self.pages {
@@ -2108,8 +2135,10 @@ impl Browser {
         };
         let html = html.map(|html| self.themed_html(html));
         let block_for_url = self.filter_enabled_for(&url);
+        self.cancel_home_document_requests(id);
         if let Some(page) = self.pages.get_mut(&id) {
-            page.navigation_serial = page.navigation_serial.wrapping_add(1);
+            page.navigation_serial
+                .set(page.navigation_serial.get().wrapping_add(1));
             // Adjust the CDP rule list before starting a toolbar-initiated navigation.
             // CDP completion is async: this is best-effort and not a security boundary.
             #[cfg(windows)]
@@ -2260,6 +2289,7 @@ impl Browser {
     }
 
     fn navigate(&mut self, input: &str) {
+        self.cancel_all_suggestions();
         let Some(url) = literust_browser::navigation::checked_destination_with_theme(
             input,
             self.data.search_engine,
@@ -2274,6 +2304,7 @@ impl Browser {
     }
 
     fn pick_omnibox(&mut self, target: omnibox::Action, pane: Option<split_view::Pane>) {
+        self.cancel_all_suggestions();
         if let Some(pane) = pane {
             if self.data.split.is_none() {
                 return;
@@ -2447,6 +2478,7 @@ impl Browser {
         {
             split.focus = pane;
             self.data.active = index;
+            self.cancel_obsolete_suggestions();
             self.persist();
             self.sync_toolbar();
         }
@@ -2872,6 +2904,9 @@ impl Browser {
                 self.notice_localized("Фон сохранён. Он появится на новой вкладке.");
             }
             UiCommand::SetSearchEngine { engine } => {
+                if self.data.search_engine != engine {
+                    self.cancel_all_suggestions();
+                }
                 self.data.search_engine = engine;
                 self.persist();
                 self.refresh_newtabs();
@@ -3092,12 +3127,17 @@ impl Browser {
             }
             UiCommand::SetOnlineSuggestions { enabled } => {
                 if !self.private_mode {
+                    if self.data.online_suggestions != enabled {
+                        self.cancel_all_suggestions();
+                    }
                     self.data.online_suggestions = enabled;
                     self.persist();
                     self.sync_toolbar();
                 }
             }
             UiCommand::HomeSuggest { query, request } => self.suggest(query, request, true),
+            // CancelHomeSuggest is handled only with its trusted InternalCommand document identity.
+            UiCommand::CancelHomeSuggest { .. } => {}
             UiCommand::HomeSearch { query } => {
                 if self.current_url() == NEW_TAB {
                     self.pick_omnibox(omnibox::Action::Search { query }, None);
@@ -3111,6 +3151,9 @@ impl Browser {
                 if workspace == self.workspace_id() {
                     self.suggest(query, request, false);
                 }
+            }
+            UiCommand::CancelSuggest { request, workspace } => {
+                self.cancel_toolbar_suggestions(request, workspace);
             }
             UiCommand::OmniboxPick {
                 target,
@@ -3170,12 +3213,14 @@ impl Browser {
             UiCommand::Navigate { value } => self.navigate(&value),
             UiCommand::Back => {
                 if self.data.tabs[self.data.active].go_back() {
+                    self.cancel_all_suggestions();
                     self.load_active();
                     self.persist();
                 }
             }
             UiCommand::Forward => {
                 if self.data.tabs[self.data.active].go_forward() {
+                    self.cancel_all_suggestions();
                     self.load_active();
                     self.persist();
                 }
@@ -3688,10 +3733,14 @@ impl Browser {
             return;
         }
         let enabled_for_url = self.filter_enabled_for(&url);
+        if loading {
+            self.cancel_home_document_requests(tab_id);
+        }
         if let Some(page) = self.pages.get_mut(&tab_id) {
             page.loading = loading;
             if loading {
-                page.navigation_serial = page.navigation_serial.wrapping_add(1);
+                page.navigation_serial
+                    .set(page.navigation_serial.get().wrapping_add(1));
                 #[cfg(windows)]
                 {
                     page.idle_hint_approved = None;
@@ -4909,13 +4958,34 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
         AppEvent::InternalCommand {
             tab_id,
             generation,
+            navigation_serial,
             command,
         } => {
-            if browser.matching_view(tab_id, generation)
-                && browser.active_id() == tab_id
-                && browser.current_url() == NEW_TAB
-            {
-                browser.handle(command);
+            if browser.matching_view(tab_id, generation) {
+                match command {
+                    UiCommand::CancelHomeSuggest { request } => {
+                        // Cancellation may arrive after changing focus. Match the
+                        // original trusted source, not a different current document.
+                        browser.cancel_home_suggestions(
+                            request,
+                            tab_id,
+                            generation,
+                            navigation_serial,
+                        );
+                    }
+                    command => {
+                        let current_document = !matches!(&command, UiCommand::HomeSuggest { .. })
+                            || browser.pages.get(&tab_id).is_some_and(|page| {
+                                page.navigation_serial.get() == navigation_serial
+                            });
+                        if current_document
+                            && browser.active_id() == tab_id
+                            && browser.current_url() == NEW_TAB
+                        {
+                            browser.handle(command);
+                        }
+                    }
+                }
             }
         }
         AppEvent::NewTabAppearance {

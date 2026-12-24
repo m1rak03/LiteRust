@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     home::Dashboard,
-    navigation::typed_address,
+    navigation::{typed_address, SearchEngine},
     security::reject_address_input,
     storage::{compact_title, valid_web_url, BrowserData, Language},
 };
@@ -170,6 +170,10 @@ fn add_site(
         return;
     };
     let url = url.to_string();
+    if !valid_web_url(&url) {
+        // Legacy Unicode paths may expand beyond the navigation limit.
+        return;
+    }
     let score = if query.address == Some(url.as_str()) {
         1200
     } else {
@@ -370,12 +374,24 @@ fn ranked(
         let mut past_queries: BTreeMap<String, (String, u32, u64)> = BTreeMap::new();
         if !private_mode && data.browser_settings.history_enabled {
             for item in data.history.iter().rev() {
-                let prior = url::Url::parse(&item.url)
-                    .ok()
-                    .and_then(|url| data.search_engine.query_from(&url))
-                    .filter(|text| {
-                        !text.is_empty() && text.len() <= 512 && !reject_address_input(text)
-                    });
+                let search = url::Url::parse(&item.url).ok().and_then(|url| {
+                    SearchEngine::ALL
+                        .into_iter()
+                        .find_map(|engine| engine.query_from(&url).map(|text| (engine, text)))
+                });
+                if search
+                    .as_ref()
+                    .is_some_and(|(_, text)| reject_address_input(text))
+                {
+                    // Do not downgrade a rejected historical search into a Visit
+                    // row; that would bypass preflight and reopen the same query.
+                    // This includes old searches made using another provider.
+                    continue;
+                }
+                let prior = search.and_then(|(engine, text)| {
+                    (engine == data.search_engine && !text.is_empty() && text.len() <= 512)
+                        .then_some(text)
+                });
                 if let Some(text) = prior {
                     let key = text.to_lowercase();
                     if key != folded && text_score(&folded, &text) > 0 {
@@ -619,6 +635,53 @@ mod tests {
                 "https://old.example/"
             ]
         );
+    }
+
+    #[test]
+    fn rejected_historical_searches_do_not_return_as_visit_suggestions() {
+        let mut data = BrowserData::default();
+        let unsafe_url = SearchEngine::Google.search("https://user:synthetic@example.test", None);
+        let unsafe_previous_engine =
+            SearchEngine::Bing.search("ftp://user:synthetic@example.test", None);
+        visit(&mut data, &unsafe_url, "Synthetic history entry", 1);
+        visit(
+            &mut data,
+            &unsafe_previous_engine,
+            "Synthetic former provider",
+            1,
+        );
+        // A safe query can match the old URL/title, but must not reopen an
+        // earlier credential-like search that preflight would reject today.
+        let matches = rows(&data, "synthetic", false);
+        assert!(matches.iter().all(|row| row.action
+            != Action::Visit {
+                url: unsafe_url.clone()
+            }
+            && row.action
+                != Action::Visit {
+                    url: unsafe_previous_engine.clone()
+                }));
+        assert!(matches
+            .iter()
+            .any(|row| matches!(&row.action, Action::Search { query } if query == "synthetic")));
+    }
+
+    #[test]
+    fn legacy_urls_that_expand_past_navigation_limit_are_not_suggested() {
+        let mut data = BrowserData::default();
+        let raw = format!("https://example.test/{}", "あ".repeat(1000));
+        let normalized = url::Url::parse(&raw).unwrap().to_string();
+        assert!(valid_web_url(&raw));
+        assert!(!valid_web_url(&normalized));
+        visit(&mut data, &raw, "Legacy address", 1);
+        let matches = rows(&data, "legacy address", false);
+        assert!(matches.iter().all(|row| row.action
+            != Action::Visit {
+                url: normalized.clone()
+            }));
+        assert!(matches.iter().any(
+            |row| matches!(&row.action, Action::Search { query } if query == "legacy address")
+        ));
     }
 
     #[test]

@@ -286,7 +286,7 @@ VPN выключен	VPN is off
 Сохранить и продолжить	Save and continue
 По умолчанию меню показывается при первом запуске. Позже оно всегда доступно по кнопке «Аккаунты» слева сверху.	The chooser opens on first launch. You can open it again from the Accounts button.
 Закрыть вкладку	Close tab
-зашифрованное соединение, не гарантия безопасности сайта	encrypted connection
+зашифрованное соединение, не гарантия безопасности сайта	encrypted connection, not a guarantee of site safety
 Нет сведений о HTTPS	No HTTPS information
 Удалить из закладок	Remove bookmark
 ПРИВАТНО	PRIVATE
@@ -682,7 +682,7 @@ VPN-хаб доступен в Windows-сборке	The VPN hub is available in 
 Настройки VPN сохранены. Закройте и заново запустите LiteRust для применения.	VPN settings saved. Restart LiteRust to apply them.
 Загружается	Downloading
 Ошибка	Failed
-Домен в Punycode (xn--): проверьте адрес перед вводом пароля. Это не означает, что сайт вредоносный.	Internationalized domain shown in Punycode (xn--). Check the address before entering a password.
+Домен в Punycode (xn--): проверьте адрес перед вводом пароля. Это не означает, что сайт вредоносный.	Internationalized domain shown in Punycode (xn--). Check the address before entering a password. This does not mean the site is malicious.
 Незащищённое соединение HTTP. Не вводите пароли и платёжные данные.	Unencrypted HTTP connection. Avoid entering passwords or payment details.
 Файл слишком большой (максимум 1,5 МБ).	File too large (maximum 1.5 MB).
 Файл пуст.	The file is empty.

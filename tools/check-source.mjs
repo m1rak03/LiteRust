@@ -43,7 +43,7 @@ const resources = readFileSync(new URL('../src/browser_resources.rs', import.met
 assert.match(resources, /self\.data\.live_tab_budget/);
 assert.match(resources, /MemoryUsageLevel::Low/);
 assert.doesNotMatch(ui, /downloadPoll/);
-assert.match(resources, /page\.navigation_serial == pending\.navigation/);
+assert.match(resources, /page\.navigation_serial\.get\(\) == pending\.navigation/);
 assert.match(main, /pages: HashMap<u64, LivePage>/);
 assert.match(main, /let \(mut data, data_file\) = if private_mode/);
 assert.match(main, /if !loading && !self\.private_mode/);

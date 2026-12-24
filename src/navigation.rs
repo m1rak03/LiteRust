@@ -13,6 +13,14 @@ pub enum SearchEngine {
     Brave,
 }
 impl SearchEngine {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Google,
+        Self::Yandex,
+        Self::Duckduckgo,
+        Self::Bing,
+        Self::Brave,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Google => "Google",
