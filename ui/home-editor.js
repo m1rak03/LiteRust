@@ -8,6 +8,7 @@ const cloneHome=value=>JSON.parse(JSON.stringify(value));
 let homeSynced=cloneHome(homeState);
 const sameHome=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 let homeEditing=false,homeUndo=[],homeSelected='search',tileEditing=-1,homeDrag=null,tileDrag=null,tileTrigger=null;
+let tileConflict=false,tileGuardMessage='';
 // Home save transport: a rejected oversized command must keep the draft visible.
 window.homeSend=command=>{
   const target='literust://home/?data='+encodeURIComponent(JSON.stringify(command));
@@ -43,9 +44,12 @@ main.dashboard{display:grid!important;grid-template-columns:repeat(12,minmax(0,1
 .widget-tools button{max-width:100%;overflow-wrap:anywhere}
 .add-tile:disabled{opacity:.55;cursor:not-allowed}
 .home-widget .shortcut-label{min-width:0}
-html:has(body.home-editing){scroll-padding-bottom:calc(44vh + 24px)}
-.home-editing{padding-bottom:calc(44vh + 36px)}
-#home-editor{display:flex;flex-direction:column;overflow:hidden}
+/* Split panes at the minimum window height must still expose a complete
+   control when a multi-line localized status is displayed. */
+html{--home-editor-max-height:max(44vh,min(70vh,180px))}
+html:has(body.home-editing){scroll-padding-bottom:calc(var(--home-editor-max-height) + 24px)}
+.home-editing{padding-bottom:calc(var(--home-editor-max-height) + 36px)}
+#home-editor{display:flex;flex-direction:column;overflow:hidden;max-height:var(--home-editor-max-height)}
 #home-editor-content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px}
 #home-editor .home-editor-row>*{min-width:0;max-width:100%}
 #home-editor .home-editor-row label{flex-wrap:wrap;overflow-wrap:anywhere}
@@ -59,6 +63,7 @@ html:has(body.home-editing){scroll-padding-bottom:calc(44vh + 24px)}
 #tile-dialog input,#tile-dialog select{min-width:0;max-width:100%}
 #tile-dialog .tile-dialog-actions{flex-wrap:wrap}
 #tile-dialog button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+#tile-dialog button:disabled{opacity:.55;cursor:not-allowed}
 #tile-dialog :is(input,select,button){scroll-margin:8px}
 @media(max-width:760px){.home-widget .clock{font-size:clamp(22px,16cqw,56px)}}
 `;document.head.append(homeStyle);
@@ -73,7 +78,7 @@ widget.addEventListener('dragend',()=>{homeDrag=null;});
 widget.ondragover=e=>{if(homeEditing&&homeDrag)e.preventDefault();};widget.ondrop=e=>{if(!homeEditing||!homeDrag)return;e.preventDefault();const from=homeDrag;homeDrag=null;if(from===id)return;changeHome(()=>{const items=homeState.widgets,target=items.findIndex(w=>w.id===id),[item]=items.splice(items.findIndex(w=>w.id===from),1);items.splice(target,0,item);});};widgetNodes[id]=widget;}
 main.replaceChildren();main.classList.add('dashboard');oldHeader?.remove();
 const editToggle=document.createElement('button');editToggle.id='home-edit-toggle';editToggle.textContent='Настроить страницу';editToggle.setAttribute('aria-controls','home-editor');editToggle.setAttribute('aria-expanded','false');document.querySelector('footer').append(editToggle);
-const editor=document.createElement('aside');editor.id='home-editor';editor.hidden=true;editor.setAttribute('aria-label','Редактор главной страницы');editor.innerHTML=`<div id="home-editor-content"><div class="home-editor-row"><strong>Ваше пространство</strong><button id="home-undo">Отменить изменение</button><button id="home-reset">Стандартная сетка</button><button id="home-discard" title="Отказ от черновика не отменяет уже отправленные сохранения.">Отказаться от черновика</button><button id="home-save">Сохранить</button><button id="home-edit-close">Готово</button></div><div id="home-widgets" class="home-editor-row"></div><div class="home-editor-row"><label>Выбранный блок <select id="home-selected"></select></label><label>Ширина <input id="home-span" type="range" min="3" max="12" step="1"></label><button id="home-move-up">Раньше</button><button id="home-move-down">Позже</button><label>Заголовок <input id="home-title" type="text" maxlength="120" placeholder="Автоматическое приветствие"></label><label>Подпись <input id="home-subtitle" type="text" maxlength="240"></label></div></div><p id="home-status" role="status">Перетаскивайте блоки за заголовок ↕. Сетка не допускает перекрытий.</p>`;document.body.append(editor);
+const editor=document.createElement('aside');editor.id='home-editor';editor.hidden=true;editor.setAttribute('aria-label','Редактор главной страницы');editor.innerHTML=`<div id="home-editor-content"><div class="home-editor-row"><strong>Ваше пространство</strong><button id="home-undo">Отменить изменение</button><button id="home-reset">Стандартная сетка</button><button id="home-discard" title="Отказ от черновика не отменяет уже отправленные сохранения.">Отказаться от черновика</button><button id="home-save">Сохранить</button><button id="home-edit-close">Готово</button></div><div id="home-widgets" class="home-editor-row"></div><div class="home-editor-row"><label>Выбранный блок <select id="home-selected"></select></label><label>Ширина <input id="home-span" type="range" min="3" max="12" step="1"></label><button id="home-move-up">Раньше</button><button id="home-move-down">Позже</button><label>Заголовок <input id="home-title" type="text" maxlength="120" placeholder="Новая вкладка"></label><label>Подпись <input id="home-subtitle" type="text" maxlength="240"></label></div></div><p id="home-status" role="status">Перетаскивайте блоки за заголовок ↕. Сетка не допускает перекрытий.</p>`;document.body.append(editor);
 const tileDialog=document.createElement('section');tileDialog.id='tile-dialog';tileDialog.hidden=true;tileDialog.setAttribute('role','dialog');tileDialog.setAttribute('aria-modal','true');tileDialog.setAttribute('aria-labelledby','tile-dialog-title');tileDialog.innerHTML=`<h2 id="tile-dialog-title">Быстрый сайт</h2><label for="tile-bookmark">Выбрать из закладок</label><select id="tile-bookmark"><option value="">Ввести вручную</option></select><label for="tile-title">Название</label><input id="tile-title" maxlength="80"><label for="tile-url">Адрес сайта</label><input id="tile-url" type="url" maxlength="2048" placeholder="https://example.com"><p id="tile-error" role="alert"></p><div class="tile-dialog-actions"><button id="tile-save">Сохранить</button><button id="tile-delete">Удалить</button><button id="tile-cancel">Отмена</button></div>`;document.body.append(tileDialog);
 function fillBookmarkChoices(){
   const select=document.getElementById('tile-bookmark');
@@ -154,9 +159,13 @@ function discardHomeDraft(){
 window.homeSync=(value,persisted=false)=>{
   homeSynced=cloneHome(value);
   if(!homeEditing&&!sameHome(value,homeState)){
+    rebaseOpenTile(value.tiles);
     homeState=cloneHome(value);
+    // Undo snapshots from a replaced dashboard cannot safely undo a peer's
+    // authoritative changes. A matching save acknowledgement keeps Undo.
+    homeUndo=[];
     applyHomeLayout();renderHomeTiles();renderHomeControls();
-    if(!tileDialog.hidden)closeTile();
+    if(!tileDialog.hidden)updateTileDialogGuard();
   }
   updateDiscardButton();
   // Acknowledging a previous save or a different window must not claim that
@@ -282,9 +291,33 @@ function moveTile(from,to){
   renderHomeTiles();
   if(!homeEditing)saveHome();
 }
+// The dashboard has no persistent tile IDs. Keep a standalone draft open
+// during peer syncs, rebasing only an unchanged, unambiguous edited tile.
+function rebaseOpenTile(tiles){
+  if(tileDialog.hidden||tileEditing<0||tileConflict||sameHome(homeState.tiles,tiles))return;
+  const previous=homeState.tiles[tileEditing];
+  const matches=tile=>previous&&tile.title===previous.title&&tile.url===previous.url;
+  if(homeState.tiles.filter(matches).length===1&&tiles.filter(matches).length===1){
+    tileEditing=tiles.findIndex(matches);
+  }else{
+    tileConflict=true;
+  }
+}
+function updateTileDialogGuard(){
+  const blocked=tileConflict?'Быстрый сайт изменён или удалён в другой вкладке. Закройте окно и откройте его снова.':
+    tileEditing<0&&homeState.tiles.length>=24?'Достигнут лимит в 24 быстрых сайта.':'';
+  const save=document.getElementById('tile-save'),remove=document.getElementById('tile-delete');
+  const error=document.getElementById('tile-error'),active=document.activeElement;
+  save.disabled=Boolean(blocked);remove.disabled=tileConflict;
+  if(blocked)error.textContent=blocked;
+  else if(tileGuardMessage&&error.textContent===tileGuardMessage)error.textContent='';
+  tileGuardMessage=blocked;
+  if((active===save&&save.disabled)||(active===remove&&remove.disabled))document.getElementById('tile-cancel').focus();
+  return !blocked;
+}
 function openTile(index,trigger=document.activeElement){
   if(!tileDialog.hidden)return;
-  fillBookmarkChoices();tileEditing=index;tileTrigger=trigger;
+  fillBookmarkChoices();tileEditing=index;tileTrigger=trigger;tileConflict=false;tileGuardMessage='';
   tileDialog.hidden=false;
   // aria-modal describes the dialog; inert actually prevents interacting
   // with controls behind it, including with a pointer or a screen reader.
@@ -295,6 +328,7 @@ function openTile(index,trigger=document.activeElement){
   document.getElementById('tile-bookmark').value='';
   document.getElementById('tile-error').textContent='';
   document.getElementById('tile-delete').hidden=index<0;
+  updateTileDialogGuard();
   tileDialog.scrollTop=0;document.getElementById('tile-title').focus();
 }
 function closeTile(){
@@ -304,12 +338,19 @@ function closeTile(){
   const nextTile=document.querySelectorAll('.tile-edit')[Math.max(0,tileEditing<0?homeState.tiles.length-1:Math.min(tileEditing,homeState.tiles.length-1))];
   const target=tileTrigger?.isConnected&&!tileTrigger.disabled&&tileTrigger.matches('button,a')?tileTrigger:
     (tileEditing>=0&&nextTile?nextTile:!plus.disabled?plus:nextTile||editToggle);
-  tileTrigger=null;tileEditing=-1;target?.focus();
+  tileTrigger=null;tileEditing=-1;tileConflict=false;tileGuardMessage='';target?.focus();
 }
 document.getElementById('tile-bookmark').onchange=e=>{const b=homeBookmarks[Number(e.target.value)];if(e.target.value!==''&&b){document.getElementById('tile-title').value=Array.from(b.title||b.url).slice(0,80).join('');document.getElementById('tile-url').value=b.url;}};
-document.getElementById('tile-save').onclick=()=>{const title=document.getElementById('tile-title').value.trim(),input=document.getElementById('tile-url').value.trim();if(!title||Array.from(title).length>80){document.getElementById('tile-error').textContent='Название должно содержать от 1 до 80 символов.';return;}let url;try{url=new URL(input.includes('://')?input:'https://'+input);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.href.length>2048||!title)throw Error();}catch{document.getElementById('tile-error').textContent='Введите название и HTTP(S)-адрес без логина и пароля.';return;}changeHome(()=>{const tile={title,url:url.href};if(tileEditing<0)homeState.tiles.push(tile);else homeState.tiles[tileEditing]=tile;});renderHomeTiles();if(!homeEditing)saveHome();closeTile();};
-document.getElementById('tile-delete').onclick=()=>{changeHome(()=>homeState.tiles.splice(tileEditing,1));renderHomeTiles();if(!homeEditing)saveHome();closeTile();};document.getElementById('tile-cancel').onclick=closeTile;
+document.getElementById('tile-save').onclick=()=>{if(!updateTileDialogGuard())return;const title=document.getElementById('tile-title').value.trim(),input=document.getElementById('tile-url').value.trim();if(!title||Array.from(title).length>80){document.getElementById('tile-error').textContent='Название должно содержать от 1 до 80 символов.';return;}let url;try{url=new URL(input.includes('://')?input:'https://'+input);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.href.length>2048||!title)throw Error();}catch{document.getElementById('tile-error').textContent='Введите название и HTTP(S)-адрес без логина и пароля.';return;}changeHome(()=>{const tile={title,url:url.href};if(tileEditing<0)homeState.tiles.push(tile);else homeState.tiles[tileEditing]=tile;});renderHomeTiles();if(!homeEditing)saveHome();closeTile();};
+document.getElementById('tile-delete').onclick=()=>{if(tileEditing<0||!updateTileDialogGuard())return;changeHome(()=>homeState.tiles.splice(tileEditing,1));renderHomeTiles();if(!homeEditing)saveHome();closeTile();};document.getElementById('tile-cancel').onclick=closeTile;
 editToggle.onclick=()=>{
+  if(homeEditing&&!sameHome(homeState,homeSynced)){
+    // Only the explicit Done/Save or Discard action may resolve an unsent
+    // draft. Collapsing it here would expose it to a later profile sync.
+    homeStatus('Есть изменения. Нажмите «Сохранить».');
+    document.getElementById('home-save').focus();
+    return;
+  }
   setHomeEditing(!homeEditing);
   if(homeEditing)document.getElementById('home-save').focus();
 };document.getElementById('home-discard').onclick=discardHomeDraft;document.getElementById('home-edit-close').onclick=()=>{finishHomeEditing();if(!homeEditing)editToggle.focus();};document.getElementById('home-save').onclick=saveHome;
@@ -425,5 +466,7 @@ homeQuery.onkeydown=e=>{
 // keeps the view alive, as do a draft, the undo stack, and a scrolled page.
 window.canReleaseHome=()=>document.readyState==='complete'
   &&homeQuery.value===''&&!homeEditing&&!homeUndo.length
+  // Closing a post-Undo save can leave an empty Undo stack before host ack.
+  &&sameHome(homeState,homeSynced)
   &&tileDialog.hidden&&!homeDrag&&!tileDrag
   &&window.scrollX===0&&window.scrollY===0;

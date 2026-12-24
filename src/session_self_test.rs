@@ -357,6 +357,11 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut settings_id = 0;
     let mut vpn_tabs = Vec::new();
     let mut vpn_active = 0;
+    let mut refresh_home = 0;
+    let mut refresh_site = 0;
+    // 0 = not ready, -1 = callback outstanding, 1 = draft seeded,
+    // 2 = draft still visible, -2 = regression.
+    let refresh_probe = Arc::new(AtomicI32::new(0));
     let mut pdf_result = None;
     let pdf_path = root.join("fixture-print.pdf");
     let renderer_continued = Arc::new(AtomicI32::new(0));
@@ -864,6 +869,67 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     check_bookmarks_and_reopen(&mut browser)?;
                     check_split_service_panel(&mut browser)?;
+                    // Keep the existing loopback peer and add one disposable home tab.
+                    browser.run_split(Operation::Exit);
+                    refresh_site = browser.active_id();
+                    if !super::valid_web_url(browser.current_url()) {
+                        return Err("Missing loopback peer for home refresh fixture");
+                    }
+                    browser.new_tab(Some(super::NEW_TAB));
+                    refresh_home = browser.active_id();
+                    if refresh_home == refresh_site || browser.current_url() != super::NEW_TAB {
+                        return Err("Could not create home refresh fixture");
+                    }
+                    browser.run_split(Operation::Open { tab: refresh_site });
+                }
+                33 => {
+                    // Wait for the real home document, then seed an unsaved widget
+                    // title and search field without submitting a query or save.
+                    match refresh_probe.load(Ordering::Relaxed) {
+                        0 => {
+                            probe_home_refresh_draft(&browser, refresh_home, &refresh_probe, true)?;
+                            return Ok(false);
+                        }
+                        1 => {}
+                        _ => return Ok(false),
+                    }
+                    let split = browser.data.split.ok_or("Home split fixture missing")?;
+                    browser.focus_split_pane(split.pane(refresh_site).ok_or("Home refresh peer missing")?);
+                    let layout = browser.data.split;
+                    let site_generation = browser.pages.get(&refresh_site).ok_or("Home refresh peer controller missing")?.generation;
+                    let engine = alternate_fixture_engine(browser.data.search_engine);
+                    browser.handle(UiCommand::SetSearchEngine { engine });
+                    if browser.data.split != layout
+                        || browser.active_id() != refresh_site
+                        || browser.pages.get(&refresh_site).is_none_or(|page| page.generation != site_generation)
+                        || !browser.pages.contains_key(&refresh_home)
+                    {
+                        return Err("Customization removed a visible home Split pane or changed its site peer");
+                    }
+                    probe_home_refresh_draft(&browser, refresh_home, &refresh_probe, false)?;
+                }
+                34 if refresh_probe.load(Ordering::Relaxed) != -1 => {
+                    if refresh_probe.load(Ordering::Relaxed) != 2 {
+                        return Err("Visible home draft was lost or search provider was not updated during customization refresh");
+                    }
+                    // Leaving Split makes the same unsaved home document a
+                    // background tab; a second refresh must not bypass its guard.
+                    browser.run_split(Operation::Exit);
+                    let engine = alternate_fixture_engine(browser.data.search_engine);
+                    browser.handle(UiCommand::SetSearchEngine { engine });
+                    if browser.data.split.is_some()
+                        || browser.active_id() != refresh_site
+                        || !browser.pages.contains_key(&refresh_home)
+                    {
+                        return Err("Customization removed a background home tab with an unsaved draft");
+                    }
+                    probe_home_refresh_draft(&browser, refresh_home, &refresh_probe, false)?;
+                }
+                35 if refresh_probe.load(Ordering::Relaxed) != -1 => {
+                    if refresh_probe.load(Ordering::Relaxed) != 2 {
+                        return Err("Background home draft was lost or search provider was not updated during customization refresh");
+                    }
+                    check_stale_home_commands(&mut browser, refresh_home)?;
                 }
                 _ => return Ok(false),
             }
@@ -874,7 +940,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = writeln!(log, "phase {stage}: true");
                 stage += 1;
                 since = Instant::now();
-                if stage == 33 {
+                if stage == 36 {
                     result = Ok(());
                     *flow = ControlFlow::Exit;
                 }
@@ -901,6 +967,14 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         log,
         "PASS: clearing History refreshes the unfocused Split pane and preserves the peer site"
+    )?;
+    writeln!(
+        log,
+        "PASS: customization preserves visible Split and background home drafts"
+    )?;
+    writeln!(
+        log,
+        "PASS: stale Home commands cannot mutate the current document"
     )?;
     writeln!(log, "PASS: workspace switching retained the original WebViews, selection, groups, Split View and display preferences")?;
     writeln!(
@@ -1120,6 +1194,156 @@ fn check_split_service_panel(browser: &mut super::Browser) -> Result<(), &'stati
         return Err("Clear history retained visit stacks, missed the History pane, or reloaded the peer site");
     }
     Ok(())
+}
+
+/// Reuse the same active Home controller with a nonmatching navigation serial.
+/// A valid but stale SaveHome or Navigate must stop before any mutation.
+fn check_stale_home_commands(browser: &mut super::Browser, id: u64) -> Result<(), &'static str> {
+    use super::{dispatch_browser_event, AppEvent, UiCommand};
+    let loopback = browser.current_url().to_owned();
+    if !loopback.starts_with("http://127.0.0.1:") {
+        return Err("Missing isolated loopback destination for stale Home fixture");
+    }
+    let index = browser
+        .data
+        .tabs
+        .iter()
+        .position(|tab| tab.id == id)
+        .ok_or("Stale Home fixture tab missing")?;
+    browser.handle(UiCommand::SelectTab {
+        index,
+        tab_id: Some(id),
+    });
+    let page = browser
+        .pages
+        .get(&id)
+        .ok_or("Stale Home fixture view missing")?;
+    if browser.active_id() != id
+        || browser.current_url() != super::NEW_TAB
+        || !page.allow_internal_navigation.get()
+    {
+        return Err("Stale Home fixture does not own active trusted Home");
+    }
+    let generation = page.generation;
+    let serial = page.navigation_serial.get();
+    let stale = serial.wrapping_sub(1);
+    let before = literust_browser::home::script_json(&browser.data.active_home());
+    let before_changed = browser.shared_home_changed;
+    let value = literust_browser::home::Dashboard {
+        title_text: "Synthetic stale save must be ignored".into(),
+        ..Default::default()
+    };
+    if !value.valid() || before == literust_browser::home::script_json(&Some(&value)) {
+        return Err("Stale Home fixture save must be valid and distinct");
+    }
+    dispatch_browser_event(
+        browser,
+        AppEvent::InternalCommand {
+            tab_id: id,
+            generation,
+            navigation_serial: stale,
+            command: UiCommand::SaveHome { value },
+        },
+    );
+    if before != literust_browser::home::script_json(&browser.data.active_home())
+        || before_changed != browser.shared_home_changed
+    {
+        return Err("Stale Home SaveHome command mutated the active dashboard");
+    }
+    dispatch_browser_event(
+        browser,
+        AppEvent::InternalCommand {
+            tab_id: id,
+            generation,
+            navigation_serial: stale,
+            command: UiCommand::Navigate { value: loopback },
+        },
+    );
+    if browser.active_id() != id
+        || browser.current_url() != super::NEW_TAB
+        || browser.pages.get(&id).is_none_or(|page| {
+            page.generation != generation || page.navigation_serial.get() != serial
+        })
+    {
+        return Err("Stale Home Navigate command changed the current document");
+    }
+    Ok(())
+}
+
+fn alternate_fixture_engine(
+    engine: literust_browser::navigation::SearchEngine,
+) -> literust_browser::navigation::SearchEngine {
+    use literust_browser::navigation::SearchEngine;
+    if engine == SearchEngine::Google {
+        SearchEngine::Bing
+    } else {
+        SearchEngine::Google
+    }
+}
+
+/// Observe real WebView2 home DOM after the command. No synthetic text is
+/// submitted: changing DOM field values directly does not send IPC or a query.
+fn probe_home_refresh_draft(
+    browser: &super::Browser,
+    id: u64,
+    result: &std::sync::Arc<std::sync::atomic::AtomicI32>,
+    seed: bool,
+) -> Result<(), &'static str> {
+    use std::sync::atomic::Ordering;
+    let page = browser
+        .pages
+        .get(&id)
+        .ok_or("Home draft controller missing")?;
+    let result = result.clone();
+    result.store(-1, Ordering::Relaxed);
+    let script = if seed {
+        r#"(()=>{
+          const e=document.getElementById('home-editor'), t=document.getElementById('home-title'),
+            q=document.getElementById('q');
+          if(document.readyState!=='complete'||!e||!t||!q||typeof window.canReleaseHome!=='function')return false;
+          if(e.hidden)document.getElementById('home-edit-toggle').click();
+          t.value='Synthetic unsaved fixture';t.dispatchEvent(new Event('change',{bubbles:true}));
+          q.value='synthetic local draft';
+          return !e.hidden&&t.value==='Synthetic unsaved fixture'&&q.value==='synthetic local draft'&&!window.canReleaseHome();
+        })()"#
+        .to_owned()
+    } else {
+        // Both provider changes must update the visible markup without replacing
+        // the document. Google/Bing work in either supported UI language.
+        let expected = format!(
+            "{} · {}",
+            browser.ui_language.pick("Поиск", "Search"),
+            browser.data.search_engine.name()
+        );
+        r#"(()=>{
+          const e=document.getElementById('home-editor'),t=document.getElementById('home-title'),
+            q=document.getElementById('q');
+          return Boolean(e&&!e.hidden&&t?.value==='Synthetic unsaved fixture'&&q?.value==='synthetic local draft'&&window.canReleaseHome?.()===false&&document.querySelector('.search-label')?.textContent===__FIXTURE_SEARCH_LABEL__);
+        })()"#
+        .replace(
+            "__FIXTURE_SEARCH_LABEL__",
+            &literust_browser::home::script_json(&expected),
+        )
+    };
+    page.view
+        .evaluate_script_with_callback(&script, move |json| {
+            let passed = json.trim() == "true";
+            result.store(
+                if seed {
+                    if passed {
+                        1
+                    } else {
+                        0
+                    }
+                } else if passed {
+                    2
+                } else {
+                    -2
+                },
+                Ordering::Relaxed,
+            );
+        })
+        .map_err(|_| "Could not probe home draft document")
 }
 
 fn test_low_hint(view: &wry::WebView) -> bool {

@@ -1003,3 +1003,6 @@ Google Password Manager открывается во вкладке LiteRust на
 Название должно содержать от 1 до 80 символов.	Enter a title of 1–80 characters.
 Редактировать	Edit
 Выбранная папка недоступна. Выберите папку повторно.	The selected folder is unavailable. Choose a folder again.
+Заголовок и подпись	Title and subtitle
+Быстрый сайт изменён или удалён в другой вкладке. Закройте окно и откройте его снова.	The quick site was changed or removed in another tab. Close and reopen the dialog.
+Достигнут лимит в 24 быстрых сайта.	The limit of 24 quick sites has been reached.

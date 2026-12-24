@@ -218,6 +218,205 @@ async function suggestionAndBookmark(browser,lang){
   console.log('PASS long bookmark title/URL, 24th tile focus and search suggestions '+lang);
 }
 
+
+// Regression checks use the same rendered templates and bridge as the existing
+// visual suite. Peer updates are synthetic host acknowledgements, never IPC.
+async function neutralEditorTitle(browser,lang){
+  const state=profile();state.title_text='';
+  const {page,done}=await fixture(browser,lang,1120,780,state);
+  try{
+    await page.locator('#home-edit-toggle').click();
+    assert.equal(await page.locator('#home-title').getAttribute('placeholder'),lang==='ru'?'Новая вкладка':'New tab','Editor must describe the real default, not the removed automatic greeting');
+    assert.equal(await page.locator('#greeting').textContent(),lang==='ru'?'Новая вкладка':'New tab');
+  } finally {await done();}
+}
+async function clockTimer(browser,lang){
+  const state=profile();state.title_text='';
+  state.widgets.filter(w=>['clock','date'].includes(w.id)).forEach(w=>w.hidden=true);
+  const {page,done}=await fixture(browser,lang,1120,780,state);
+  try{
+    const countTimers=()=>page.evaluate(()=>{
+      const previous=window.setTimeout;
+      let count=0;
+      window.setTimeout=(...args)=>{count++;return previous(...args);};
+      try{window.scheduleHomeClock();return count;}finally{window.setTimeout=previous;}
+    });
+    assert.equal(await countTimers(),0,'Neutral title alone does not require a minute timer');
+    const changed=structuredClone(state);changed.widgets.find(w=>w.id==='clock').hidden=false;
+    await page.evaluate(value=>window.homeSync(value,true),changed);
+    assert.equal(await countTimers(),1,'Showing the clock still schedules the minute update');
+  } finally {await done();}
+}
+async function dirtyToggle(browser,lang){
+  const state=profile();
+  const {page,done}=await fixture(browser,lang,1120,780,state);
+  try{
+    const toggle=page.locator('#home-edit-toggle');
+    await toggle.click();
+    await page.locator('#home-title').fill('Unsubmitted title');
+    await page.locator('#home-title').press('Tab');
+    await toggle.click();
+    assert(await page.locator('#home-editor').isVisible(),'Footer toggle must not hide a dirty unsent draft');
+    assert(await focusIs(page,'#home-save'));
+    assert.equal(await saveCount(page),0,'Opening/closing toggle never silently saves');
+    const peer=structuredClone(state);peer.title_text='Peer title';
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    assert.equal(await page.locator('#greeting').textContent(),'Unsubmitted title');
+    await page.locator('#home-discard').click();
+    assert.equal(await page.locator('#greeting').textContent(),'Peer title');
+    await toggle.click();await toggle.click();
+    assert(await page.locator('#home-editor').isHidden(),'An unchanged editor can close normally');
+    assert.equal(await saveCount(page),0);
+  } finally {await done();}
+}
+async function standaloneAdd(browser,lang){
+  const state=profile();
+  const {page,done}=await fixture(browser,lang,690,400,state);
+  try{
+    await page.locator('#add-quick-site').click();
+    await page.locator('#tile-title').fill('Typed quick site');
+    await page.locator('#tile-url').fill('https://draft.example.test/');
+    const peer=structuredClone(state);peer.title_text='Peer title';peer.tiles.unshift({title:'Peer tile',url:'https://peer.example.test/'});
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    assert(await page.locator('#tile-dialog').isVisible(),'Peer update must not close the unsaved Add dialog');
+    assert.equal(await page.locator('#tile-title').inputValue(),'Typed quick site');
+    assert.equal(await page.locator('#tile-url').inputValue(),'https://draft.example.test/');
+    assert(await focusIs(page,'#tile-url'),'A harmless peer update must preserve active field');
+    assert(await page.evaluate(()=>document.querySelector('main').inert));
+    assert.equal(await saveCount(page),0);
+    await page.locator('#tile-save').click();
+    assert.deepEqual(await page.evaluate(()=>sent.filter(x=>x.action==='save_home').at(-1).value.tiles),[...peer.tiles,{title:'Typed quick site',url:'https://draft.example.test/'}]);
+    assert(await page.locator('#tile-dialog').isHidden());
+  } finally {await done();}
+}
+async function standaloneEdit(browser,lang){
+  const state=profile();
+  state.tiles.push({title:'Second',url:'https://second.example.test/'});
+  const {page,done}=await fixture(browser,lang,690,400,state);
+  try{
+    await page.locator('.tile-edit').first().click();
+    await page.locator('#tile-title').fill('Edited original');
+    const peer=structuredClone(state);peer.tiles.reverse();
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    assert(await page.locator('#tile-dialog').isVisible(),'Unique unchanged tile can follow a peer reorder without losing draft');
+    assert.equal(await page.locator('#tile-title').inputValue(),'Edited original');
+    assert(await page.locator('#tile-save').isEnabled());
+    assert.equal(await saveCount(page),0);
+    await page.locator('#tile-save').click();
+    assert.deepEqual(await page.evaluate(()=>sent.filter(x=>x.action==='save_home').at(-1).value.tiles),[peer.tiles[0],{title:'Edited original',url:state.tiles[0].url}],'Save must update the original tile, not its old index');
+    assert(await focusIs(page,'.tile-wrap:nth-child(2) .tile-edit'));
+  } finally {await done();}
+}
+async function standaloneConflict(browser,lang,duplicate=false){
+  const state=profile();
+  state.tiles.push(duplicate?structuredClone(state.tiles[0]):{title:'Second',url:'https://second.example.test/'});
+  const {page,done}=await fixture(browser,lang,690,400,state);
+  try{
+    await page.locator('.tile-edit').first().click();
+    await page.locator('#tile-title').fill('Draft edit');
+    const peer=structuredClone(state);peer.tiles.shift();
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    assert(await page.locator('#tile-dialog').isVisible(),'Conflicted edit stays open instead of silently losing draft');
+    assert.equal(await page.locator('#tile-title').inputValue(),'Draft edit');
+    assert(await page.locator('#tile-save').isDisabled());
+    assert(await page.locator('#tile-delete').isDisabled());
+    assert.equal(await page.locator('#tile-error').textContent(),lang==='ru'?'Быстрый сайт изменён или удалён в другой вкладке. Закройте окно и откройте его снова.':'The quick site was changed or removed in another tab. Close and reopen the dialog.');
+    assert.equal(await saveCount(page),0);
+    assert.deepEqual(await page.evaluate(()=>homeState.tiles),peer.tiles);
+    await page.keyboard.press('Escape');
+    assert(await page.locator('#tile-dialog').isHidden());
+    assert(await page.evaluate(()=>!document.querySelector('main').inert));
+    assert(await page.evaluate(()=>document.activeElement.matches('.tile-edit,#add-quick-site,#home-edit-toggle')));
+  } finally {await done();}
+}
+async function standaloneCapacity(browser,lang){
+  const state=profile();state.tiles=Array.from({length:23},(_,i)=>({title:'Site '+i,url:'https://example.test/'+i}));
+  const {page,done}=await fixture(browser,lang,690,400,state);
+  try{
+    await page.locator('#add-quick-site').click();await page.locator('#tile-title').fill('Kept title');await page.locator('#tile-url').fill('https://draft.example.test/');
+    const peer=structuredClone(state);peer.tiles.push({title:'Peer last',url:'https://peer.example.test/'});
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    assert(await page.locator('#tile-dialog').isVisible());
+    assert.equal(await page.locator('#tile-title').inputValue(),'Kept title');
+    assert(await page.locator('#tile-save').isDisabled(),'Do not emit invalid 25th site after a peer add');
+    assert.equal(await page.locator('#tile-error').textContent(),lang==='ru'?'Достигнут лимит в 24 быстрых сайта.':'The limit of 24 quick sites has been reached.');
+    await page.evaluate(value=>window.homeSync(value,true),state);
+    assert(await page.locator('#tile-save').isEnabled(),'Capacity available again without losing draft');
+    assert.equal(await page.locator('#tile-error').textContent(),'');
+    await page.locator('#tile-save').click();
+    assert.equal(await page.evaluate(()=>sent.filter(x=>x.action==='save_home').at(-1).value.tiles.length),24);
+    assert.equal(await saveCount(page),1);
+  } finally {await done();}
+}
+async function staleUndo(browser,lang){
+  const state=profile();
+  const {page,done}=await fixture(browser,lang,690,400,state);
+  try{
+    await page.locator('#add-quick-site').click();await page.locator('#tile-title').fill('Local saved');await page.locator('#tile-url').fill('https://local.example.test/');await page.locator('#tile-save').click();
+    const saved=await page.evaluate(()=>sent.filter(x=>x.action==='save_home').at(-1).value);
+    await page.evaluate(value=>window.homeSync(value,true),saved);
+    // Matching acknowledgement preserves the user's undo stack.
+    await page.locator('#home-edit-toggle').click();assert(await page.locator('#home-undo').isEnabled());await page.locator('#home-edit-toggle').click();
+    const peer=structuredClone(saved);peer.tiles.push({title:'Peer tile',url:'https://peer.example.test/'});
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    await page.locator('#home-edit-toggle').click();
+    assert(await page.locator('#home-undo').isDisabled(),'A previous snapshot cannot undo unrelated authoritative peer changes');
+    assert.deepEqual(await page.evaluate(()=>homeState.tiles),peer.tiles);
+    assert.equal(await saveCount(page),1);
+  } finally {await done();}
+}
+async function shortSplitEditor(browser,lang){
+  // Minimum window 690x400 minus 108px + Split's 64px native toolbar;
+  // 315x228 approximates its smaller half at the allowed divider.
+  const state=profile();
+  const {page,done}=await fixture(browser,lang,315,228,state);
+  try{
+    await page.locator('#home-edit-toggle').click();
+    await page.locator('#home-title').fill('Local draft');
+    await page.locator('#home-title').press('Tab');
+    const peer=structuredClone(state);peer.title_text='Peer title';
+    await page.evaluate(value=>window.homeSync(value,true),peer);
+    const geometry=await page.evaluate(()=>{
+      const content=document.querySelector('#home-editor-content'),status=document.querySelector('#home-status'),panel=document.querySelector('#home-editor');
+      return {content:content.clientHeight,button:document.querySelector('#home-save').offsetHeight,statusInside:status.getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom};
+    });
+    assert(geometry.statusInside&&geometry.content>=geometry.button+4,'Status cannot squeeze a complete editor button out of the scrollable region: '+JSON.stringify(geometry));
+    await page.locator('#home-save').click();
+    assert.equal(await saveCount(page),1);
+    await assertNoHorizontalOverflow(page,['html','#home-editor','#home-editor-content']);
+  } finally {await done();}
+}
+
+async function pendingUndoRelease(browser,lang){
+  const state=profile();
+  const {page,done}=await fixture(browser,lang,1120,780,state);
+  try{
+    await page.locator('#home-edit-toggle').click();
+    await page.locator('#home-title').fill('Already saved title');
+    await page.locator('#home-title').press('Tab');
+    await page.locator('#home-save').click();
+    const saved=await page.evaluate(()=>sent.filter(x=>x.action==='save_home').at(-1).value);
+    await page.evaluate(value=>window.homeSync(value,true),saved);
+    await page.locator('#home-undo').click();
+    assert(await page.locator('#home-undo').isDisabled(),'Undo history now empty');
+    await page.locator('#home-edit-close').click();
+    assert(await page.locator('#home-editor').isHidden());
+    assert.equal(await saveCount(page),2);
+    await page.evaluate(()=>scrollTo(0,0));
+    assert.equal(await page.evaluate(()=>window.canReleaseHome()),false,'A changed, unacknowledged dashboard cannot be released even though the editor closed and Undo is empty');
+    await page.evaluate(value=>window.homeSync(value,true),state);
+    assert.equal(await page.evaluate(()=>window.canReleaseHome()),true,'Matching acknowledgement allows release of the now-clean page');
+  } finally {await done();}
+}
+
+const contextCases=[
+  ['neutral editor title',neutralEditorTitle],['title-only clock idle',clockTimer],['dirty footer toggle',dirtyToggle],
+  ['peer update during Add',standaloneAdd],['peer reorder during Edit',standaloneEdit],
+  ['peer removal conflict',standaloneConflict],['ambiguous duplicate conflict',(b,l)=>standaloneConflict(b,l,true)],
+  ['peer reaches capacity',standaloneCapacity],['stale undo',staleUndo],['short split editor',shortSplitEditor],
+  ['pending undo release',pendingUndoRelease]
+];
+
 (async()=>{
   const executablePath=process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined;
   const browser=await chromium.launch({executablePath,headless:true,args:['--disable-dev-shm-usage']});
@@ -226,6 +425,12 @@ async function suggestionAndBookmark(browser,lang){
       for(const size of [[1120,780],[690,400],[320,400],[280,280]])await layout(browser,lang,...size);
       await draft(browser,lang);await greeting(browser,lang);await suggestionAndBookmark(browser,lang);
     }
+    const failures=[];
+    for(const lang of ['ru','en'])for(const [name,test] of contextCases){
+      try{await test(browser,lang);console.log('PASS home context '+name+' '+lang);}
+      catch(error){failures.push(name+' '+lang);console.error('FAIL home context '+name+' '+lang+': '+error.message);}
+    }
+    assert.deepEqual(failures,[],'Home context regressions');
     console.log('PASS: offline home visual/keyboard/confirmed-draft suite; synthetic fixtures, no native WebView2 or profile persistence claim.');
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exit(1)});
