@@ -34,42 +34,27 @@ impl ProfileLock {
         // Preserve the exact pre-migration bytes, including records beyond limits.
         let original = root.join("browser-data.json");
         if original.exists() {
-            if fs::metadata(&original)?.len() > MAX_BROWSER_DATA_BYTES {
+            let size = fs::metadata(&original)?.len();
+            if size > MAX_BROWSER_DATA_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Профиль превышает 8 MiB; исходный файл сохранён без изменений",
                 ));
             }
             let archive = root.join("browser-data.pre-v09.json");
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&archive)
-            {
-                Ok(output) => {
-                    drop(output);
-                    let result = File::open(original).and_then(|input| {
-                        let mut bytes = Vec::new();
-                        input
-                            .take(MAX_BROWSER_DATA_BYTES + 1)
-                            .read_to_end(&mut bytes)?;
-                        let size = bytes.len() as u64;
-                        if size > MAX_BROWSER_DATA_BYTES {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "profile grew beyond limit",
-                            ));
-                        }
-                        atomic_write(&archive, &crate::protected_data::protect_backup(&bytes)?)?;
-                        Ok(size)
-                    });
-                    if let Err(error) = result {
-                        let _ = fs::remove_file(archive);
-                        return Err(error);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            // We already own the profile lock. Write the archive atomically
+            // without a final-path placeholder that could survive a crash.
+            // Recover an empty placeholder left by an earlier release while
+            // the nonempty primary is still available; never replace a
+            // nonempty historical archive.
+            let needs_archive = match fs::symlink_metadata(&archive) {
+                Ok(metadata) => metadata.is_file() && metadata.len() == 0 && size != 0,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
                 Err(error) => return Err(error),
+            };
+            if needs_archive {
+                let bytes = read_limited(&original, MAX_BROWSER_DATA_BYTES)?;
+                atomic_write(&archive, &crate::protected_data::protect_backup(&bytes)?)?;
             }
         }
         // Encrypt historical backup copies as well; leave unrelated files alone.
@@ -159,6 +144,38 @@ mod tests {
         assert!(!root.join("browser-data.pre-v09.json").exists());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn interrupted_archive_creation_retries_without_losing_original_bytes() {
+        let root =
+            std::env::temp_dir().join(format!("literust-archive-retry-{}", unique_id().unwrap()));
+        fs::create_dir_all(&root).unwrap();
+        let primary = root.join("browser-data.json");
+        let archive = root.join("browser-data.pre-v09.json");
+        let original = br#"{ "tabs": [{"url":"https://synthetic.example/","title":"Old"}], "legacy_field": "keep exact bytes" }"#;
+        fs::write(&primary, original).unwrap();
+        // Simulate interruption after the old create_new marker but before the
+        // pending file can be renamed to the final archival path.
+        File::create(&archive).unwrap();
+        let pending = archive.with_extension("pending");
+        fs::write(&pending, b"interrupted temporary copy").unwrap();
+        let lock = ProfileLock::acquire(&root).unwrap();
+        assert!(!pending.exists());
+        assert_eq!(
+            crate::protected_data::open(&fs::read(&archive).unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(fs::read(&primary).unwrap(), original);
+        drop(lock);
+        fs::write(&primary, b"{later}").unwrap();
+        let second = ProfileLock::acquire(&root).unwrap();
+        assert_eq!(
+            crate::protected_data::open(&fs::read(&archive).unwrap()).unwrap(),
+            original
+        );
+        drop(second);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn lock_releases_and_preserves_migration_source() {
         let root = std::env::temp_dir().join(format!("literust-lock-{}", std::process::id()));
