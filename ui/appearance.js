@@ -59,6 +59,7 @@
     const surface=light?color(t.s,91):contrast?'#080808':color(t.s,t.m===0?13:20);
     const text=light?'#17212b':'#f2f5fa',muted=light?'#475569':'#b6c1cf';
     const accent=light?color(65,30):color(65,76),line=light?color(16,65):color(16,40);
+    window.themeColors={bg,accent};
     const radius=window.appearanceRadii[design];
     const family=window.designFamilies[design];
     document.documentElement.dataset.family=String(family);

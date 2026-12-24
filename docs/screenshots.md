@@ -8,6 +8,8 @@ These Chromium screenshots use LiteRust UI fixtures with sample suggestions in b
 
 ![Поиск на главной / Home search](assets/alpha8/home-search.png)
 
+![Палитры и сброс цветов / Palettes and color reset](assets/alpha8/palette.png)
+
 ![Инструменты и калькулятор / Tools and calculator](assets/alpha8/tools.png)
 
 ![Печать и PDF / Print and PDF](assets/alpha8/print-light.png)

@@ -209,7 +209,7 @@ body.split-active{--page-start:172px}
 #vpn .selected-server select{box-sizing:border-box;width:100%;min-width:0}
 #vpn .vpn-empty{padding:12px 8px}
 .vpn-actions,.panel-heading{flex-wrap:wrap}.vpn-actions button{max-width:100%}
-#palette-rows{display:grid;gap:8px}#palette-rows label{display:grid;align-items:center;grid-template-columns:minmax(90px,1fr) 44px 9ch auto;gap:6px}#palette-rows input{min-width:0;max-width:100%}#site-actions{position:absolute;right:6px;top:86px;z-index:11;background:var(--surface);font-size:12px}#site-actions:not([open]){background:transparent}#site-actions>summary{cursor:pointer}#site-actions button{padding:7px}
+#site-actions{position:absolute;right:6px;top:86px;z-index:11;background:var(--surface);font-size:12px}#site-actions:not([open]){background:transparent}#site-actions>summary{cursor:pointer}#site-actions button{padding:7px}
 #address-suggestions{z-index:20;padding:3px;box-shadow:0 12px 28px #0003}
 #address-suggestions button{border-radius:6px}
 #address-suggestions button[aria-selected=true],#address-suggestions button:hover{background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
@@ -281,6 +281,37 @@ body.split-active{--page-start:172px}
 .sheet-lines{flex:1;min-height:0;background:repeating-linear-gradient(to bottom,#c9d0da 0 3px,transparent 3px 11px);overflow:hidden}
 .sheet-lines:before{content:"";display:block;width:65%;height:6px;background:#738398;box-shadow:0 0 0 7px #fff}
 .with-background .sheet-lines:before{box-shadow:0 0 0 7px #e4edf5}
+#appearance .palette-controls{justify-content:flex-start;gap:12px 24px}
+#appearance .palette-controls label{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text)}
+#reset-user-colors{margin-left:auto}
+#appearance details{background:var(--surface);border:1px solid var(--line);border-radius:12px;margin:10px 0;padding:0 16px}
+#appearance details[open]{padding-bottom:16px}
+#appearance summary{cursor:pointer;font-weight:600;font-size:14px;padding:15px 0}
+#appearance summary::marker{color:var(--accent)}
+#appearance details .theme-heading{margin-top:0}
+.palette-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.palette-actions+.palette-actions{margin-top:10px}
+.palette-actions input,.palette-actions select{flex:1 1 160px;min-width:0}
+#my-palettes button,#my-palettes input,#my-palettes select,#palette-rows button,#palette-rows input{
+  box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);
+  border-radius:8px;font:inherit;padding:7px 10px;min-height:35px
+}
+#appearance input[type=color]{box-sizing:border-box;width:48px;height:35px;padding:3px;cursor:pointer;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+#appearance input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+#appearance input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
+#my-palettes button,#palette-rows button{cursor:pointer}
+#my-palettes button:disabled{cursor:default;opacity:.55}
+#my-palettes button:enabled:hover,#palette-rows button:hover,#appearance input[type=color]:hover{border-color:var(--accent)}
+#my-palettes #palette-use:enabled{color:var(--accent);border-color:var(--accent)}
+#palette-rows{display:grid;gap:8px}
+#palette-rows .palette-slot{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 48px 100px auto;gap:10px}
+#palette-rows input{min-width:0;width:100%}
+#palette-rows input[maxlength]{font:13px Consolas,monospace;padding:6px}
+@media(max-width:570px){
+  #palette-rows .palette-slot{grid-template-columns:48px minmax(0,1fr) auto}
+  #palette-rows label{grid-column:1/-1}
+  #reset-user-colors{margin-left:0}
+}
 #theme-color-choice{max-width:min(470px,90vw);padding:24px;border-radius:16px}
 #theme-color-choice::backdrop{background:#0008}
 #theme-color-choice h3{margin:0;font-size:19px}
@@ -383,11 +414,33 @@ body.split-active{--page-start:172px}
 <section id="appearance" hidden aria-label="Оформление">
   <div class="panel-heading"><div><span class="eyebrow">ВАШ LITERUST</span><h2>Пространство по вкусу</h2></div><button id="close-appearance" aria-label="Закрыть оформление">Готово ✓</button></div>
   <p class="appearance-intro">Сначала выберите характер интерфейса, затем — палитру. Все стили сочетаются с тёмными и светлыми темами.</p><div class="preset-row" id="presets"></div><h3 class="catalog-label">Форма вкладок <span>30 вариантов</span></h3><div id="designs" aria-label="30 стилей вкладок"></div>
-  <div class="theme-heading"><label>Фон / Background <input type="color" id="palette-background"></label><label>Акцент / Accent <input type="color" id="palette-accent"></label><button id="reset-user-colors" type="button">Вернуть цвета темы</button></div>
+  <div class="theme-heading palette-controls"><label>Фон <input type="color" id="palette-background"></label><label>Акцент <input type="color" id="palette-accent"></label><button id="reset-user-colors" type="button">Вернуть цвета темы</button></div>
 <dialog id="theme-color-choice" aria-labelledby="theme-choice-title"><h3 id="theme-choice-title">Применить новую тему</h3>
 <p>Какие цвета использовать? Сохранённые палитры останутся в списке.</p>
-<div class="color-actions"><button type="button" value="reset" autofocus>Использовать цвета темы</button><button type="button" value="keep">Сохранить мои цвета</button><button type="button" value="cancel">Отмена</button></div></dialog><details id="my-palettes"><summary>Мои палитры / My palettes</summary><select id="palette-list" aria-label="Сохранённые палитры"></select>
-<input id="palette-name" maxlength="40" aria-label="Название палитры"><button id="palette-save">Сохранить</button><button id="palette-use">Выбрать</button><button id="palette-delete">Удалить</button><button id="palette-undo">Отменить</button><button id="palette-export">Экспорт JSON</button><label>Импорт JSON <input type="file" accept=".json" id="palette-import"></label></details><details id="palette-editor"><summary>Расширенные цвета / Advanced colors</summary><div id="palette-rows"></div></details><details><summary>Готовые темы / Presets</summary><div class="theme-heading"><h3>330 тем</h3><input id="theme-search" type="search" placeholder="Название темы" aria-label="Поиск темы"><label>Показать <select id="theme-filter"><option value="all">Все темы</option><option value="dark">Тёмные</option><option value="light">Светлые</option><option value="contrast">Контрастные</option></select></label></div>
+<div class="color-actions"><button type="button" value="reset" autofocus>Использовать цвета темы</button><button type="button" value="keep">Сохранить мои цвета</button><button type="button" value="cancel">Отмена</button></div></dialog>
+  <details id="my-palettes">
+    <summary>Мои палитры</summary>
+    <div class="palette-actions">
+      <select id="palette-list" aria-label="Сохранённые палитры"></select>
+      <button id="palette-use">Выбрать</button>
+      <button id="palette-delete">Удалить</button>
+    </div>
+    <div class="palette-actions">
+      <input id="palette-name" maxlength="40" aria-label="Название палитры" placeholder="Название палитры">
+      <button id="palette-save">Сохранить</button>
+    </div>
+    <div class="palette-actions">
+      <button id="palette-undo">Отменить изменение</button>
+      <button id="palette-export">Экспорт JSON</button>
+      <button id="palette-open-file">Импорт JSON</button>
+      <input type="file" accept=".json" id="palette-import" hidden>
+    </div>
+  </details>
+  <details id="palette-editor">
+    <summary>Расширенные цвета</summary>
+    <div id="palette-rows"></div>
+  </details>
+  <details><summary>Готовые темы</summary><div class="theme-heading"><h3>330 тем</h3><input id="theme-search" type="search" placeholder="Название темы" aria-label="Поиск темы"><label>Показать <select id="theme-filter"><option value="all">Все темы</option><option value="dark">Тёмные</option><option value="light">Светлые</option><option value="contrast">Контрастные</option></select></label></div>
   <div id="themes" aria-label="Цветовые темы"></div></details>
   <p class="panel-note">Выбор сохраняется автоматически · Оформление панели и внутренних страниц</p>
 </section>
@@ -488,7 +541,7 @@ body.split-active{--page-start:172px}
 <pre id="diagnostics-preview" tabindex="0"></pre>
 <button id="diagnostics-export" disabled>Сохранить отчёт</button>
 </div>
-</article><article data-category="accounts"><button id="open-password-settings">Пароли и автозаполнение</button></article><article data-category="about"><h3>LiteRust {{LITERUST_VERSION}}</h3><p>Экспериментальный браузер для Windows на Rust и Microsoft WebView2.</p><button id="set-default-browser">Браузер по умолчанию / Default browser</button><button id="open-about">О браузере</button><button id="settings-release">Открыть выпуски на GitHub</button><small>Версия установщика указана в описании выпуска. Обновление выполняется запуском нового установщика.</small></article></div><div id="settings-pending" hidden><span>Есть несохранённые настройки запуска.</span><button id="settings-back-to-draft">Вернуться к ним</button></div></div></div></section>
+</article><article data-category="accounts"><button id="open-password-settings">Пароли и автозаполнение</button></article><article data-category="about"><h3>LiteRust {{LITERUST_VERSION}}</h3><p>Экспериментальный браузер для Windows на Rust и Microsoft WebView2.</p><button id="set-default-browser">Браузер по умолчанию</button><button id="open-about">О браузере</button><button id="settings-release">Открыть выпуски на GitHub</button><small>Версия установщика указана в описании выпуска. Обновление выполняется запуском нового установщика.</small></article></div><div id="settings-pending" hidden><span>Есть несохранённые настройки запуска.</span><button id="settings-back-to-draft">Вернуться к ним</button></div></div></div></section>
 <section id="vpn" class="hub-panel vpn-workspace" hidden aria-label="VPN-хаб">
 <div class="vpn-servers">
   <div class="vpn-title"><div><span class="eyebrow">LITERUST / VPN</span><h2>Серверы</h2></div><button id="vpn-open-import" title="Добавить ключ или подписку" aria-label="Добавить серверы">＋</button></div>
@@ -1140,8 +1193,8 @@ function render(){
   window.applyCustomization(display);
   for(const key of ['font_size','corner_radius','shortcut_count','home_layout','wallpaper_blur']){const el=document.getElementById('pref-'+key);if(document.activeElement!==el)el.value=prefs[key];}
   document.getElementById('pref-custom_accent').checked=prefs.accent!==null;
-  document.getElementById('palette-background').value='#'+(profile.background_color??0x101421).toString(16).padStart(6,'0');
-  const profileAccent='#'+(profile.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  document.getElementById('palette-background').value=pickerValue(profile.background_color,window.themeColors.bg);
+  const profileAccent=pickerValue(profile.accent,window.themeColors.accent);
   document.getElementById('palette-accent').value=profileAccent;
   document.getElementById('pref-accent').value=profileAccent;
   renderBrowserSettings();
@@ -1980,6 +2033,14 @@ document.getElementById('vpn-disconnect').onclick=()=>applyVpn(false);
 document.getElementById('show-appearance').onclick=()=>setAppearanceOpen(true);
 document.getElementById('close-appearance').onclick=()=>setAppearanceOpen(false);
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!appearance.hidden&&!colorChoice.open)setAppearanceOpen(false);});
+// Native color inputs require hex. Let the browser convert the theme's HSL colors.
+let colorParser;
+function pickerValue(custom,themeColor){
+  if(custom!=null)return '#'+custom.toString(16).padStart(6,'0');
+  colorParser??=document.createElement('canvas').getContext('2d');
+  colorParser.fillStyle=themeColor;
+  return colorParser.fillStyle;
+}
 function resolvedColors(prefs){
   const base=state.base_palette;
   return {background_color:prefs.background_color??base?.background_color??null,accent:prefs.accent??base?.accent??null,
@@ -2074,6 +2135,11 @@ function listPalettes(){
  const selected=paletteList.value;
  paletteList.replaceChildren(...Object.keys(state.saved_palettes||{}).map(name=>new Option(name,name)));
  if(Object.hasOwn(state.saved_palettes||{},selected))paletteList.value=selected;
+ if(!paletteList.length)paletteList.add(new Option('Нет сохранённых палитр',''));
+ paletteList.disabled=!paletteList.value;
+ document.getElementById('palette-use').disabled=!paletteList.value;
+ document.getElementById('palette-delete').disabled=!paletteList.value||!!state.private_mode;
+ document.getElementById('palette-save').disabled=!!state.private_mode;
 }
 paletteList.onchange=()=>document.getElementById('palette-name').value=paletteList.value;
 document.getElementById('my-palettes').ontoggle=listPalettes;
@@ -2099,6 +2165,7 @@ document.getElementById('palette-export').onclick=()=>{
  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(resolvedColors(currentColors()),null,2)],{type:'application/json'}));
  a.href=url;a.download='literust-theme.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
+document.getElementById('palette-open-file').onclick=()=>document.getElementById('palette-import').click();
 document.getElementById('palette-import').onchange=async e=>{
  const file=e.target.files[0];e.target.value='';if(!file)return;
  try{
@@ -2125,14 +2192,18 @@ function setPaletteSlot(index,value,save){
   if(save){rememberColors();state.customization=prefs;updatePaletteRows();send('set_customization',{value:prefs});}
 }
 for(const [index,[label]] of window.paletteSlots.entries()){
-  const row=document.createElement('label'),color=document.createElement('input'),hex=document.createElement('input'),reset=document.createElement('button');
+  const row=document.createElement('div'),caption=document.createElement('label');
+  const color=document.createElement('input'),hex=document.createElement('input'),reset=document.createElement('button');
+  row.className='palette-slot';
+  color.id=caption.htmlFor='palette-slot-'+index;
+  caption.textContent=label;
   color.type='color';color.setAttribute('aria-label',label);
   hex.maxLength=9;hex.setAttribute('aria-label',label+' HEX');reset.type='button';reset.textContent='Сброс';
   color.oninput=()=>{hex.value=color.value+'ff';setPaletteSlot(index,parseInt(hex.value.slice(1),16),false);};
   color.onchange=()=>setPaletteSlot(index,parseInt(color.value.slice(1)+'ff',16),true);
   hex.onchange=()=>{const v=hex.value.trim();if(!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v)){updatePaletteRows();return;}setPaletteSlot(index,parseInt(v.slice(1)+(v.length===7?'ff':''),16),true);};
   reset.onclick=()=>setPaletteSlot(index,null,true);
-  row.append(label,color,hex,reset);document.getElementById('palette-rows').append(row);paletteInputs.push({color,hex});
+  row.append(caption,color,hex,reset);document.getElementById('palette-rows').append(row);paletteInputs.push({color,hex});
 }
 document.getElementById('palette-editor').ontoggle=updatePaletteRows;
 for(const id of ['palette-background','palette-accent']){

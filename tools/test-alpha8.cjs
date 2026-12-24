@@ -33,6 +33,13 @@ const fixture = require('./rust-fixture.cjs');
       });
       window.openPanel('appearance');
     });
+    const displayedColors = () => page.evaluate(() => ({
+      background: getComputedStyle(document.body).backgroundColor,
+      text: getComputedStyle(document.body).color,
+      accent: getComputedStyle(document.documentElement).getPropertyValue('--accent'),
+      picker: document.getElementById('palette-accent').value,
+    }));
+    const themeColors = await displayedColors();
     await el('#my-palettes summary').click();
     await el('#palette-use').click();
     assert.equal((await last('set_appearance')).base_palette.background_color, 0x112233);
@@ -40,6 +47,7 @@ const fixture = require('./rust-fixture.cjs');
     assert.deepEqual(await last('set_appearance'),
       {action:'set_appearance', design:0, theme:10, clear_base:true, reset_colors:true});
     assert.equal(await el('#palette-list option').count(), 1);
+    assert.deepEqual(await displayedColors(), themeColors);
     await el('#palette-undo').click();
     assert.equal((await last('set_appearance')).base_palette.accent, 0xabcdef);
     await el('#palette-accent').fill('#f0a444');
@@ -59,6 +67,16 @@ const fixture = require('./rust-fixture.cjs');
     assert.equal(await slot.inputValue(), '');
     assert.equal(await page.evaluate(() => state.customization.font_size), 15);
     assert.equal((await last('set_appearance')).reset_colors, true);
+    assert.deepEqual(await displayedColors(), themeColors);
+    const fileChooser = page.waitForEvent('filechooser');
+    await el('#palette-open-file').click();
+    const palette = {background_color: 0x212121, accent: 0x34abcd, palette: Array(32).fill(null)};
+    await (await fileChooser).setFiles({name:'colors.json', mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify(palette))});
+    await page.waitForFunction(() => state.base_palette?.accent === 0x34abcd);
+    assert.equal(await el('#palette-accent').inputValue(), '#34abcd');
+    await el('#reset-user-colors').click();
+    assert.deepEqual(await displayedColors(), themeColors);
 
     await page.evaluate(() => { window.openPanel('settings'); window.selectSettingsCategory('search'); });
     const toggle = el('#online-suggestions');
@@ -125,6 +143,22 @@ const fixture = require('./rust-fixture.cjs');
     await reply(await ask('sites'), rows);
     await options.last().click();
     assert.deepEqual(await last('navigate'), {action:'navigate',value:'https://rust.example/'});
+    await page.goto('about:blank');
+    await page.setContent(fixture('security_controls', 'en'));
+    await page.evaluate(() => {
+      window.browserUpdate({tabs:[{id:1,title:'Test'}], active:0, live_ids:[1],
+        appearance:{design:0, theme:7}, saved_palettes:{}});
+      window.openPanel('appearance');
+    });
+    await el('#my-palettes summary').click();
+    await el('#palette-editor summary').click();
+    assert.equal(await el('#reset-user-colors').textContent(), 'Restore theme colors');
+    assert(await el('#palette-use').isDisabled());
+    assert.equal(await el('#palette-rows label').count(), 32);
+    for (const id of ['palette-editor','my-palettes','tools','print']) {
+      assert.doesNotMatch(await el('#'+id).textContent(), /[а-яё]/iu);
+    }
+    assert(await el('#appearance').evaluate(node => node.scrollWidth <= node.clientWidth));
     assert.deepEqual(errors, []);
     console.log('PASS: palette reset and undo, private toggle, both suggestion lists, calculator and paper layout');
   } finally {
