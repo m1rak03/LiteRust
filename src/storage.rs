@@ -785,8 +785,19 @@ impl BrowserData {
 
     /// Keep an existing sealed session intact until an actual change is saved.
     /// Legacy profiles and explicit startup resets are committed before browsing.
+    /// As with recover(), call under the owning profile lock.
     pub fn load_for_startup(path: &Path, resume: bool) -> io::Result<Self> {
         let (mut data, source) = Self::load_snapshot(path)?;
+        if matches!(source, SnapshotSource::Current | SnapshotSource::Legacy) {
+            // A recent broken backup would otherwise be skipped by save()'s
+            // refresh throttle. Check this exceptional window only at startup,
+            // never read and decrypt the backup on every ordinary save.
+            if let Err(error) = Self::repair_recent_backup(path) {
+                // The validated primary stays usable even if an independent
+                // backup repair could not be completed. Do not log paths/data.
+                eprintln!("LiteRust metadata backup repair failed: {:?}", error.kind());
+            }
+        }
         let resets_session = !resume && data.browser_settings.startup != Startup::Restore;
         data.apply_startup(resume);
         if source == SnapshotSource::Backup {
@@ -795,6 +806,39 @@ impl BrowserData {
             data.save(path)?;
         }
         Ok(data)
+    }
+
+    fn backup_refresh_due(backup: &Path) -> bool {
+        fs::metadata(backup)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_none_or(|elapsed| elapsed >= std::time::Duration::from_secs(120))
+    }
+
+    fn repair_recent_backup(path: &Path) -> io::Result<()> {
+        let backup = path.with_extension("json.bak");
+        if Self::backup_refresh_due(&backup)
+            || !fs::symlink_metadata(&backup).is_ok_and(|metadata| metadata.is_file())
+        {
+            return Ok(());
+        }
+        match Self::read_data(&backup) {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::Other
+                ) => {}
+            Err(_) => return Ok(()),
+        }
+        // The primary was already successfully decoded while the profile lock
+        // is held. Preserve its exact bytes (seal legacy plaintext on Windows)
+        // and move, rather than overwrite, the damaged backup before replacing.
+        let bytes = crate::profile::read_limited(path, MAX_BROWSER_DATA_BYTES)?;
+        let protected = crate::protected_data::protect_backup(&bytes)?;
+        crate::profile::preserve_damaged(&backup)?;
+        crate::profile::atomic_write(&backup, &protected)
     }
 
     fn restore_backup(&self, path: &Path) -> io::Result<()> {
@@ -942,12 +986,7 @@ impl BrowserData {
         }
         let encoded = self.protected_snapshot()?;
         let backup = path.with_extension("json.bak");
-        let should_refresh_backup = fs::metadata(&backup)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_none_or(|elapsed| elapsed >= std::time::Duration::from_secs(120));
-        if should_refresh_backup {
+        if Self::backup_refresh_due(&backup) {
             if let Ok((previous, _)) = Self::read_data(path) {
                 crate::profile::atomic_write(&backup, &previous.protected_snapshot()?)?;
             }
@@ -1436,6 +1475,72 @@ mod tests {
         fs::remove_file(path.with_extension("json.bak")).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn startup_repairs_recent_damaged_backup_before_next_throttled_save() {
+        let root = std::env::temp_dir().join(format!(
+            "literust-backup-retry-{}",
+            crate::profile::unique_id().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let primary = root.join("browser-data.json");
+        let backup = primary.with_extension("json.bak");
+        let mut data = BrowserData::default();
+        data.toggle_bookmark("https://previous.example/", "Previous state");
+        data.save(&primary).unwrap();
+        let original = fs::read(&primary).unwrap();
+        let damaged = crate::protected_data::seal(b"{torn backup").unwrap();
+        fs::write(&backup, &damaged).unwrap();
+        let lock = crate::profile::ProfileLock::acquire(&root).unwrap();
+        let mut running = BrowserData::load_for_startup(&primary, false).unwrap();
+        assert_eq!(fs::read(&primary).unwrap(), original);
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        running.toggle_bookmark("https://recent.example/", "Latest state");
+        running.save(&primary).unwrap();
+        assert!(BrowserData::load(&primary)
+            .unwrap()
+            .bookmarked("https://recent.example/"));
+        let damaged_primary = b"{torn primary";
+        fs::write(&primary, damaged_primary).unwrap();
+        let recovered = BrowserData::recover(&primary).unwrap();
+        assert!(recovered.bookmarked("https://previous.example/"));
+        assert!(!recovered.bookmarked("https://recent.example/"));
+        assert!(fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("browser-data.json.corrupt-")
+                    && fs::read(entry.path()).unwrap() == damaged
+            }));
+        assert!(fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("browser-data.corrupt-")
+                    && fs::read(entry.path()).unwrap() == damaged_primary
+            }));
+        // A healthy recent backup must not be rewritten merely by restarting
+        // even when the current snapshot differs from the backup.
+        let good = fs::read(&backup).unwrap();
+        let mut newer = recovered;
+        newer.toggle_bookmark("https://after-recovery.example/", "New state");
+        newer.save(&primary).unwrap();
+        let current = fs::read(&primary).unwrap();
+        assert_ne!(current, good);
+        assert!(BrowserData::load_for_startup(&primary, false)
+            .unwrap()
+            .bookmarked("https://after-recovery.example/"));
+        assert_eq!(fs::read(&backup).unwrap(), good);
+        assert_eq!(fs::read(&primary).unwrap(), current);
+        drop(lock);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
