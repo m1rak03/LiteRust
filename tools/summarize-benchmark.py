@@ -1,34 +1,74 @@
-"""Aggregate independent Windows runs. Usage: python tools/summarize-benchmark.py runs/*.csv"""
+"""Aggregate Windows runs. Usage: python tools/summarize-benchmark.py run-1.csv run-2.csv"""
 import csv
+import math
 import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
+
+
+METRICS = ("PrivateMiB", "SumWorkingSetMiB", "CpuPercent")
+KEY_FIELDS = ("Scenario", "Browser", "Repeat")
+MIN_REPEATS = 3
 
 
 def summarize(paths):
     runs = defaultdict(lambda: defaultdict(list))
     for path in paths:
+        invalid = Counter()
         with open(path, encoding="utf-8-sig", newline="") as source:
-            for row in csv.DictReader(source):
-                key = row["Scenario"], row["Browser"], row["Repeat"]
-                for metric in ("PrivateMiB", "SumWorkingSetMiB", "CpuPercent"):
-                    if row.get(metric):
-                        runs[key][metric].append(float(row[metric]))
+            reader = csv.DictReader(source)
+            missing = set(KEY_FIELDS) - set(reader.fieldnames or ())
+            if missing:
+                raise ValueError(f"{path}: missing required columns: {', '.join(sorted(missing))}")
+            for row in reader:
+                key = tuple((row[field] or "").strip() for field in KEY_FIELDS)
+                if not all(key):
+                    raise ValueError(f"{path}:{reader.line_num}: empty Scenario, Browser or Repeat")
+                samples = runs[key]  # Keep a visible N/A row even if no metric was measured.
+                for metric in METRICS:
+                    raw = (row.get(metric) or "").strip()
+                    if not raw or raw.upper() == "N/A":
+                        continue
+                    try:
+                        value = float(raw)
+                    except ValueError:
+                        invalid[metric] += 1
+                        continue
+                    if math.isfinite(value):
+                        samples[metric].append(value)
+                    else:
+                        invalid[metric] += 1
+        if invalid:
+            counts = ", ".join(f"{m}={invalid[m]}" for m in METRICS if invalid[m])
+            print(f"{path}: ignored non-numeric or non-finite samples: {counts}", file=sys.stderr)
+
     scenarios = defaultdict(lambda: defaultdict(list))
-    for (scenario, browser, _repeat), metrics in runs.items():
-        for metric, values in metrics.items():
-            scenarios[scenario, browser][metric].append(statistics.median(values))
-    print("Scenario | Browser | Runs | median private MiB | median summed WS MiB | CPU % | Status")
-    for (scenario, browser), metrics in sorted(scenarios.items()):
-        count = len(metrics["PrivateMiB"])
-        values = [f"{statistics.median(metrics[m]):.2f}" if metrics[m] else "N/A"
-                  for m in ("PrivateMiB", "SumWorkingSetMiB", "CpuPercent")]
-        print(" | ".join([scenario, browser, str(count), *values,
-                          ">=3 independent repeats" if count >= 3 else "INSUFFICIENT REPEATS"]))
+    runs_seen = Counter()
+    for (scenario, browser, _repeat), samples in runs.items():
+        key = scenario, browser
+        runs_seen[key] += 1
+        medians = scenarios[key]
+        for metric, values in samples.items():
+            medians[metric].append(statistics.median(values))
+
+    print("Scenario | Browser | Runs | median private MiB | median summed WS MiB | CPU % | Valid repeats | Status")
+    for (scenario, browser), medians in sorted(scenarios.items()):
+        counts = {m: len(medians[m]) for m in METRICS}
+        values = [f"{statistics.median(medians[m]):.2f}" if counts[m] else "N/A" for m in METRICS]
+        coverage = ", ".join(f"{m}={counts[m]}" for m in METRICS)
+        insufficient = [m for m in METRICS if counts[m] < MIN_REPEATS]
+        status = ("INSUFFICIENT REPEATS: " + ", ".join(insufficient) if insufficient
+                  else f">={MIN_REPEATS} independent repeats for all metrics")
+        print(" | ".join([scenario, browser, str(runs_seen[scenario, browser]), *values, coverage, status]))
+    print("Runs counts distinct Repeat IDs per scenario/browser; valid repeats count IDs with a finite sample for that metric.")
+    print("Use a new Repeat ID for every independent browser restart; samples with the same ID form one run.")
     print("Private bytes are committed memory; summed working sets double-count shared pages. Neither is unique RAM.")
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit("Pass real benchmark CSV files; no measurements are bundled.")
-    summarize(sys.argv[1:])
+    try:
+        summarize(sys.argv[1:])
+    except (OSError, ValueError, csv.Error) as error:
+        sys.exit(str(error))

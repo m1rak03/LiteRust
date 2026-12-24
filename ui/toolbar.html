@@ -100,12 +100,19 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 .tab.tab-drop-before{box-shadow:inset 2px 0 var(--accent)}
 .tab.tab-drop-after{box-shadow:inset -2px 0 var(--accent)}
 
-.library-manager .library-body{max-width:1060px;margin:0 auto}
+.library-manager .library-body{max-width:1060px;margin:0 auto;min-width:0}
+.library-manager .library-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 15px}
+.library-manager .library-heading h2{margin:0;min-width:0;overflow-wrap:anywhere}
+.library-manager .library-heading button{flex:none}
+.library-manager .library-filter-reset{white-space:normal}
+#bookmark-folder-filter{width:clamp(145px,32%,260px);min-width:0;overflow:hidden;text-overflow:ellipsis}
+#bookmark-destination{min-width:0;max-width:100%}
 .library-manager .library-tools,.library-editor,.library-record-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .library-manager .library-tools{margin:0 0 14px}
 .library-manager input[type=search]{flex:1;min-width:150px}
 .library-editor{padding:10px 0;margin-bottom:8px}
-.library-manager .library-record{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
+.library-manager .library-record{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
+.library-manager .library-record>div{min-width:0}
 .library-record-title,.library-record small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .library-manager .library-record-title{font-weight:650}
 .library-manager button.library-open{max-width:100%;padding:0;border:0;background:transparent;text-align:left;color:var(--text);margin:0}
@@ -114,7 +121,7 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 .library-manager progress{width:min(190px,100%);height:6px;accent-color:var(--accent);vertical-align:middle}
 .library-record-actions button{margin:0}
 .library-empty{color:var(--muted);margin:20px 0}
-@media(max-width:760px){.library-manager .library-record{grid-template-columns:1fr;gap:7px}}
+@media(max-width:760px){.library-manager .library-record{grid-template-columns:minmax(0,1fr);gap:7px}}
 
 .tab-group{display:flex;flex:0 0 auto;align-items:center;gap:6px;max-width:155px;height:28px;margin:4px 1px;padding:0 8px;border:1px solid var(--line);border-radius:var(--radius,8px);background:var(--bg);color:var(--text);cursor:pointer;font:inherit}
 .tab-group:hover,.tab-group.active{border-color:var(--group-color,var(--accent))}
@@ -133,7 +140,8 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 .tab.group-selected{outline:2px solid var(--accent);outline-offset:-3px}
 .tab-group.tab-drop-before,.tab-group.tab-drop-after,.tabs .new.tab-drop-after{box-shadow:inset 0 -2px var(--accent)}
 #tab-group-menu{position:fixed;z-index:120;max-width:calc(100vw - 16px);width:294px;max-height:calc(100vh - 48px);overflow:auto;padding:12px;border:1px solid var(--line);border-radius:var(--radius,9px);background:var(--bg);color:var(--text);box-shadow:0 12px 24px #0005}
-#tab-group-menu h2{font-size:14px;margin:0}
+#tab-group-menu h2{font-size:14px;margin:0;min-width:0;overflow-wrap:anywhere}
+#tab-group-menu #group-menu-close{flex:none;align-self:flex-start}
 #tab-group-menu .group-menu-title,#tab-group-menu .group-menu-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #tab-group-menu .group-menu-actions{flex-wrap:wrap;margin-top:8px}
 #tab-group-menu input,#tab-group-menu select{width:100%;min-width:0;margin-top:6px}
@@ -145,8 +153,8 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 #tab-group-menu button:hover,#tab-group-menu button:focus-visible{border-color:var(--accent)}
 
 body.split-active{--page-start:172px}
-#split-view{position:absolute;inset:108px 0 auto;height:64px;display:grid;grid-template-rows:25px minmax(0,1fr);gap:2px;padding:3px 9px 5px;background:var(--bg);border-top:1px solid var(--line)}
-.split-actions,.split-addresses,.split-pane{display:flex;align-items:center;gap:6px}
+#split-view{position:absolute;inset:108px 0 auto;height:64px;display:grid;grid-template:25px minmax(0,1fr) / minmax(0,1fr);gap:2px;padding:3px 9px 5px;background:var(--bg);border-top:1px solid var(--line)}
+.split-actions,.split-addresses,.split-pane{display:flex;align-items:center;gap:6px;min-width:0}
 .split-actions{justify-content:center}
 .split-pane{flex:1;min-width:0;padding:2px 3px;border:1px solid var(--line);border-radius:7px}
 .split-pane[data-active=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
@@ -768,25 +776,24 @@ body.split-active{--page-start:172px}
 </section>
 <section id="accounts" class="hub-panel" hidden><button class="close-panel">Закрыть</button><h2>Профили и аккаунты</h2><article class="local-profile-editor"><h3 id="local-profile-title">Локальный профиль</h3><p>Каждый профиль хранит свои закладки, настройки и сессии сайтов. Регистрация LiteRust не нужна.</p><div class="profile-list-heading"><h4>Локальные профили</h4><button id="profile-scan" type="button">Обновить размеры</button></div><div id="local-profile-list"></div><section id="profile-archives"><h4>Удалённые профили</h4><p id="profile-archives-empty" hidden>Архив пуст.</p><div id="profile-archive-list"></div></section><label for="local-profile-name">Имя текущего профиля</label><input id="local-profile-name" maxlength="60"><button id="local-profile-rename">Сохранить имя</button><label for="local-profile-avatar">Фото профиля</label><input id="local-profile-avatar" type="file" accept="image/png,image/jpeg,image/webp"><button id="local-profile-avatar-reset">Стандартный аватар</button><p>Автоматическое получение фото Google, Яндекса и Microsoft без официальной авторизации недоступно. Сохраните разрешённое вам изображение и загрузите его здесь.</p><label for="local-profile-new-name">Новый профиль</label><input id="local-profile-new-name" maxlength="60" placeholder="Например: Работа"><button id="local-profile-create">Создать профиль</button><button id="local-profile-settings">Настройки</button><button id="profile-backup" type="button">Копия настроек и вкладок</button><small id="profile-backup-help">Копия хранится в папке Backups текущего профиля и защищена учётной записью Windows. Данные сайтов остаются в WebView2.</small><p id="local-profile-status" role="status"></p></article><h3>Веб-аккаунты</h3><p>Google · Яндекс · Microsoft · Yahoo · Opera · Firefox: <strong>статус неизвестен</strong>. Проверить вход можно на официальной странице сервиса.</p><p>Выберите сервис. Сохранённые аккаунты и добавление другого аккаунта доступны на его официальной странице.</p><p>Это меню не определяет, выполнен ли вход. Сессии обычного профиля сохраняются; сервис может запросить повторный вход. В приватном окне сессии временные.</p><p><button data-account="google">Google</button> <button data-account="yandex">Яндекс</button> <button data-account="microsoft">Microsoft / Bing</button> <button data-account="yahoo">Yahoo</button> <button data-account="opera">Opera</button> <button data-account="firefox">Firefox</button></p><p><label><input id="account-always" type="checkbox"> Показывать выбор при каждом запуске</label></p><button id="account-save">Сохранить и продолжить</button><p>По умолчанию меню показывается при первом запуске. Позже оно всегда доступно по кнопке «Аккаунты» слева сверху.</p></section>
 <section id="downloads-manager" class="hub-panel library-manager" hidden aria-label="Загрузки">
-  <button class="close-panel" type="button">Закрыть</button>
   <div class="library-body">
-    <h2>Загрузки</h2>
+    <div class="library-heading"><h2>Загрузки</h2><button class="close-panel" type="button">Закрыть</button></div>
     <div class="library-tools">
       <input type="search" id="download-search" placeholder="Поиск загрузок" aria-label="Поиск загрузок">
       <select id="download-filter" aria-label="Статус загрузки">
         <option value="all">Все загрузки</option><option value="live">Активные</option>
         <option value="completed">Готово</option><option value="stopped">Прерванные и отменённые</option>
       </select>
+      <button class="library-filter-reset" id="download-reset-filters" type="button" disabled hidden>Сбросить фильтры</button>
       <button id="download-clear" type="button">Очистить историю загрузок</button>
     </div>
     <div id="download-list"></div>
-    <p class="library-empty" id="download-empty" role="status">Загрузки не найдены.</p>
+    <p class="library-empty" id="download-empty" role="status">Загрузок пока нет.</p>
   </div>
 </section>
 <section id="bookmarks-manager" class="hub-panel library-manager" hidden aria-label="Закладки">
-  <button class="close-panel" type="button">Закрыть</button>
   <div class="library-body">
-    <h2>Закладки</h2>
+    <div class="library-heading"><h2>Закладки</h2><button class="close-panel" type="button">Закрыть</button></div>
     <div class="library-tools">
       <input type="search" id="bookmarks-search" placeholder="Поиск закладок" aria-label="Поиск закладок">
       <select id="bookmark-folder-filter" aria-label="Папка закладок"></select>
@@ -794,12 +801,13 @@ body.split-active{--page-start:172px}
         <option value="added">Сначала новые</option><option value="title">По названию</option>
         <option value="url">По адресу</option>
       </select>
+      <button class="library-filter-reset" id="bookmark-reset-filters" type="button" disabled hidden>Сбросить фильтры</button>
     </div>
     <form class="library-editor" id="bookmark-folder-editor">
       <input id="bookmark-folder-name" maxlength="60" aria-label="Имя папки" placeholder="Имя папки" required>
       <button type="submit">Создать папку</button>
-      <button id="bookmark-folder-rename" type="button" disabled>Переименовать папку</button>
-      <button id="bookmark-folder-delete" type="button" disabled>Удалить папку</button>
+      <button id="bookmark-folder-rename" type="button" disabled hidden>Переименовать папку</button>
+      <button id="bookmark-folder-delete" type="button" disabled hidden>Удалить папку</button>
     </form>
     <form class="library-editor" id="bookmark-editor" hidden>
       <label for="bookmark-title">Название</label>
@@ -809,7 +817,7 @@ body.split-active{--page-start:172px}
       <button id="bookmark-edit-cancel" type="button">Отмена</button>
     </form>
     <div id="bookmark-list"></div>
-    <p class="library-empty" id="bookmark-empty" role="status">Закладки не найдены.</p>
+    <p class="library-empty" id="bookmark-empty" role="status">Закладок пока нет.</p>
   </div>
 </section>
 <section id="tab-group-menu" hidden role="dialog" aria-labelledby="group-menu-heading">
@@ -1770,6 +1778,7 @@ window.workspaceChanged=()=>{
 
 const downloadSearch=document.getElementById('download-search');
 const downloadFilter=document.getElementById('download-filter');
+const downloadReset=document.getElementById('download-reset-filters');
 const downloadList=document.getElementById('download-list');
 const downloadRows=new Map();
 const downloadLabels={
@@ -1779,6 +1788,7 @@ const downloadLabels={
 let recentDownloads=[];
 const bookmarkSearch=document.getElementById('bookmarks-search');
 const folderFilter=document.getElementById('bookmark-folder-filter');
+const bookmarkReset=document.getElementById('bookmark-reset-filters');
 const folderName=document.getElementById('bookmark-folder-name');
 const folderEditor=document.getElementById('bookmark-folder-editor');
 const renameFolder=document.getElementById('bookmark-folder-rename');
@@ -1840,23 +1850,34 @@ function renderDownloadList(){
     if(cursor!==row.element)downloadList.insertBefore(row.element,cursor);
     cursor=row.element.nextElementSibling;
     const title=entry.name||'Файл';
-    const size=p.total>0?showDownloadSize(p.received)+' / '+showDownloadSize(p.total)
-      :p.received?showDownloadSize(p.received):'';
+    const knownTotal=Number.isFinite(p.total)&&p.total>=0;
+    const received=showDownloadSize(p.received);
+    const size=knownTotal
+      ?p.total===0&&p.received===0?showDownloadSize(0):received+' / '+showDownloadSize(p.total)
+      :entry.status==='completed'?received:[received,'Размер неизвестен'].filter(Boolean).join(' · ');
     const date=new Date(entry.started_at*1000);
     const dateLabel=entry.started_at&&Number.isFinite(date.getTime())?date.toLocaleString(document.documentElement.lang):'';
     const host=URL.canParse(entry.source)?new URL(entry.source).hostname:'';
     const meta=[label,size,dateLabel,host].filter(Boolean).join(' · ');
     if(row.title.textContent!==title)row.title.textContent=title;
+    if(row.title.title!==title)row.title.title=title;
     if(row.meta.textContent!==meta)row.meta.textContent=meta;
-    row.progress.hidden=!(live&&p.total>0);
-    if(!row.progress.hidden){row.progress.max=p.total;row.progress.value=p.received;}
+    if(row.meta.title!==meta)row.meta.title=meta;
+    const determinate=knownTotal&&p.total>0;
+    row.progress.hidden=!(live&&(determinate||(!knownTotal&&entry.status==='running')));
+    if(determinate){row.progress.max=p.total;row.progress.value=p.received;}
+    else{row.progress.removeAttribute('value');row.progress.removeAttribute('max');}
     row.pause.hidden=!p.can_pause;row.resume.hidden=!p.can_resume;
     row.cancel.hidden=!p.can_cancel;row.folder.hidden=!entry.has_folder;
   }
   for(const [id,row] of downloadRows){
     if(!retained.has(id)){row.element.remove();downloadRows.delete(id);}
   }
-  document.getElementById('download-empty').hidden=visible>0;
+  const filtered=Boolean(downloadSearch.value)||downloadFilter.value!=='all';
+  const empty=document.getElementById('download-empty');
+  setText(empty,recentDownloads.length?'Загрузки не найдены.':'Загрузок пока нет.');
+  empty.hidden=visible>0;
+  downloadReset.disabled=!filtered;downloadReset.hidden=!filtered;
   document.getElementById('download-clear').disabled=!recentDownloads.some(d=>!d.progress.can_cancel);
 }
 window.downloadManagerUpdate=items=>{
@@ -1866,6 +1887,10 @@ window.downloadManagerUpdate=items=>{
 };
 downloadSearch.oninput=renderDownloadList;
 downloadFilter.onchange=renderDownloadList;
+downloadReset.onclick=()=>{
+  downloadSearch.value='';downloadFilter.value='all';renderDownloadList();
+  downloadSearch.focus();
+};
 document.getElementById('download-clear').onclick=()=>{
   if(confirm('Очистить историю завершённых загрузок? Файлы останутся на диске.'))send('clear_download_history');
 };
@@ -1888,7 +1913,8 @@ function renderBookmarkList(){
   const specific=folder.startsWith('folder:');
   const query=bookmarkSearch.value.trim().toLocaleLowerCase();
   folderEditor.hidden=state.private_mode;
-  renameFolder.disabled=!specific;deleteFolder.disabled=!specific;
+  renameFolder.disabled=!specific;renameFolder.hidden=!specific;
+  deleteFolder.disabled=!specific;deleteFolder.hidden=!specific;
   const items=bookmarkSnapshot.items.filter(item=>{
     if(folder==='root'&&item.folder)return false;
     if(specific&&item.folder!==folder.slice(7))return false;
@@ -1931,11 +1957,16 @@ function renderBookmarkList(){
   },(row,item)=>{
     const [body,actions]=row.children;
     setText(body.children[0],item.title||item.url);
+    if(body.children[0].title!==(item.title||item.url))body.children[0].title=item.title||item.url;
     setText(body.children[1],[item.folder,item.url].filter(Boolean).join(' · '));
     if(body.children[1].title!==item.url)body.children[1].title=item.url;
     actions.hidden=Boolean(state.private_mode);
   });
-  document.getElementById('bookmark-empty').hidden=items.length>0;
+  const empty=document.getElementById('bookmark-empty');
+  setText(empty,bookmarkSnapshot.items.length?'Закладки не найдены.':'Закладок пока нет.');
+  empty.hidden=items.length>0;
+  bookmarkReset.disabled=!(bookmarkSearch.value||folder);bookmarkReset.hidden=bookmarkReset.disabled;
+  folderFilter.title=folderFilter.selectedOptions[0]?.textContent||'';
 }
 window.bookmarkManagerUpdate=value=>{
   if(panelName!=='bookmarks-manager')return;
@@ -1950,6 +1981,10 @@ window.bookmarkManagerUpdate=value=>{
 bookmarkSearch.oninput=renderBookmarkList;
 bookmarkSort.onchange=renderBookmarkList;
 folderFilter.onchange=()=>{folderName.value='';renderBookmarkList();};
+bookmarkReset.onclick=()=>{
+  bookmarkSearch.value='';folderFilter.value='';folderName.value='';renderBookmarkList();
+  bookmarkSearch.focus();
+};
 folderEditor.onsubmit=e=>{
   e.preventDefault();send('bookmark_folder',{name:folderName.value});folderName.value='';
 };

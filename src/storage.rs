@@ -34,7 +34,7 @@ const MAX_HISTORY: usize = 1500;
 pub const MAX_DOWNLOADS: usize = 300;
 const MAX_BOOKMARK_FOLDERS: usize = 64;
 pub(crate) const MAX_BROWSER_DATA_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_URL_LEN: usize = 8192;
+pub(crate) const MAX_URL_LEN: usize = 8192;
 const MAX_ADBLOCK_EXCEPTIONS: usize = 256;
 const DEFAULT_LIVE_TAB_BUDGET: u8 = 3;
 

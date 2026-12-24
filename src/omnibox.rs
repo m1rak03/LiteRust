@@ -32,15 +32,17 @@ pub enum Action {
 pub enum Command {
     Settings,
     Downloads,
+    Bookmarks,
     History,
     NewTab,
     Profiles,
 }
 
 impl Command {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Settings,
         Self::Downloads,
+        Self::Bookmarks,
         Self::History,
         Self::NewTab,
         Self::Profiles,
@@ -57,6 +59,11 @@ impl Command {
                 "Открыть загрузки",
                 "Open downloads",
                 "downloads загрузки скачивания",
+            ),
+            Self::Bookmarks => (
+                "Открыть закладки",
+                "Open bookmarks",
+                "bookmarks favorites закладки избранное",
             ),
             Self::History => (
                 "Открыть историю",
@@ -538,6 +545,36 @@ mod tests {
         assert!(commands.is_empty());
         data.browser_settings.history_enabled = false;
         assert!(suggestions(&data, "", Language::En, false).is_empty());
+    }
+
+    #[test]
+    fn bookmarks_command_is_bilingual_and_stays_out_of_home_search() {
+        let data = BrowserData::default();
+        for (language, query, title) in [
+            (Language::En, "bookmarks", "Open bookmarks"),
+            (Language::Ru, "закладки", "Открыть закладки"),
+        ] {
+            let mut rows = suggestions(&data, &format!("> {query}"), language, false);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title, title);
+            assert_eq!(
+                rows[0].action,
+                Action::Command {
+                    command: Command::Bookmarks
+                }
+            );
+            home_rows(&mut rows);
+            assert!(rows.is_empty());
+            let mut ordinary = suggestions(&data, query, language, false);
+            home_rows(&mut ordinary);
+            assert!(ordinary
+                .iter()
+                .all(|row| !matches!(row.action, Action::Command { .. })));
+            assert!(matches!(
+                &ordinary.last().unwrap().action,
+                Action::Search { query: text } if text == query
+            ));
+        }
     }
 
     #[test]

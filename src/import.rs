@@ -51,6 +51,12 @@ pub fn import_bookmarks(data: &mut BrowserData, html: &str) -> Result<ImportStat
                 continue;
             }
         };
+        // URL normalization may expand a Unicode path beyond the stored URL limit.
+        // Match toggle_bookmark and reject records that clean() would later discard.
+        if !valid_web_url(&normalized) {
+            stats.rejected += 1;
+            continue;
+        }
         // Normalize URL spelling to avoid importing a duplicate without a trailing slash.
         if !existing.insert(normalized.clone()) {
             stats.duplicates += 1;
@@ -99,6 +105,24 @@ mod tests {
         assert_eq!(browser.bookmarks[1].url, "https://example.org/path?a=1&b=2");
         assert_eq!(import_bookmarks(&mut browser, sample).unwrap().added, 0);
     }
+    #[test]
+    fn rejects_urls_that_exceed_storage_limit_after_normalizing() {
+        let href = format!("https://example.test/{}", "あ".repeat(1000));
+        assert!(valid_web_url(&href));
+        let normalized = Url::parse(&href).unwrap().to_string();
+        assert!(!valid_web_url(&normalized));
+        let mut browser = BrowserData::default();
+        let stats = import_bookmarks(
+            &mut browser,
+            &format!(r#"<a href="{href}">Too long</a><a href="https://example.test/あ">Fits</a>"#),
+        )
+        .unwrap();
+        assert_eq!(stats.added, 1);
+        assert_eq!(stats.rejected, 1);
+        assert_eq!(browser.bookmarks.len(), 1);
+        assert_eq!(browser.clean().bookmarks.len(), 1);
+    }
+
     #[test]
     fn limit_input_and_capacity_without_discarding_existing() {
         let mut browser = BrowserData::default();

@@ -3,7 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({
+    headless: true,
+    channel: process.env.LITERUST_TEST_BROWSER_CHANNEL || undefined,
+    executablePath: process.env.LITERUST_TEST_BROWSER_EXECUTABLE || undefined,
+  });
   try {
     const page = await browser.newPage({ viewport: { width: 690, height: 620 } });
     const errors = [];
@@ -73,6 +77,26 @@ const fs = require('node:fs');
     await respond(command,[{title:'Open settings',detail:'',label:'Command',
       completion:'> Open settings',action:{kind:'command',command:'settings'}}]);
     assert.deepEqual((await last('omnibox_pick')).target,{kind:'command',command:'settings'});
+
+    for (const [query,title,label] of [
+      ['> bookmarks','Open bookmarks','Command'],
+      ['> закладки','Открыть закладки','Команда'],
+    ]) {
+      const row = {title, detail:'', label, completion:'> '+title,
+        action:{kind:'command',command:'bookmarks'}};
+      const before = await page.evaluate(() => sent.filter(m=>m.action==='omnibox_pick').length);
+      const dismissed = await request(input,query);
+      await respond(dismissed,[row]);
+      await input.press('Escape');
+      assert.equal(await options.count(),0);
+      assert.equal(await page.evaluate(() => sent.filter(m=>m.action==='omnibox_pick').length),before);
+      await input.fill('');
+      const accepted = await request(input,query);
+      await respond(accepted,[row]);
+      await input.press('ArrowDown');
+      await input.press('Enter');
+      assert.deepEqual((await last('omnibox_pick')).target,row.action);
+    }
 
     await page.evaluate(() => window.browserUpdate({...omniboxFixture,search_engine:'duckduckgo',
       split:{panes:[4,9],focus:'first',axis:'horizontal',percent:50,
