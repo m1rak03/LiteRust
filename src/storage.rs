@@ -442,7 +442,7 @@ impl BrowserSettings {
 }
 
 /// Background colors are typed RGB values; arbitrary CSS is never accepted.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackgroundStyle {
     pub mode: u8,

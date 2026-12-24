@@ -54,7 +54,7 @@ impl Browser {
                 .is_none_or(|document| self.home_document() == Some(document))
     }
 
-    fn home_document(&self) -> Option<(u64, u64)> {
+    pub(super) fn home_document(&self) -> Option<(u64, u64)> {
         let page = self.pages.get(&self.active_id())?;
         (self.current_url() == NEW_TAB && page.allow_internal_navigation.get())
             .then_some((page.generation, page.navigation_serial.get()))

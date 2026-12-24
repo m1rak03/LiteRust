@@ -1005,17 +1005,26 @@ impl Browser {
     }
 
     fn refresh_newtabs(&mut self) {
-        let active = self.active_id();
-        let ids: Vec<_> = self
-            .data
-            .tabs
-            .iter()
-            .filter(|t| t.url == NEW_TAB && t.id != active)
-            .map(|t| t.id)
-            .collect();
-        self.pages.retain(|id, _| !ids.contains(id));
-        if self.current_url() == NEW_TAB {
-            self.load_active();
+        // Presentation updates are non-destructive; a Home editor can be open
+        // in either Split pane, in another tab, or parked in a workspace.
+        let script = literust_browser::newtab::presentation_script(&self.data, self.ui_language);
+        for &id in self.pages.keys() {
+            self.sync_home_presentation_page(id, &script);
+        }
+        self.sync_workspace_style();
+        // Icons/profile avatar and other full-template changes are refreshed
+        // through a guarded release of hidden clean Home documents only.
+        self.schedule_home_refresh();
+    }
+    fn sync_home_presentation_page(&self, id: u64, script: &str) {
+        if let Some(page) = self.pages.get(&id).filter(|page| {
+            page.allow_internal_navigation.get()
+                && self
+                    .data
+                    .tab_in_workspace(page.workspace, id)
+                    .is_some_and(|tab| tab.url == NEW_TAB)
+        }) {
+            let _ = page.view.evaluate_script(script);
         }
     }
     fn sync_icons(&self) {
@@ -1121,6 +1130,18 @@ impl Browser {
         let rules_changed = profile.network_blocking != self.data.network_blocking
             || profile.adblock_exceptions != self.data.adblock_exceptions;
         let icon_changed = profile.custom_icons != self.data.custom_icons;
+        let next_customization = profile.customization;
+        let old_customization = self.data.customization;
+        let home_markup_changed = icon_changed
+            || profile.background != self.data.background
+            || profile.background_style != self.data.background_style
+            || profile.search_engine != self.data.search_engine
+            || storage::Customization {
+                accent: next_customization.accent,
+                background_color: next_customization.background_color,
+                palette: next_customization.palette,
+                ..old_customization
+            } != next_customization;
         let sidebar_changed = profile.dock_position != self.data.dock_position
             || profile.sidebar.width != self.data.sidebar.width
             || profile.sidebar.mode != self.data.sidebar.mode;
@@ -1171,6 +1192,9 @@ impl Browser {
         if icon_changed {
             self.sync_icons();
         }
+        if home_markup_changed {
+            self.refresh_newtabs();
+        }
         if sidebar_changed {
             self.dock_animation = None;
             self.dock_expanded = false;
@@ -1186,10 +1210,12 @@ impl Browser {
         };
         let json = literust_browser::home::script_json(value);
         for tab in self.data.tabs.iter().filter(|tab| tab.url == NEW_TAB) {
-            if let Some(page) = self.pages.get(&tab.id) {
+            if let Some(page) = self.pages.get(&tab.id).filter(|page| {
+                page.workspace == self.workspace_id() && page.allow_internal_navigation.get()
+            }) {
                 let _ = page
                     .view
-                    .evaluate_script(&format!("window.homeSync?.({json},{persisted});"));
+                    .evaluate_script(&format!("if(location.href==='about:blank'||location.href.startsWith('data:text/html'))window.homeSync?.({json},{persisted});"));
             }
         }
     }
@@ -1273,7 +1299,11 @@ impl Browser {
             .iter()
             .filter(|tab| tab.url.starts_with("literust://"))
         {
-            if let Some(page) = self.pages.get(&tab.id) {
+            if let Some(page) = self
+                .pages
+                .get(&tab.id)
+                .filter(|page| page.allow_internal_navigation.get())
+            {
                 let _ = page
                     .view
                     .evaluate_script(&format!("window.applyCustomization?.({settings});"));
@@ -2122,6 +2152,8 @@ impl Browser {
     }
 
     fn load_page_url(&mut self, id: u64, url: &str) {
+        // Explicit navigation/reload always uses the latest full Home template.
+        self.forget_home_refresh(id);
         let html = match url {
             NEW_TAB => Some(literust_browser::newtab::render_with_profile_localized(
                 &self.data,
@@ -3814,6 +3846,11 @@ impl Browser {
                     ));
                 }
             }
+            if self.home_refresh_pending(tab_id) {
+                let script =
+                    literust_browser::newtab::presentation_script(&self.data, self.ui_language);
+                self.sync_home_presentation_page(tab_id, &script);
+            }
             discarded = self.enforce_page_budget();
             self.persist();
         }
@@ -4998,13 +5035,11 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                         );
                     }
                     command => {
-                        let current_document = !matches!(&command, UiCommand::HomeSuggest { .. })
-                            || browser.pages.get(&tab_id).is_some_and(|page| {
-                                page.navigation_serial.get() == navigation_serial
-                            });
-                        if current_document
-                            && browser.active_id() == tab_id
-                            && browser.current_url() == NEW_TAB
+                        // Every trusted home command is document-scoped, not
+                        // just suggestions. A queued save/search must not act on
+                        // a newer document in the same reused tab/controller.
+                        if browser.active_id() == tab_id
+                            && browser.home_document() == Some((generation, navigation_serial))
                         {
                             browser.handle(command);
                         }

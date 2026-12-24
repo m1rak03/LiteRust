@@ -13,6 +13,9 @@ use wry::WebViewExtWindows;
 #[derive(Default)]
 pub(super) struct Controller {
     checked: HashSet<u64>,
+    // Full template changes wait for a hidden, clean Home. Keep its existing
+    // WebView and editor until an ordinary release probe authorizes eviction.
+    refresh_homes: HashSet<u64>,
     pending: Option<Probe>,
     #[cfg(windows)]
     background_due: Option<Instant>,
@@ -57,6 +60,46 @@ impl Browser {
 
     pub(super) fn refresh_release_candidates(&mut self) {
         self.resources.checked.clear();
+    }
+
+    pub(super) fn schedule_home_refresh(&mut self) {
+        let homes = self
+            .pages
+            .iter()
+            .filter_map(|(&id, page)| {
+                (page.allow_internal_navigation.get() && self.is_home(id, page)).then_some(id)
+            })
+            .collect::<Vec<_>>();
+        self.resources.refresh_homes.extend(homes);
+        self.refresh_release_candidates();
+        self.enforce_page_budget();
+    }
+
+    pub(super) fn home_refresh_pending(&self, id: u64) -> bool {
+        self.resources.refresh_homes.contains(&id)
+    }
+
+    pub(super) fn forget_home_refresh(&mut self, id: u64) {
+        self.resources.refresh_homes.remove(&id);
+    }
+
+    fn stale_home_candidate(&self) -> Option<u64> {
+        self.resources
+            .refresh_homes
+            .iter()
+            .copied()
+            .filter(|id| !self.resources.checked.contains(id))
+            .filter_map(|id| {
+                let page = self.pages.get(&id)?;
+                (page.workspace == self.workspace_id()
+                    && page.allow_internal_navigation.get()
+                    && !page.pending_html_navigation.get()
+                    && self.is_home(id, page)
+                    && self.eligible(id, page) == Some(false))
+                .then_some((page.last_used, id))
+            })
+            .min()
+            .map(|(_, id)| id)
     }
 
     fn target(&self) -> Option<usize> {
@@ -126,6 +169,7 @@ impl Browser {
             tab.scroll_position = position;
         }
         self.pages.remove(&id);
+        self.forget_home_refresh(id);
         super::note_diagnostic(literust_browser::diagnostics::Event::TabReleased);
         if let Some(count) = &mut self.resources.manual_released {
             *count += 1;
@@ -172,7 +216,15 @@ impl Browser {
     /// unsaved text even though their page is internal.
     pub(super) fn enforce_page_budget(&mut self) -> bool {
         let before = self.pages.len();
+        self.resources
+            .refresh_homes
+            .retain(|id| self.pages.contains_key(id));
         while self.resources.pending.is_none() {
+            if let Some(id) = self.stale_home_candidate() {
+                self.resources.checked.insert(id);
+                self.assess_document(id, ProbeKind::Home);
+                continue;
+            }
             if !self.needs_release() {
                 let Some(id) = self.redundant_home() else {
                     break;
@@ -273,7 +325,12 @@ impl Browser {
             ProbeKind::Home if safe => {
                 // The spare or the policy may have changed while WebView2 replied.
                 self.resources.checked.remove(&pending.tab);
-                if self.needs_release() || self.redundant_home() == Some(pending.tab) {
+                let stale = self.resources.refresh_homes.contains(&pending.tab)
+                    && self
+                        .pages
+                        .get(&pending.tab)
+                        .is_some_and(|page| page.workspace == self.workspace_id());
+                if stale || self.needs_release() || self.redundant_home() == Some(pending.tab) {
                     self.release_page(pending.tab, None);
                     released = true;
                 } else {

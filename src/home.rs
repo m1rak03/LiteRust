@@ -76,17 +76,22 @@ impl Dashboard {
         } else {
             data.bookmarks
                 .iter()
-                .take(24)
                 .filter(|b| {
                     b.url.len() <= 2048 && crate::security::safe_top_level_navigation(&b.url)
                 })
-                .map(|b| Tile {
-                    title: if b.title.is_empty() {
-                        b.url.chars().take(80).collect()
-                    } else {
-                        b.title.chars().take(80).collect()
-                    },
-                    url: b.url.clone(),
+                .take(24)
+                .map(|b| {
+                    // A legacy title can be whitespace-only, or become blank
+                    // when truncated. Derived home state must itself be editable.
+                    let title = b.title.trim();
+                    Tile {
+                        title: if title.is_empty() {
+                            b.url.chars().take(80).collect()
+                        } else {
+                            title.chars().take(80).collect()
+                        },
+                        url: b.url.clone(),
+                    }
                 })
                 .collect()
         };
@@ -141,6 +146,35 @@ mod tests {
             assert!(!home.valid());
         }
     }
+    #[test]
+    fn legacy_dashboard_remains_editable_with_blank_bookmark_titles() {
+        use crate::storage::{Bookmark, BrowserData};
+        let mut data = BrowserData::default();
+        for (i, title) in [
+            " \u{2003} ".to_owned(),
+            format!("{}Useful", " ".repeat(90)),
+            "Normal".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            data.bookmarks.push(Bookmark {
+                url: format!("https://example.test/{i}"),
+                title,
+                added_at: 1,
+                folder: None,
+            });
+        }
+        let home = Dashboard::from_legacy(&data);
+        assert!(
+            home.valid(),
+            "Legacy-derived dashboard must be valid before editing"
+        );
+        assert_eq!(home.tiles[0].title, "https://example.test/0");
+        assert_eq!(home.tiles[1].title, "Useful");
+        assert_eq!(home.tiles[2].title, "Normal");
+    }
+
     #[test]
     fn legacy_and_script_escape() {
         let mut data = crate::storage::BrowserData::default();
