@@ -22,7 +22,11 @@ main.replaceChildren();main.classList.add('dashboard');oldHeader?.remove();
 const editToggle=document.createElement('button');editToggle.id='home-edit-toggle';editToggle.textContent='Настроить страницу';document.querySelector('footer').append(editToggle);
 const editor=document.createElement('aside');editor.id='home-editor';editor.hidden=true;editor.setAttribute('aria-label','Редактор главной страницы');editor.innerHTML=`<div class="home-editor-row"><strong>Ваше пространство</strong><button id="home-undo">Отменить изменение</button><button id="home-reset">Стандартная сетка</button><button id="home-save">Сохранить</button><button id="home-edit-close">Готово</button></div><div id="home-widgets" class="home-editor-row"></div><div class="home-editor-row"><label>Выбранный блок <select id="home-selected"></select></label><label>Ширина <input id="home-span" type="range" min="3" max="12" step="1"></label><button id="home-move-up">Раньше</button><button id="home-move-down">Позже</button><label>Заголовок <input id="home-title" type="text" maxlength="120" placeholder="Автоматическое приветствие"></label><label>Подпись <input id="home-subtitle" type="text" maxlength="240"></label></div><p id="home-status" role="status">Перетаскивайте блоки за заголовок ↕. Сетка не допускает перекрытий.</p>`;document.body.append(editor);
 const tileDialog=document.createElement('section');tileDialog.id='tile-dialog';tileDialog.hidden=true;tileDialog.setAttribute('role','dialog');tileDialog.setAttribute('aria-modal','true');tileDialog.setAttribute('aria-labelledby','tile-dialog-title');tileDialog.innerHTML=`<h2 id="tile-dialog-title">Быстрый сайт</h2><label for="tile-bookmark">Выбрать из закладок</label><select id="tile-bookmark"><option value="">Ввести вручную</option></select><label for="tile-title">Название</label><input id="tile-title" maxlength="80"><label for="tile-url">Адрес сайта</label><input id="tile-url" type="url" maxlength="2048" placeholder="https://example.com"><p id="tile-error" role="alert"></p><div class="tile-dialog-actions"><button id="tile-save">Сохранить</button><button id="tile-delete">Удалить</button><button id="tile-cancel">Отмена</button></div>`;document.body.append(tileDialog);
-for(const [i,b]of homeBookmarks.entries()){const option=document.createElement('option');option.value=String(i);option.textContent=b.title||b.url;document.getElementById('tile-bookmark').append(option);}
+function fillBookmarkChoices(){
+  const select=document.getElementById('tile-bookmark');
+  if(select.options.length>1)return;
+  for(const [i,b]of homeBookmarks.entries())select.add(new Option(b.title||b.url,String(i)));
+}
 function applyHomeLayout(){
   let next=main.firstElementChild;
   for(const item of homeState.widgets){
@@ -208,7 +212,7 @@ function moveTile(from,to){
   renderHomeTiles();
   if(!homeEditing)saveHome();
 }
-function openTile(index){tileEditing=index;tileDialog.hidden=false;const tile=homeState.tiles[index];document.getElementById('tile-title').value=tile?.title||'';document.getElementById('tile-url').value=tile?.url||'';document.getElementById('tile-bookmark').value='';document.getElementById('tile-error').textContent='';document.getElementById('tile-delete').hidden=index<0;document.getElementById('tile-title').focus();}
+function openTile(index){fillBookmarkChoices();tileEditing=index;tileDialog.hidden=false;const tile=homeState.tiles[index];document.getElementById('tile-title').value=tile?.title||'';document.getElementById('tile-url').value=tile?.url||'';document.getElementById('tile-bookmark').value='';document.getElementById('tile-error').textContent='';document.getElementById('tile-delete').hidden=index<0;document.getElementById('tile-title').focus();}
 function closeTile(){tileDialog.hidden=true;document.getElementById('add-quick-site').focus();}
 document.getElementById('tile-bookmark').onchange=e=>{const b=homeBookmarks[Number(e.target.value)];if(e.target.value!==''&&b){document.getElementById('tile-title').value=b.title||b.url;document.getElementById('tile-url').value=b.url;}};
 document.getElementById('tile-save').onclick=()=>{const title=document.getElementById('tile-title').value.trim(),input=document.getElementById('tile-url').value.trim();let url;try{url=new URL(input.includes('://')?input:'https://'+input);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.href.length>2048||!title)throw Error();}catch{document.getElementById('tile-error').textContent='Введите название и HTTP(S)-адрес без логина и пароля.';return;}changeHome(()=>{const tile={title,url:url.href};if(tileEditing<0)homeState.tiles.push(tile);else homeState.tiles[tileEditing]=tile;});renderHomeTiles();if(!homeEditing)saveHome();closeTile();};
@@ -309,3 +313,10 @@ homeQuery.onkeydown=e=>{
     active.scrollIntoView({block:'nearest'});
   }
 };
+
+// Called only for hidden LiteRust start pages. A missing or incomplete reply
+// keeps the view alive, as do a draft, the undo stack, and a scrolled page.
+window.canReleaseHome=()=>document.readyState==='complete'
+  &&homeQuery.value===''&&!homeEditing&&!homeUndo.length
+  &&tileDialog.hidden&&!homeDrag&&!tileDrag
+  &&window.scrollX===0&&window.scrollY===0;

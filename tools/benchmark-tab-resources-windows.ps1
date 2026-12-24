@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Candidate,
     [string[]]$Additional = @(),
     [ValidateRange(1,10)][int]$Repeats = 2,
-    [int[]]$Tabs = @(4,12)
+    [int[]]$Tabs = @(4,12),
+    [switch]$CompareHomeCache
 )
 $ErrorActionPreference = 'Stop'
 $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
@@ -19,7 +20,9 @@ for ($i = 0; $i -lt $Additional.Count; $i++) {
 
 foreach ($tabCount in $Tabs) {
     for ($run = 1; $run -le $Repeats; $run++) {
-        foreach ($version in $versions) {
+        $order = @($versions)
+        if ($run % 2 -eq 0) { [array]::Reverse($order) }
+        foreach ($version in $order) {
             $fixture = (New-Item -ItemType Directory (Join-Path $temp ('literust-tab-load-' + [Guid]::NewGuid().ToString('N')))).FullName
             $info = [Diagnostics.ProcessStartInfo]::new()
             $info.FileName = $version.Executable
@@ -30,6 +33,11 @@ foreach ($tabCount in $Tabs) {
             $info.EnvironmentVariables['LOCALAPPDATA'] = $fixture
             $info.EnvironmentVariables['LITERUST_SESSION_TEST_ROOT'] = $fixture
             $info.EnvironmentVariables['LITERUST_BENCHMARK_TABS'] = [string]$tabCount
+            if ($CompareHomeCache) {
+                $info.EnvironmentVariables['LITERUST_BENCHMARK_HOME_CACHE'] = '1'
+            } else {
+                $info.EnvironmentVariables.Remove('LITERUST_BENCHMARK_HOME_CACHE')
+            }
             $app = [Diagnostics.Process]::Start($info)
             $errors = $app.StandardError.ReadToEndAsync()
             try {
@@ -39,14 +47,24 @@ foreach ($tabCount in $Tabs) {
                 }
                 $file = Join-Path $fixture 'tab-load.json'
                 $result = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-                if ($result.tabs -ne $tabCount -or $result.live_tabs -ne $tabCount -or !$result.sample.memory_coverage) {
-                    throw 'Invalid benchmark sample'
+                $expected = $tabCount
+                if ($CompareHomeCache -and $version.Role -eq 'candidate') {
+                    $expected = [Math]::Min(2, $tabCount)
+                }
+                if ($CompareHomeCache -and (!$result.sample.working_set_bytes -or $result.sample.partial_inventory -or
+                    $result.sample.memory_coverage -ne $result.sample.process_count)) {
+                    throw "Incomplete process inventory in $($version.Role): $(Get-Content -Raw $file)"
+                }
+                if ($result.tabs -ne $tabCount -or $result.live_tabs -ne $expected -or !$result.sample.memory_coverage) {
+                    throw "Expected $expected live views for $($version.Role) at $tabCount tabs, got $($result.live_tabs)"
                 }
                 [pscustomobject]@{
                     Role = $version.Role
                     Version = $result.version
                     Runtime = $result.runtime
                     Tabs = $tabCount
+                    LiveViews = $result.live_tabs
+                    SumWorkingSetMiB = if ($result.sample.working_set_bytes) { [Math]::Round($result.sample.working_set_bytes / 1MB, 1) }
                     Run = $run
                     PrivateMiB = [Math]::Round($result.sample.private_bytes / 1MB, 1)
                     Processes = $result.sample.process_count

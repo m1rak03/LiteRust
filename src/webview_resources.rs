@@ -36,6 +36,8 @@ pub fn watch_audio(
 pub struct Sample {
     pub process_count: Option<usize>,
     pub private_bytes: Option<u64>,
+    /// Sum of working sets. Shared pages can appear in more than one process.
+    pub working_set_bytes: Option<u64>,
     pub memory_coverage: usize,
     pub cpu_percent: Option<f64>,
     pub cpu_coverage: usize,
@@ -47,6 +49,12 @@ pub struct Inventory {
     ids: BTreeSet<u32>,
     complete: usize,
     missing: usize,
+}
+
+impl Inventory {
+    pub fn include_host(&mut self) {
+        self.ids.insert(std::process::id());
+    }
 }
 
 pub fn playing_audio(view: &WebView) -> Option<bool> {
@@ -114,7 +122,7 @@ impl Process {
             .map(Self)
     }
 
-    fn private_bytes(&self) -> Option<u64> {
+    fn memory(&self) -> Option<(u64, u64)> {
         let mut counters = PROCESS_MEMORY_COUNTERS_EX {
             cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
             ..Default::default()
@@ -127,7 +135,7 @@ impl Process {
             )
             .ok()?;
         }
-        Some(counters.PrivateUsage as u64)
+        Some((counters.PrivateUsage as u64, counters.WorkingSetSize as u64))
     }
 
     fn cpu_ticks(&self) -> Option<u64> {
@@ -155,7 +163,13 @@ pub fn sample(inventory: Inventory, interval: Option<Duration>) -> Sample {
         partial_inventory: inventory.missing > 0,
         ..Sample::default()
     };
-    for bytes in handles.iter().filter_map(Process::private_bytes) {
+    for (bytes, resident) in handles.iter().filter_map(Process::memory) {
+        result.working_set_bytes = Some(
+            result
+                .working_set_bytes
+                .unwrap_or(0)
+                .saturating_add(resident),
+        );
         result.private_bytes = Some(result.private_bytes.unwrap_or(0).saturating_add(bytes));
         result.memory_coverage += 1;
     }

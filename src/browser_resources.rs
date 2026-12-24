@@ -25,6 +25,7 @@ pub(super) struct Controller {
 #[derive(Clone, Copy)]
 enum ProbeKind {
     Release,
+    Home,
     #[cfg(windows)]
     MemoryHint,
 }
@@ -35,6 +36,7 @@ struct Probe {
     tab: u64,
     generation: u64,
     navigation: u64,
+    last_used: u64,
     deadline: Instant,
 }
 
@@ -137,11 +139,48 @@ impl Browser {
         self.sync_toolbar();
     }
 
-    /// Native internal pages can be released immediately. Site documents are
-    /// assessed one at a time on their renderer and can change while we wait.
+    fn is_home(&self, id: u64, page: &LivePage) -> bool {
+        self.tabs_for_page(page).is_some_and(|(tabs, _)| {
+            tabs.iter()
+                .any(|tab| tab.id == id && tab.url == super::NEW_TAB)
+        })
+    }
+
+    fn redundant_home(&self) -> Option<u64> {
+        if self.pages.len() < 2
+            || self.resource_mode() != Mode::Manual
+            || self.data.background_policy == BackgroundPolicy::Off
+        {
+            return None;
+        }
+        // The default cache never touches web documents or retained workspaces.
+        let homes = self.data.tabs.iter().filter_map(|tab| {
+            if !tab_resources::cacheable_home(tab) {
+                return None;
+            }
+            let page = self.pages.get(&tab.id)?;
+            (page.workspace == self.workspace_id()
+                && page.allow_internal_navigation.get()
+                && !page.pending_html_navigation.get()
+                && self.eligible(tab.id, page) == Some(false))
+            .then_some((page.last_used, tab.id))
+        });
+        tab_resources::redundant_home(homes, &self.resources.checked)
+    }
+
+    /// Check one document at a time. The home editor and search box can hold
+    /// unsaved text even though their page is internal.
     pub(super) fn enforce_page_budget(&mut self) -> bool {
         let before = self.pages.len();
-        while self.needs_release() && self.resources.pending.is_none() {
+        while self.resources.pending.is_none() {
+            if !self.needs_release() {
+                let Some(id) = self.redundant_home() else {
+                    break;
+                };
+                self.resources.checked.insert(id);
+                self.assess_document(id, ProbeKind::Home);
+                continue;
+            }
             let candidate = self
                 .pages
                 .iter()
@@ -150,16 +189,20 @@ impl Browser {
                     self.eligible(id, page).map(|external| (id, page, external))
                 })
                 .min_by_key(|(id, page, _)| (page.last_used, *id));
-            let Some((id, _page, external)) = candidate else {
+            let Some((id, page, external)) = candidate else {
                 self.finish_manual_release();
                 break;
             };
-            if !external {
+            let kind = if external {
+                ProbeKind::Release
+            } else if self.is_home(id, page) {
+                ProbeKind::Home
+            } else {
                 self.release_page(id, None);
                 continue;
-            }
+            };
             self.resources.checked.insert(id);
-            self.assess_document(id, ProbeKind::Release);
+            self.assess_document(id, kind);
         }
         self.pages.len() != before
     }
@@ -176,19 +219,27 @@ impl Browser {
             tab: id,
             generation: page.generation,
             navigation: page.navigation_serial,
+            last_used: page.last_used,
             deadline: Instant::now() + Duration::from_secs(2),
         };
         let proxy = self.proxy.clone();
-        if page.view.evaluate_script_with_callback(
-        "typeof window.__liteRustReleasePosition === 'function' ? window.__liteRustReleasePosition() : null",
-        move |json| {
-            let _ = proxy.send_event(AppEvent::ReleaseAssessed {
-                request, position: tab_resources::release_position(&json),
-            });
-        },
-    ).is_ok() {
-        self.resources.pending = Some(pending);
-    }
+        let script = if matches!(kind, ProbeKind::Home) {
+            "window.canReleaseHome?.() === true ? [0,0] : null"
+        } else {
+            "typeof window.__liteRustReleasePosition === 'function' ? window.__liteRustReleasePosition() : null"
+        };
+        if page
+            .view
+            .evaluate_script_with_callback(script, move |json| {
+                let _ = proxy.send_event(AppEvent::ReleaseAssessed {
+                    request,
+                    position: tab_resources::release_position(&json),
+                });
+            })
+            .is_ok()
+        {
+            self.resources.pending = Some(pending);
+        }
     }
 
     pub(super) fn apply_release_result(&mut self, request: u64, position: Option<[i32; 2]>) {
@@ -203,7 +254,14 @@ impl Browser {
             && self.pages.get(&pending.tab).is_some_and(|page| {
                 page.generation == pending.generation
                     && page.navigation_serial == pending.navigation
-                    && self.eligible(pending.tab, page) == Some(true)
+                    && page.last_used == pending.last_used
+                    && if matches!(pending.kind, ProbeKind::Home) {
+                        page.allow_internal_navigation.get()
+                            && self.is_home(pending.tab, page)
+                            && self.eligible(pending.tab, page) == Some(false)
+                    } else {
+                        self.eligible(pending.tab, page) == Some(true)
+                    }
             });
         let mut released = false;
         match pending.kind {
@@ -212,7 +270,17 @@ impl Browser {
                 self.persist();
                 released = true;
             }
-            ProbeKind::Release => {}
+            ProbeKind::Home if safe => {
+                // The spare or the policy may have changed while WebView2 replied.
+                self.resources.checked.remove(&pending.tab);
+                if self.needs_release() || self.redundant_home() == Some(pending.tab) {
+                    self.release_page(pending.tab, None);
+                    released = true;
+                } else {
+                    self.resources.checked.insert(pending.tab);
+                }
+            }
+            ProbeKind::Release | ProbeKind::Home => {}
             #[cfg(windows)]
             ProbeKind::MemoryHint if safe => {
                 if let Some(page) = self.pages.get_mut(&pending.tab) {

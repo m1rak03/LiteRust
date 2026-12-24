@@ -12,6 +12,7 @@ const { strict: assert } = require('node:assert');
     await page.evaluate(()=>{window.sent=[]; window.ipc={postMessage: v=>sent.push(JSON.parse(v))};});
     const state={live_ids:[1],private_mode:false,cosmetic_filter:false,network_blocking:false,site_host:'example.org',site_adblock_exception:false,live_tab_budget:3,auto_discard:false,url_warning:null,tabs:[{id:1,title:'<img src=x onerror=alert(1)>',url:'https://example.org/'}],active:0,url:'https://example.org/',loading:false,bookmarked:false,bookmarks:0,history:0,downloads:0,can_back:false,can_forward:false};
     await page.evaluate(s=>window.browserUpdate(s),state);
+    assert.equal(await page.locator('.theme-choice,.design-choice').count(),0);
     assert.equal(await page.locator('.tab-title').textContent(), state.tabs[0].title);
     assert.equal(await page.locator('.tab-title img').count(),0);
     await page.locator('#address').fill('пример.рф');
