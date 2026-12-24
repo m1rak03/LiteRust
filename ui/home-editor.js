@@ -323,9 +323,14 @@ window.addEventListener('keydown',e=>{if(!tileDialog.hidden){if(e.key==='Escape'
 applyHomeLayout();renderHomeControls();renderHomeTiles();
 
 const homeQuery=document.getElementById('q'),homeMatches=document.getElementById('home-suggestions');
-let selectedSite=-1,homeRequest=0,homeTimer,homeRows=[],homeCompletion=null;
+let selectedSite=-1,homeRequest=0,homeTimer,homeRows=[],homeCompletion=null,sentHomeRequest=null;
 function clearHomeMatches(){
   clearTimeout(homeTimer);
+  if(sentHomeRequest!==null){
+    const request=sentHomeRequest;sentHomeRequest=null;
+    window.homeSend({action:'cancel_home_suggest',request});
+  }
+  homeCompletion=null;
   homeRequest=(homeRequest+1)>>>0;
   homeMatches.replaceChildren();homeMatches.hidden=true;selectedSite=-1;homeRows=[];
   homeQuery.setAttribute('aria-expanded','false');homeQuery.removeAttribute('aria-activedescendant');
@@ -335,7 +340,7 @@ function requestHomeMatches(immediate=false){
   const query=homeQuery.value,request=homeRequest;
   const ask=()=>{
     if(request===homeRequest&&document.activeElement===homeQuery&&query===homeQuery.value&&query.length<=512){
-      window.homeSend({action:'home_suggest',query,request});
+      if(window.homeSend({action:'home_suggest',query,request})!==false)sentHomeRequest=request;
     }
   };
   if(immediate)ask();else homeTimer=setTimeout(ask,220);
@@ -371,9 +376,16 @@ homeQuery.oninput=e=>{
   homeCompletion=null;
   if(e.isComposing)clearHomeMatches();else requestHomeMatches();
 };
-homeQuery.oncompositionend=()=>requestHomeMatches();
+homeQuery.addEventListener('compositionstart',clearHomeMatches);
+homeQuery.addEventListener('compositionend',()=>requestHomeMatches());
 homeQuery.onclick=()=>{if(!homeQuery.value&&homeMatches.hidden)requestHomeMatches(true);};
-homeQuery.onblur=clearHomeMatches;
+const homeSubmit=document.querySelector('#search button[type=submit]');
+homeQuery.onblur=event=>{
+  // Preserve an accepted completion only when focus moves to its own submit button.
+  const accepted=event.relatedTarget===homeSubmit?homeCompletion:null;
+  clearHomeMatches();homeCompletion=accepted;
+};
+homeSubmit.onblur=()=>{homeCompletion=null;};
 document.getElementById('search').onsubmit=e=>{
   e.preventDefault();
   if(homeCompletion?.completion===homeQuery.value){
@@ -395,9 +407,9 @@ homeQuery.onkeydown=e=>{
   if(e.key==='Enter'&&selectedSite>=0){e.preventDefault();pickHomeMatch(homeRows[selectedSite]);}
   if(e.key==='Tab'&&!e.shiftKey&&selectedSite>=0){
     e.preventDefault();
-    homeCompletion=homeRows[selectedSite];
-    homeQuery.value=homeCompletion.completion;
-    clearHomeMatches();
+    const accepted=homeRows[selectedSite];
+    clearHomeMatches();homeCompletion=accepted;
+    homeQuery.value=accepted.completion;
   }
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
     e.preventDefault();

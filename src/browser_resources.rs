@@ -218,7 +218,7 @@ impl Browser {
             request,
             tab: id,
             generation: page.generation,
-            navigation: page.navigation_serial,
+            navigation: page.navigation_serial.get(),
             last_used: page.last_used,
             deadline: Instant::now() + Duration::from_secs(2),
         };
@@ -253,7 +253,7 @@ impl Browser {
         let safe = position.is_some()
             && self.pages.get(&pending.tab).is_some_and(|page| {
                 page.generation == pending.generation
-                    && page.navigation_serial == pending.navigation
+                    && page.navigation_serial.get() == pending.navigation
                     && page.last_used == pending.last_used
                     && if matches!(pending.kind, ProbeKind::Home) {
                         page.allow_internal_navigation.get()

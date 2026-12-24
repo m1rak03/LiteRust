@@ -44,11 +44,38 @@ pub fn reject_address_input(input: &str) -> bool {
     if input.len() > MAX_URL_LEN || input.chars().any(char::is_control) {
         return true;
     }
-    if let Ok(url) = Url::parse(input) {
-        if matches!(url.scheme(), "javascript" | "data" | "file" | "vbscript") {
+    // Reject forbidden schemes even when a malformed address does not parse.
+    if input.split_once(':').is_some_and(|(scheme, _)| {
+        ["javascript", "data", "file", "vbscript"]
+            .iter()
+            .any(|forbidden| scheme.eq_ignore_ascii_case(forbidden))
+    }) {
+        return true;
+    }
+    let parsed = Url::parse(input);
+    if let Ok(url) = &parsed {
+        if !url.username().is_empty() || url.password().is_some() {
+            // Never disclose userinfo to search, even on an unsupported scheme.
             return true;
         }
         if matches!(url.scheme(), "http" | "https") && !safe_top_level_navigation(input) {
+            return true;
+        }
+    } else if let Some((scheme, tail)) = input.split_once("://") {
+        // A lexical absolute URI at the start is not an ordinary search phrase.
+        // A broken HTTP(S) URL or a broken authority with userinfo must not be
+        // forwarded to a search provider simply because URL parsing failed.
+        let mut bytes = scheme.bytes();
+        let explicit = bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+        let authority = tail.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+        if explicit
+            && (scheme.eq_ignore_ascii_case("http")
+                || scheme.eq_ignore_ascii_case("https")
+                || authority.contains('@'))
+        {
             return true;
         }
     }
@@ -89,6 +116,31 @@ mod tests {
         assert!(!reject_address_input("пример.рф"));
         assert!(!reject_address_input("обычный поиск"));
     }
+    #[test]
+    fn explicit_credentials_and_malformed_addresses_never_fall_back_to_search() {
+        use crate::navigation::{checked_destination_with_theme, SearchEngine};
+        let unsafe_inputs = [
+            "https://user:synthetic@bad host/",
+            "ftp://user:synthetic@example.test/",
+            "FTP://user:synthetic@bad host/",
+            "https://bad host/private-path",
+            "file://bad host/private-path",
+        ];
+        let fallback = unsafe_inputs
+            .iter()
+            .filter(|input| {
+                checked_destination_with_theme(input, SearchEngine::Google, false).is_some()
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            fallback.is_empty(),
+            "Address-like inputs fell back to search: {fallback:?}"
+        );
+        for query in ["what is https://example.test", "rust docs", "обычный поиск"] {
+            assert!(checked_destination_with_theme(query, SearchEngine::Google, false).is_some());
+        }
+    }
+
     #[test]
     fn rejects_addresses_that_expand_past_the_normalized_url_limit() {
         let path = "あ".repeat(1000);
