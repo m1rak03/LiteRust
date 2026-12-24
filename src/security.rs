@@ -1,8 +1,9 @@
 //! Simple URL hygiene, not a Google Safe Browsing or anti-phishing database.
+use crate::storage::MAX_URL_LEN;
 use url::Url;
 
 pub fn safe_top_level_navigation(input: &str) -> bool {
-    if input.len() > 8192 || input.chars().any(char::is_control) {
+    if input.len() > MAX_URL_LEN || input.chars().any(char::is_control) {
         return false;
     }
     if input == "about:blank" {
@@ -11,7 +12,7 @@ pub fn safe_top_level_navigation(input: &str) -> bool {
     let Ok(url) = Url::parse(input) else {
         return false;
     };
-    if !matches!(url.scheme(), "https" | "http") {
+    if !matches!(url.scheme(), "https" | "http") || url.as_str().len() > MAX_URL_LEN {
         return false;
     }
     if url.host_str().is_none() {
@@ -40,7 +41,7 @@ pub fn hostname_warning(input: &str) -> Option<&'static str> {
 /// Reject unsafe address-bar input instead of sending credentials to a search engine.
 pub fn reject_address_input(input: &str) -> bool {
     let input = input.trim();
-    if input.len() > 8192 || input.chars().any(char::is_control) {
+    if input.len() > MAX_URL_LEN || input.chars().any(char::is_control) {
         return true;
     }
     if let Ok(url) = Url::parse(input) {
@@ -51,10 +52,21 @@ pub fn reject_address_input(input: &str) -> bool {
             return true;
         }
     }
-    if !input.chars().any(char::is_whitespace) && input.contains('@') {
-        return Url::parse(&format!("https://{input}")).is_ok_and(|u| !u.username().is_empty());
+    if !input.chars().any(char::is_whitespace)
+        && input.contains('@')
+        && Url::parse(&format!("https://{input}"))
+            .is_ok_and(|u| !u.username().is_empty() || u.password().is_some())
+    {
+        return true;
     }
-    false
+    // Reuse the bare-host heuristic before length validation. Adding a scheme
+    // or canonicalizing the URL can cross the limit even when raw input fits.
+    crate::navigation::bare_address_candidate(input).is_some_and(|candidate| {
+        Url::parse(&candidate).is_ok_and(|url| {
+            url.host_str().is_some()
+                && (candidate.len() > MAX_URL_LEN || url.as_str().len() > MAX_URL_LEN)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -65,6 +77,8 @@ mod tests {
         for input in [
             "https://google.com@evil.example/",
             "name:secret@example.org",
+            ":synthetic@example.test",
+            "https://:synthetic@example.test",
             "file:///C:/x",
             "javascript:alert(1)",
             "https://exam\nple.org",
@@ -75,6 +89,43 @@ mod tests {
         assert!(!reject_address_input("пример.рф"));
         assert!(!reject_address_input("обычный поиск"));
     }
+    #[test]
+    fn rejects_addresses_that_expand_past_the_normalized_url_limit() {
+        let path = "あ".repeat(1000);
+        let explicit = format!("https://example.test/{path}");
+        assert!(!safe_top_level_navigation(&explicit));
+        for input in [
+            explicit,
+            format!("example.test/{path}"),
+            format!("example.test/@{path}"),
+        ] {
+            assert!(input.len() <= MAX_URL_LEN);
+            let normalized = crate::navigation::typed_address(&input).unwrap();
+            assert!(normalized.len() > MAX_URL_LEN);
+            assert!(reject_address_input(&input));
+        }
+        let prefix = "example.test/";
+        let at_limit = format!(
+            "{prefix}{}",
+            "a".repeat(MAX_URL_LEN - "https://".len() - prefix.len())
+        );
+        assert_eq!(
+            crate::navigation::typed_address(&at_limit).unwrap().len(),
+            MAX_URL_LEN
+        );
+        assert!(!reject_address_input(&at_limit));
+        for raw_length in [8185, 8190, MAX_URL_LEN] {
+            let too_long = format!("{prefix}{}", "a".repeat(raw_length - prefix.len()));
+            assert_eq!(too_long.len(), raw_length);
+            assert!(crate::navigation::typed_address(&too_long).is_none());
+            assert!(reject_address_input(&too_long));
+        }
+        assert!(!reject_address_input("пример.рф"));
+        assert!(!reject_address_input("обычный поиск"));
+        assert!(!reject_address_input("example.test/@name"));
+        assert!(safe_top_level_navigation("https://example.test/こんにちは"));
+    }
+
     #[test]
     fn prevents_url_userinfo_deception() {
         assert!(!safe_top_level_navigation(

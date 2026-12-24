@@ -990,3 +990,15 @@ Google Password Manager открывается во вкладке LiteRust на
 Сайты выгружаются вручную. Из пустых главных страниц в фоне остаётся одна. Черновики сохраняются.	Websites are released manually. One empty home page stays ready in the background. Pages with drafts stay open.
 О перезапуске и правах Windows	Restart and Windows permissions
 Область VPN	VPN scope
+Сбросить фильтры	Reset filters
+Загрузок пока нет.	No downloads yet.
+Закладок пока нет.	No bookmarks yet.
+Размер неизвестен	Unknown size
+Загрузка	Downloading
+Файл	File
+Отказаться от черновика	Discard draft
+Черновик отличается от состояния профиля. Сохраните или отмените несохранённые изменения.	The draft differs from the profile. Save or discard unsaved changes.
+Отказ от черновика не отменяет уже отправленные сохранения.	Discarding a draft does not cancel saves already submitted.
+Черновик отброшен.	Draft discarded.
+Название должно содержать от 1 до 80 символов.	Enter a title of 1–80 characters.
+Редактировать	Edit

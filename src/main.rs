@@ -836,14 +836,20 @@ impl Browser {
                 return;
             }
             "reopen_tab" => {
+                let workspace = self.workspace_id();
                 if let Some(url) = self
                     .closed_tabs
-                    .get_mut(&self.workspace_id())
-                    .and_then(Vec::pop)
+                    .get(&workspace)
+                    .and_then(|stack| stack.last())
+                    .cloned()
                 {
                     let before = self.data.tabs.len();
                     self.new_tab(Some(&url));
                     if self.data.tabs.len() > before {
+                        // A full window or a rejected URL must not consume the undo entry.
+                        if let Some(stack) = self.closed_tabs.get_mut(&workspace) {
+                            stack.pop();
+                        }
                         self.handle(UiCommand::SelectTab {
                             index: self.data.tabs.len() - 1,
                             tab_id: None,
@@ -2246,17 +2252,16 @@ impl Browser {
     }
 
     fn navigate(&mut self, input: &str) {
-        if security::reject_address_input(input) {
+        let Some(url) = literust_browser::navigation::checked_destination_with_theme(
+            input,
+            self.data.search_engine,
+            self.dark_theme(),
+        ) else {
             self.notice_localized(
                 "Адрес отклонён: опасная схема, встроенные учётные данные или превышение длины.",
             );
             return;
-        }
-        let url = literust_browser::navigation::destination_with_theme(
-            input,
-            self.data.search_engine,
-            self.dark_theme(),
-        );
+        };
         self.navigate_internal(&url);
     }
 
@@ -2296,6 +2301,7 @@ impl Browser {
                 let command = match command {
                     omnibox::Command::Settings => UiCommand::ShowSettings,
                     omnibox::Command::Downloads => UiCommand::ShowDownloads,
+                    omnibox::Command::Bookmarks => UiCommand::ShowBookmarks,
                     omnibox::Command::History => UiCommand::ShowHistory,
                     omnibox::Command::NewTab => UiCommand::NewTab,
                     omnibox::Command::Profiles => UiCommand::ShowAccounts,

@@ -3,17 +3,70 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['docs/releases/0.18.0-alpha.10.md']
+    paths: ['Cargo.toml', 'Cargo.lock', 'docs/releases/*.md']
 permissions:
-  contents: write
+  contents: read
 jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      requested: ${{ steps.meta.outputs.requested }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      installer: ${{ steps.meta.outputs.installer }}
+      source: ${{ steps.meta.outputs.source }}
+      notes: ${{ steps.meta.outputs.notes }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0 # Both the push base and existing release tags are required.
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
+      - run: python -B tools/test-benchmark.py
+      - id: meta
+        name: Resolve release metadata and check tag
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          args=(--plan --github-output "$GITHUB_OUTPUT")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--before "$BEFORE"); fi
+          python -B tools/release_metadata.py "${args[@]}"
   release:
+    needs: plan
+    if: needs.plan.outputs.requested == 'true'
+    concurrency:
+      group: literust-release-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
     runs-on: windows-latest
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
+      LITERUST_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      INSTALLER_NAME: ${{ needs.plan.outputs.installer }}
+      SOURCE_ARCHIVE: ${{ needs.plan.outputs.source }}
+      RELEASE_NOTES: ${{ needs.plan.outputs.notes }}
+      RELEASE_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      UPGRADE_BASELINE: 0.16.0-alpha.2
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node tools/test-home-save-bridge.cjs
       - name: Archive clean source
         run: python tools/package-source.py --output-dir "${{ runner.temp }}/literust-source"
       - uses: dtolnay/rust-toolchain@stable
@@ -216,15 +269,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper build failed' }
           choco install nsis -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
-          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" packaging/setup.nsi
+          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" "/DLITERUST_VERSION=$env:LITERUST_VERSION" packaging/setup.nsi
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
-          $exe = 'packaging/LiteRust-0.18.0-alpha.10-Setup-x64.exe'
-          gh release download v0.16.0-alpha.2 --repo $env:GITHUB_REPOSITORY --pattern LiteRust-0.16.0-alpha.2-Setup-x64.exe --dir previous
+          $exe = Join-Path packaging $env:INSTALLER_NAME
+          $baselineInstaller = "LiteRust-$env:UPGRADE_BASELINE-Setup-x64.exe"
+          gh release download "v$env:UPGRADE_BASELINE" --repo $env:GITHUB_REPOSITORY --pattern $baselineInstaller --dir previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
-          $oldInstall = Start-Process previous/LiteRust-0.16.0-alpha.2-Setup-x64.exe -ArgumentList '/S' -Wait -PassThru
+          $oldInstall = Start-Process (Join-Path previous $baselineInstaller) -ArgumentList '/S' -Wait -PassThru
           if ($oldInstall.ExitCode -ne 0) { throw 'Previous version installation failed' }
           $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
-          & ./tools/benchmark-release-windows.ps1 -OldExe "$folder/literust-browser.exe" -NewExe (Resolve-Path target/release/literust-browser.exe)
+          & ./tools/benchmark-release-windows.ps1 -OldVersion $env:UPGRADE_BASELINE -NewVersion $env:LITERUST_VERSION -OldExe "$folder/literust-browser.exe" -NewExe (Resolve-Path target/release/literust-browser.exe)
           $profile = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser' 
           '{"search_engine":"yandex"}' | Set-Content "$profile/browser-data.json" -Encoding utf8
           'preserve-profile' | Set-Content "$profile/upgrade-marker.txt"
@@ -276,7 +330,9 @@ jobs:
           if ($saved.search_engine -ne 'yandex') { throw 'Upgrade lost user preference' }
           if ((Get-Content "$profile/upgrade-marker.txt").Trim() -ne 'preserve-profile') { throw 'Upgrade changed profile' }
           if ((Get-FileHash "$folder/literust-browser.exe").Hash -ne (Get-FileHash target/release/literust-browser.exe).Hash) { throw 'Installed executable was not updated' }
-          Write-Output 'PASS: upgrade from running 0.16.0-alpha.2, graceful close, preferences and profile preserved'
+          $installedVersion = (Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/LiteRust').DisplayVersion
+          if ($installedVersion -cne $env:LITERUST_VERSION) { throw "Installer registered wrong version: $installedVersion" }
+          Write-Output "PASS: upgrade from running $env:UPGRADE_BASELINE, graceful close, preferences and profile preserved"
           $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
           $desktop = [Environment]::GetFolderPath('Desktop')
           $programs = [Environment]::GetFolderPath('Programs')
@@ -301,7 +357,7 @@ jobs:
           if (Test-Path "$desktop/LiteRust.lnk") { throw 'Desktop shortcut not removed' }
           if (Test-Path "$folder/literust-browser.exe") { Get-ChildItem $folder; throw "Installed browser not removed, uninstall exit: $($uninstall.ExitCode)" }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  LiteRust-0.18.0-alpha.10-Setup-x64.exe" | Set-Content packaging/SHA256SUMS.txt
+          "$hash  $env:INSTALLER_NAME" | Set-Content packaging/SHA256SUMS.txt
       - name: Preserve installer under test
         if: always()
         uses: actions/upload-artifact@v4
@@ -320,8 +376,19 @@ jobs:
             packaging/modernization-benchmark.csv
             target/release/literust-browser.exe
             target/release/WebView2Loader.dll
-      - name: Publish verified prerelease
+      - name: Publish verified release
         shell: pwsh
         run: |
-          gh release create v0.18.0-alpha.10 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'LiteRust 0.18.0-alpha.10 — VPN panel and import fixes' --prerelease --notes-file docs/releases/0.18.0-alpha.10.md packaging/LiteRust-0.18.0-alpha.10-Setup-x64.exe packaging/SHA256SUMS.txt "${{ runner.temp }}/literust-source/literust-browser-0.18.0-alpha.10-source.zip"
+          # Another run or a maintainer may have created the tag during Windows checks.
+          git ls-remote --exit-code origin "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -eq 0) { Write-Output "Tag exists; leaving $env:RELEASE_TAG unchanged."; exit 0 }
+          if ($LASTEXITCODE -ne 2) { throw 'Could not verify tag absence; refusing to publish' }
+          $exe = Join-Path packaging $env:INSTALLER_NAME
+          $zip = Join-Path "$env:RUNNER_TEMP/literust-source" $env:SOURCE_ARCHIVE
+          if ($env:RELEASE_PRERELEASE -ceq 'true') {
+            $releaseMode = @('--prerelease')
+          } elseif ($env:RELEASE_PRERELEASE -ceq 'false') {
+            $releaseMode = @('--latest')
+          } else { throw 'Unknown release mode; refusing to publish' }
+          gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LiteRust $env:LITERUST_VERSION" @releaseMode --notes-file $env:RELEASE_NOTES $exe packaging/SHA256SUMS.txt $zip
           if ($LASTEXITCODE -ne 0) { throw 'Release creation failed' }

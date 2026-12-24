@@ -6,16 +6,16 @@ __EXTRA_STYLE__
 .home-widget[data-widget=search]:focus-within{z-index:10}
 #home-suggestions{position:absolute;inset:calc(100% + 8px) 0 auto;display:grid;padding:5px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 16px 36px #0003;max-height: min(46vh,282px);overflow:auto;text-align:left}
 #home-suggestions[hidden]{display:none}
-#home-suggestions button{font:inherit;font-size:14px;text-align:left;min-width:0;display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:43px;border:0;border-radius:9px;background:transparent;padding:7px 12px;color:var(--text);cursor:pointer}
+#home-suggestions button{font:inherit;font-size:14px;text-align:left;min-width:0;display:grid;grid-template-columns:18px minmax(0,1fr) minmax(0,min(40%,160px));align-items:center;gap:10px;min-height:43px;border:0;border-radius:9px;background:transparent;padding:7px 12px;color:var(--text);cursor:pointer}
 #home-suggestions span,#home-suggestions small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #home-suggestions small{font-size:11px;color:var(--muted)}
 #home-suggestions .ui-icon{width:16px;height:16px;color:var(--accent);vertical-align:middle}
 #home-suggestions button:hover,#home-suggestions button[aria-selected=true]{background:color-mix(in srgb,var(--accent) 13%,var(--surface));color:var(--accent)}
-@media(max-width:520px){#home-suggestions small{display:none}}
+@media(max-width:520px){#home-suggestions button{grid-template-columns:18px minmax(0,1fr)}#home-suggestions small{display:none}}
 @media print{:root{color-scheme:light!important;--bg:#fff!important;--surface:#fff!important;--text:#111!important;--line:#bbb!important;--muted:#333!important;--accent:#111!important}html,body{height:auto!important;min-height:0!important;overflow:visible!important}body{background:white!important;color:black!important}.wallpaper,#home-editor,#tile-dialog,.tile-edit,.add-tile,#home-edit-toggle,.widget-tools,.widget-resize,#home-suggestions,footer{display:none!important}main.dashboard{margin:0!important;max-width:none!important;padding:0!important}.shortcut{break-inside:avoid}a{color:inherit}}
 </style></head><body><!-- BACKGROUND -->
 <header><div class="brand"><span class="brand-mark">L</span> LITERUST</div><nav class="header-actions"><a href="https://mail.google.com/">Почта</a><a class="sign-in profile-avatar" href="literust://accounts" aria-label="Локальный профиль"><!-- LOCAL_PROFILE_AVATAR -->L</a></nav></header>
-<main><section><div class="eyebrow">Пространство для ваших идей</div><div class="clock" id="clock">—:—</div><div class="date" id="date"></div><h1 id="greeting">Куда отправимся?</h1><p class="lead">Начните с вопроса. Продолжите открытием.</p><label class="search-label" for="q">Поиск · __SEARCH_NAME__</label><form id="search"><input id="q" placeholder="Что хотите найти?" aria-label="Поисковый запрос" role="combobox" aria-autocomplete="list" aria-controls="home-suggestions" aria-expanded="false" autocomplete="off" autofocus><button class="search-submit" type="submit" aria-label="Найти"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></form><div id="home-suggestions" role="listbox" hidden></div></section>
+<main><section><div class="eyebrow">Пространство для ваших идей</div><div class="clock" id="clock">—:—</div><div class="date" id="date"></div><h1 id="greeting">Новая вкладка</h1><p class="lead">Начните с вопроса. Продолжите открытием.</p><label class="search-label" for="q">Поиск · __SEARCH_NAME__</label><form id="search"><input id="q" placeholder="Что хотите найти?" aria-label="Поисковый запрос" role="combobox" aria-autocomplete="list" aria-controls="home-suggestions" aria-expanded="false" autocomplete="off" autofocus><button class="search-submit" type="submit" aria-label="Найти"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></form><div id="home-suggestions" role="listbox" hidden></div></section>
 <section class="workspace"><div class="section-heading"><h2>Под рукой</h2><span>ВАШИ ЗАКЛАДКИ</span></div><nav class="shortcuts" aria-label="Быстрые ссылки"><!-- SHORTCUTS --></nav><p class="shortcut-hint">Нажмите ☆ в адресной строке, чтобы добавить сюда любимый сайт.</p><div class="note">Ваш ритм. Ваши цвета. Ваш LiteRust.<br>Выберите фон и оформление под настроение.</div></section></main>
 <footer><span>__PROFILE_NOTE__</span><a href="literust://appearance" class="customize">Фон и темы</a></footer>
 <script>function tick(){
@@ -23,7 +23,7 @@ __EXTRA_STYLE__
   const clock=document.getElementById('clock'),date=document.getElementById('date'),greeting=document.getElementById('greeting');
   const time=now.toLocaleTimeString('__LOCALE__',{hour:'2-digit',minute:'2-digit',hour12:__HOUR12__});
   const day=now.toLocaleDateString('__LOCALE__',{weekday:'long',day:'numeric',month:'long'});
-  const title=window.homeState?.title_text||(now.getHours()<6?'Время для тихих открытий.':now.getHours()<12?'Хорошего начала дня.':now.getHours()<18?'Место для новых идей.':'Выдохните. Вы дома.');
+  const title=window.homeState?.title_text||'Новая вкладка';
   if(clock.textContent!==time)clock.textContent=time;
   if(date.textContent!==day)date.textContent=day;
   if(greeting.textContent!==title)greeting.textContent=title;

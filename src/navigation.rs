@@ -82,6 +82,13 @@ pub fn typed_address(input: &str) -> Option<String> {
     if valid_web_url(input) {
         return Url::parse(input).ok().map(|url| url.to_string());
     }
+    let candidate = bare_address_candidate(input)?;
+    valid_web_url(&candidate).then(|| Url::parse(&candidate).expect("validated").to_string())
+}
+
+/// The same bare-address heuristic is used by security preflight even when
+/// adding a scheme would exceed the raw URL length limit.
+pub(crate) fn bare_address_candidate(input: &str) -> Option<String> {
     if input.contains("://") || input.chars().any(char::is_whitespace) {
         return None;
     }
@@ -96,17 +103,61 @@ pub fn typed_address(input: &str) -> Option<String> {
     } else {
         "https"
     };
-    let candidate = format!("{scheme}://{input}");
-    valid_web_url(&candidate).then(|| Url::parse(&candidate).expect("validated").to_string())
+    Some(format!("{scheme}://{input}"))
 }
 
 pub fn destination_with_theme(input: &str, engine: SearchEngine, dark: bool) -> String {
     destination_for(input, engine, Some(dark))
 }
 
+/// Validate both the input and final navigation target before making a request.
+/// A valid text query may still expand past the URL limit when percent-encoded.
+pub fn checked_destination_with_theme(
+    input: &str,
+    engine: SearchEngine,
+    dark: bool,
+) -> Option<String> {
+    if crate::security::reject_address_input(input) {
+        return None;
+    }
+    let destination = destination_with_theme(input, engine, dark);
+    crate::storage::valid_tab_url(&destination).then_some(destination)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checked_destination_rejects_overlong_targets_without_search_fallback() {
+        let engine = SearchEngine::Google;
+        let plain = "あ".repeat(1000);
+        assert!(!crate::security::reject_address_input(&plain));
+        assert!(destination_with_theme(&plain, engine, false).len() > crate::storage::MAX_URL_LEN);
+        assert!(checked_destination_with_theme(&plain, engine, false).is_none());
+        let bare = format!("example.test/{}", "a".repeat(8177));
+        assert_eq!(bare.len(), 8190);
+        assert!(checked_destination_with_theme(&bare, engine, false).is_none());
+        let at_limit = format!("example.test/{}", "a".repeat(8171));
+        assert_eq!(
+            checked_destination_with_theme(&at_limit, engine, false)
+                .unwrap()
+                .len(),
+            crate::storage::MAX_URL_LEN
+        );
+        assert!(checked_destination_with_theme(":synthetic@example.test", engine, false).is_none());
+        assert_eq!(
+            checked_destination_with_theme("обычный поиск", engine, false),
+            Some(engine.search("обычный поиск", Some(false)))
+        );
+        assert_eq!(
+            checked_destination_with_theme("пример.рф", engine, false).as_deref(),
+            Some("https://xn--e1afmkfd.xn--p1ai/")
+        );
+        assert_eq!(
+            checked_destination_with_theme("", engine, false).as_deref(),
+            Some(NEW_TAB)
+        );
+    }
     #[test]
     fn providers_encode_queries_without_changing_addresses() {
         for engine in [

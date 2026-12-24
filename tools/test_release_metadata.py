@@ -1,0 +1,190 @@
+"""Offline release tests. Temporary Git histories never touch the actual checkout."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from release_metadata import ROOT, metadata, plan, validate_notes
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / "docs/releases").mkdir(parents=True)
+        self.version = "0.18.0-alpha.10"
+        self.write_version(self.version)
+        self.notes(self.version)
+        self.git("init", "--quiet")
+        self.base = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "core.autocrlf=false", "-c", "user.name=Release Test", "-c", "user.email=test@example.invalid",
+             "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.hooksPath=" + str(self.root / ".no-hooks"),
+             "-C", str(self.root), *args], text=True, encoding="utf-8").strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def notes(self, version, body="Release notes"):
+        (self.root / f"docs/releases/{version}.md").write_text(body, encoding="utf-8")
+
+    def write_version(self, version, lock_version=None):
+        value = json.dumps(version)
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname="literust-browser"\nversion=' + value + "\n", encoding="utf-8")
+        (self.root / "Cargo.lock").write_text(
+            'version=4\n[[package]]\nname="literust-browser"\nversion='
+            + json.dumps(version if lock_version is None else lock_version) + "\n", encoding="utf-8")
+
+    def test_names_for_current_and_future_versions(self):
+        for version in [self.version, "0.18.0-alpha.11", "1.0.0-rc.1+build.27", "1.0.0"]:
+            with self.subTest(version=version):
+                self.write_version(version)
+                m = metadata(self.root)
+                self.assertEqual(m, {"version": version, "tag": "v" + version,
+                    "notes": f"docs/releases/{version}.md", "installer": f"LiteRust-{version}-Setup-x64.exe",
+                    "source": f"literust-browser-{version}-source.zip",
+                    "prerelease": str(version in [self.version, "0.18.0-alpha.11", "1.0.0-rc.1+build.27"]).lower()})
+
+    def test_stable_and_prerelease_modes(self):
+        for version, expected in {
+            "0.19.0": "false", "0.19.0+build-with-hyphens": "false",
+            "0.19.0-alpha.1": "true", "0.19.0-beta.2": "true",
+            "0.19.0-rc.3+build.4": "true", "0.19.0-7": "true"
+        }.items():
+            with self.subTest(version=version):
+                self.write_version(version)
+                self.assertEqual(metadata(self.root)["prerelease"], expected)
+
+    def test_release_publish_arguments_are_separated(self):
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        self.assertIn("prerelease: ${{ steps.meta.outputs.prerelease }}", workflow)
+        self.assertIn("RELEASE_PRERELEASE: ${{ needs.plan.outputs.prerelease }}", workflow)
+        self.assertIn("if ($env:RELEASE_PRERELEASE -ceq 'true') {", workflow)
+        self.assertIn("$releaseMode = @('--prerelease')", workflow)
+        self.assertIn("elseif ($env:RELEASE_PRERELEASE -ceq 'false') {", workflow)
+        self.assertIn("$releaseMode = @('--latest')", workflow)
+        self.assertIn("Unknown release mode; refusing to publish", workflow)
+        publish = [line for line in workflow.splitlines() if "gh release create " in line]
+        self.assertEqual(len(publish), 1)
+        self.assertIn("@releaseMode", publish[0])
+        self.assertNotIn("--prerelease", publish[0])
+        self.assertIn('git ls-remote --exit-code origin "refs/tags/$env:RELEASE_TAG"', workflow)
+        self.assertNotIn("gh release edit ", workflow)
+
+    def test_reject_unsafe_and_invalid_versions(self):
+        for value in ["../alpha", "1.2", "v1.2.3", "1.2.3\nBAD=x", "1.2.3;exit",
+                      "01.2.3", "1.2.3-rc.01", "1.2.3-α", "1.2.3+build.", "1.2.3-"]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.write_version(value)
+                metadata(self.root)
+
+    def test_mismatch_and_duplicate_local_lock_entries(self):
+        self.write_version(self.version, "0.18.0-alpha.9")
+        with self.assertRaisesRegex(ValueError, "out of sync"):
+            metadata(self.root)
+        self.write_version(self.version)
+        lock = self.root / "Cargo.lock"
+        with lock.open("a", encoding="utf-8") as f:
+            f.write('[[package]]\nname="literust-browser"\nversion="0.1.0"\nsource="registry+fixture"\n')
+        self.assertEqual(metadata(self.root)["version"], self.version)
+        with lock.open("a", encoding="utf-8") as f:
+            f.write('[[package]]\nname="literust-browser"\nversion="0.1.0"\n')
+        with self.assertRaisesRegex(ValueError, "out of sync"):
+            metadata(self.root)
+
+    def test_missing_and_empty_notes_fail(self):
+        m = metadata(self.root)
+        (self.root / m["notes"]).unlink()
+        with self.assertRaises(ValueError):
+            validate_notes(self.root, m)
+        self.notes(self.version, "   \n")
+        with self.assertRaises(ValueError):
+            plan(self.root, m)
+
+    def test_manual_untagged_then_rerun_after_tag(self):
+        m = metadata(self.root)
+        self.assertTrue(plan(self.root, m)[0])
+        self.git("tag", m["tag"])
+        self.assertFalse(plan(self.root, m)[0])
+        self.assertFalse(plan(self.root, m)[0])
+
+    def test_push_of_new_version(self):
+        self.git("tag", "v" + self.version)
+        self.write_version("0.18.0-alpha.11")
+        self.notes("0.18.0-alpha.11")
+        self.commit()
+        self.assertTrue(plan(self.root, metadata(self.root), self.base)[0])
+
+    def test_historical_notes_and_non_version_manifest_edits_are_ignored(self):
+        self.notes("0.18.0-alpha.9", "Historical correction")
+        with (self.root / "Cargo.toml").open("a", encoding="utf-8") as f:
+            f.write('description="fixture"\n')
+        self.commit()
+        self.assertFalse(plan(self.root, metadata(self.root), self.base)[0])
+
+    def test_lock_only_recovery_requests_build(self):
+        new = "0.18.0-alpha.11"
+        self.write_version(new, self.version)
+        self.notes(new)
+        broken = self.commit()
+        self.write_version(new)
+        self.commit()
+        self.assertTrue(plan(self.root, metadata(self.root), broken)[0])
+
+    def test_dependency_only_lock_change_does_not_request_build(self):
+        with (self.root / "Cargo.lock").open("a", encoding="utf-8") as f:
+            f.write('[[package]]\nname="dep"\nversion="1.0.0"\n')
+        self.commit()
+        self.assertFalse(plan(self.root, metadata(self.root), self.base)[0])
+
+    def test_active_notes_change_requests_build(self):
+        self.notes(self.version, "Updated description")
+        self.commit()
+        self.assertTrue(plan(self.root, metadata(self.root), self.base)[0])
+
+    def test_unavailable_push_base_fails_closed(self):
+        for base in ["--help", "0" * 40, "1" * 40]:
+            with self.subTest(base=base), self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                plan(self.root, metadata(self.root), base)
+
+    def test_cli_derives_path_before_notes_are_authored(self):
+        (self.root / metadata(self.root)["notes"]).unlink()
+        out = subprocess.check_output([sys.executable, "-B", str(ROOT / "tools/release_metadata.py"),
+            "--root", str(self.root), "--notes-path"], text=True).strip()
+        self.assertEqual(out, f"docs/releases/{self.version}.md")
+
+    def test_cli_writes_github_outputs(self):
+        out = self.root / "outputs.txt"
+        process = subprocess.run([sys.executable, "-B", str(ROOT / "tools/release_metadata.py"),
+            "--root", str(self.root), "--plan", "--github-output", str(out)], check=True,
+            text=True, capture_output=True)
+        env = dict(row.split("=", 1) for row in out.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(env, json.loads(process.stdout))
+        self.assertEqual(env["requested"], "true")
+        self.assertEqual(env["prerelease"], "true")
+
+    def test_current_consumers_use_resolved_names(self):
+        m = metadata(ROOT)
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        installer = (ROOT / "packaging/setup.nsi").read_text(encoding="utf-8-sig")
+        benchmark = (ROOT / "tools/benchmark-release-windows.ps1").read_text(encoding="utf-8")
+        self.assertNotIn(m["version"], workflow + installer + benchmark)
+        for token in ["$env:INSTALLER_NAME", "$env:SOURCE_ARCHIVE", "$env:RELEASE_NOTES",
+                      "$env:LITERUST_VERSION", "--prerelease", "cargo test --locked",
+                      "test-downloads-windows.cjs", "test-sessions-windows.ps1", "makensis.exe"]:
+            self.assertIn(token, workflow)
+        self.assertIn('OutFile "LiteRust-${LITERUST_VERSION}-Setup-x64.exe"', installer)
+        self.assertIn('"DisplayVersion" "${LITERUST_VERSION}"', installer)
+        self.assertIn("$NewVersion", benchmark)
+
+
+if __name__ == "__main__":
+    unittest.main()

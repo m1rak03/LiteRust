@@ -16,7 +16,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
+      - run: python -B tools/test-benchmark.py
       - run: node tools/check-source.mjs
+      - run: node tools/test-home-save-bridge.cjs
       - run: cargo fmt --all -- --check
       - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -44,3 +50,28 @@ jobs:
           components: clippy
       - run: cargo test --locked --no-default-features --lib
       - run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned Playwright outside the project
+        shell: bash
+        run: |
+          UI_DEPS="$RUNNER_TEMP/literust-ui"
+          npm install --prefix "$UI_DEPS" --save-exact --no-audit --no-fund playwright@1.62.1
+          echo "NODE_PATH=$UI_DEPS/node_modules" >> "$GITHUB_ENV"
+          cd "$UI_DEPS"
+          npx --no-install playwright install --with-deps chromium
+      - run: node tools/test-omnibox.cjs
+      - run: node tools/test-library-manager.cjs
+      - run: node tools/test-tab-groups.cjs
+      - run: node tools/test-settings.cjs
+      - run: node tools/test-home-editor.cjs
+      - run: node tools/test-visual-regressions.cjs
+      - run: node tools/test-home-visual.cjs
+      - run: node tools/test-visual-ux.cjs

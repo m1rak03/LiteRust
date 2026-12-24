@@ -1,10 +1,10 @@
-param([Parameter(Mandatory=$true)][string]$OldExe,[Parameter(Mandatory=$true)][string]$NewExe,[string]$OutputPath='packaging/modernization-benchmark.csv')
+param([Parameter(Mandatory=$true)][string]$OldExe,[Parameter(Mandatory=$true)][string]$NewExe,[string]$OldVersion='reference',[string]$NewVersion='candidate',[string]$OutputPath='packaging/modernization-benchmark.csv')
 $ErrorActionPreference='Stop'
 $rows=[System.Collections.Generic.List[object]]::new()
 $keys=New-Object -ComObject WScript.Shell
-foreach($version in @(@('0.16.0-alpha.2',$OldExe),@('0.18.0-alpha.10',$NewExe))){
+foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe,'private-startup.log'))){
  for($repeat=1;$repeat -le 3;$repeat++){
-  $logName=if($version[0] -eq '0.18.0-alpha.10'){'private-startup.log'}else{'startup.log'}
+  $logName=$version[2]
   $log="$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/$logName"
   Remove-Item $log -ErrorAction SilentlyContinue
   $clock=[Diagnostics.Stopwatch]::StartNew()

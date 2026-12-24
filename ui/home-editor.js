@@ -3,15 +3,68 @@ window.homeState=__HOME_JSON__;
 const homeBookmarks=__BOOKMARKS_JSON__,homeIcons=__HOME_ICONS__;
 const homeLabels={logo:'Логотип',services:'Почта и профиль',clock:'Часы',date:'Дата',title:'Заголовок',subtitle:'Подпись',search:'Поиск',sites:'Быстрые сайты'};
 const cloneHome=value=>JSON.parse(JSON.stringify(value));
-let homeEditing=false,homeUndo=[],homeSelected='search',tileEditing=-1,homeDrag=null,tileDrag=null;
-window.homeSend=command=>{const target='literust://home/?data='+encodeURIComponent(JSON.stringify(command));if(target.length>98000){homeStatus('Слишком много данных для одного сохранения. Сократите длинные ссылки.');return;}location.assign(target);};
+// Always retain the latest state acknowledged by the Rust host. Cancelling a
+// local draft never sends a save or rolls back another tab's changes.
+let homeSynced=cloneHome(homeState);
+const sameHome=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+let homeEditing=false,homeUndo=[],homeSelected='search',tileEditing=-1,homeDrag=null,tileDrag=null,tileTrigger=null;
+// Home save transport: a rejected oversized command must keep the draft visible.
+window.homeSend=command=>{
+  const target='literust://home/?data='+encodeURIComponent(JSON.stringify(command));
+  if(target.length>98000){homeStatus('Слишком много данных для одного сохранения. Сократите длинные ссылки.');return false;}
+  location.assign(target);
+  return true;
+};
+function setHomeEditing(editing){
+  homeEditing=editing;editor.hidden=!editing;
+  document.body.classList.toggle('home-editing',editing);
+  applyHomeLayout();renderHomeControls();
+}
+function saveHome(){
+  if(window.homeSend({action:'save_home',value:homeState})===false){
+    if(!homeEditing)setHomeEditing(true);
+    return false;
+  }
+  homeStatus('Изменения отправлены на сохранение.');
+  return true;
+}
+function finishHomeEditing(){if(saveHome())setHomeEditing(false);}
+// End home save transport.
 function homeStatus(message){document.getElementById('home-status').textContent=message;}
 const homeStyle=document.createElement('style');homeStyle.textContent=`
 main.dashboard{display:grid!important;grid-template-columns:repeat(12,minmax(0,1fr))!important;gap:18px!important;max-width:1320px;margin:30px auto!important;padding:0 4vw!important;text-align:left!important}.home-widget{grid-column:span var(--span,12);min-width:0;position:relative;align-self:start}.home-widget[hidden]{display:none!important}.home-widget .clock,.home-widget .date{display:block!important}.home-widget .clock{margin:0}.home-widget #greeting,.home-widget .lead{display:block!important;margin:0;max-width:none}.home-widget .eyebrow{display:none}.home-widget .header-actions{display:flex!important;justify-content:flex-end;min-height:38px}.home-widget .workspace{display:block!important;margin:0}.home-widget .search-label{margin:0 0 10px}.home-widget .brand{min-height:38px}.home-widget .note,.home-widget .shortcut-hint{display:none}.home-widget .shortcuts{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(min(100%,145px),1fr))}.home-widget .shortcut{position:relative;display:flex;min-height:72px;padding:14px;overflow:hidden}.home-widget .shortcut img{width:28px;height:28px;object-fit:contain}.tile-wrap{min-width:0;position:relative}.tile-wrap.drag-target{outline:2px solid var(--accent);border-radius:16px}.tile-wrap[draggable=true]{cursor:grab}.tile-edit{position:absolute;right:5px;top:4px;border:0;border-radius:6px;background:var(--bg);color:var(--muted);cursor:pointer}.add-tile{width:100%;min-height:72px;border:1px dashed var(--line);border-radius:16px;background:transparent;color:var(--accent);cursor:pointer;font:inherit}.add-tile strong{font-size:24px;margin-right:8px}.widget-tools{display:none;gap:6px;align-items:center;margin-bottom:10px}.home-editing .widget-tools{display:flex}.home-editing .home-widget{outline:1px dashed var(--accent);outline-offset:7px;border-radius:10px;min-height:70px}.home-editing .home-widget.selected{outline:2px solid var(--accent)}.widget-tools button{border:0;border-radius:5px;background:var(--surface);color:var(--text);padding:4px 7px;cursor:grab;font:11px Segoe UI}.widget-resize{display:none;position:absolute;right:-7px;bottom:-7px;width:24px;height:24px;touch-action:none;border:0;border-radius:4px;background:var(--accent);cursor:ew-resize}.home-editing .widget-resize{display:block}.home-editing{padding-bottom:240px}#home-editor{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:min(1000px,calc(100% - 24px));max-height:44vh;overflow:auto;z-index:20;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 12px 40px #0006}#home-editor[hidden],#tile-dialog[hidden]{display:none!important}.home-editor-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}.home-editor-row label{font-size:12px;display:flex;align-items:center;gap:7px}#home-editor input[type=text]{width:190px}#home-editor input,#home-editor select,#tile-dialog input,#tile-dialog select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)}#home-editor button,#tile-dialog button,#home-edit-toggle{font:inherit;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:9px;padding:9px 12px;cursor:pointer}#home-status{font-size:12px;color:var(--muted);margin:4px 0}#tile-dialog{position:fixed;inset:0;margin:auto;width:min(450px,calc(100vw - 24px));height:max-content;max-height:90vh;overflow:auto;z-index:30;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:18px;padding:24px;box-shadow:0 0 0 100vmax #0009}#tile-dialog label{display:block;margin:14px 0 6px}#tile-dialog input,#tile-dialog select{width:100%}.tile-dialog-actions{display:flex;gap:8px;margin-top:18px}footer{align-items:center;flex-wrap:wrap}#home-widgets{gap:12px}#home-widgets label{white-space:nowrap}@media(max-width:760px){main.dashboard{grid-template-columns:1fr!important;margin-top:20px!important}.home-widget{grid-column:1/-1!important}.home-widget .header-actions{justify-content:flex-start}.home-widget .header-actions>a:first-child{display:block}.widget-resize{display:none!important}.home-editor-row{gap:8px}#home-editor{padding:12px}.home-editing{padding-bottom:320px}}
+
+/* Keep content inside even a three-column widget and short/narrow windows. */
+.home-widget #greeting,.home-widget .lead,.home-widget .date,.home-widget .search-label{overflow-wrap:anywhere;min-width:0}
+.home-widget[data-widget=clock]{container-type:inline-size}
+.home-widget .clock{font-size:clamp(22px,16cqw,88px);letter-spacing:-.05em;white-space:nowrap;line-height:1.15}
+.home-widget .brand,.home-widget .header-actions,.home-widget .section-heading{flex-wrap:wrap;gap:8px;min-width:0}
+.home-widget .section-heading span{overflow-wrap:anywhere}
+.widget-tools button{max-width:100%;overflow-wrap:anywhere}
+.add-tile:disabled{opacity:.55;cursor:not-allowed}
+.home-widget .shortcut-label{min-width:0}
+html:has(body.home-editing){scroll-padding-bottom:calc(44vh + 24px)}
+.home-editing{padding-bottom:calc(44vh + 36px)}
+#home-editor{display:flex;flex-direction:column;overflow:hidden}
+#home-editor-content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px}
+#home-editor .home-editor-row>*{min-width:0;max-width:100%}
+#home-editor .home-editor-row label{flex-wrap:wrap;overflow-wrap:anywhere}
+#home-editor input[type=text]{min-width:0;width:min(190px,100%);max-width:100%}
+#home-editor input[type=range],#home-editor select{min-width:0;max-width:100%}
+#home-editor button{white-space:normal;overflow-wrap:anywhere}
+#home-editor button:disabled{opacity:.55;cursor:not-allowed}
+#home-status{flex:0 0 auto;overflow-wrap:anywhere;margin:4px;line-height:1.35}
+#tile-dialog{padding:clamp(12px,4vw,24px);overscroll-behavior:contain}
+#tile-dialog h2{margin-top:0;overflow-wrap:anywhere}
+#tile-dialog input,#tile-dialog select{min-width:0;max-width:100%}
+#tile-dialog .tile-dialog-actions{flex-wrap:wrap}
+#tile-dialog button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+#tile-dialog :is(input,select,button){scroll-margin:8px}
+@media(max-width:760px){.home-widget .clock{font-size:clamp(22px,16cqw,56px)}}
 `;document.head.append(homeStyle);
 const main=document.querySelector('main'),oldHeader=document.querySelector('header');
 const nodes={logo:[document.querySelector('.brand')],services:[document.querySelector('.header-actions')],clock:[document.getElementById('clock')],date:[document.getElementById('date')],title:[document.querySelector('.eyebrow'),document.getElementById('greeting')],subtitle:[document.querySelector('.lead')],search:[document.querySelector('.search-label'),document.getElementById('search'),document.getElementById('home-suggestions')],sites:[document.querySelector('.workspace')]};
-const widgetNodes={};for(const [id,content]of Object.entries(nodes)){const widget=document.createElement('section');widget.className='home-widget';widget.dataset.widget=id;const tools=document.createElement('div');tools.className='widget-tools';const handle=document.createElement('button');handle.type='button';handle.textContent='↕ '+homeLabels[id];handle.draggable=true;handle.setAttribute('aria-label','Переместить: '+homeLabels[id]);handle.ondragstart=e=>{homeDrag=id;e.dataTransfer.setData('text/plain','widget:'+id);};handle.ondragend=()=>{homeDrag=null;};handle.onclick=()=>selectHomeWidget(id);tools.append(handle);widget.append(tools,...content.filter(Boolean));const resize=document.createElement('button');resize.className='widget-resize';resize.setAttribute('aria-label','Изменить ширину: '+homeLabels[id]);resize.onpointerdown=e=>{if(!homeEditing)return;e.preventDefault();selectHomeWidget(id);homeUndo.push(cloneHome(homeState));if(homeUndo.length>20)homeUndo.shift();const start=e.clientX,widget=homeState.widgets.find(w=>w.id===id),initial=widget.span,unit=main.clientWidth/12;resize.setPointerCapture(e.pointerId);resize.onpointermove=move=>{const span=Math.max(3,Math.min(12,Math.round(initial+(move.clientX-start)/Math.max(1,unit))));if(span!==widget.span){widget.span=span;applyHomeLayout();}};resize.onlostpointercapture=()=>{resize.onpointermove=null;resize.onlostpointercapture=null;homeStatus('Ширина изменена. Нажмите «Сохранить».');};};widget.append(resize);
+const widgetNodes={};for(const [id,content]of Object.entries(nodes)){const widget=document.createElement('section');widget.className='home-widget';widget.dataset.widget=id;const tools=document.createElement('div');tools.className='widget-tools';const handle=document.createElement('button');handle.type='button';handle.textContent='↕ '+homeLabels[id];handle.draggable=true;handle.setAttribute('aria-label','Переместить: '+homeLabels[id]);handle.ondragstart=e=>{homeDrag=id;e.dataTransfer.setData('text/plain','widget:'+id);};handle.ondragend=()=>{homeDrag=null;};handle.onclick=()=>selectHomeWidget(id);tools.append(handle);widget.append(tools,...content.filter(Boolean));const resize=document.createElement('button');resize.className='widget-resize';resize.setAttribute('aria-label','Изменить ширину: '+homeLabels[id]);resize.onclick=e=>{if(homeEditing&&e.detail===0){selectHomeWidget(id);document.getElementById('home-span').focus();}};resize.onpointerdown=e=>{if(!homeEditing)return;e.preventDefault();selectHomeWidget(id);homeUndo.push(cloneHome(homeState));if(homeUndo.length>20)homeUndo.shift();const start=e.clientX,widget=homeState.widgets.find(w=>w.id===id),initial=widget.span,unit=main.clientWidth/12;resize.setPointerCapture(e.pointerId);resize.onpointermove=move=>{const span=Math.max(3,Math.min(12,Math.round(initial+(move.clientX-start)/Math.max(1,unit))));if(span!==widget.span){widget.span=span;applyHomeLayout();}};resize.onlostpointercapture=()=>{resize.onpointermove=null;resize.onlostpointercapture=null;applyHomeLayout();homeStatus('Ширина изменена. Нажмите «Сохранить».');};};widget.append(resize);
 widget.addEventListener('dragstart',event=>{
   if(event.target!==widget||!homeEditing)return;
   homeDrag=id;event.dataTransfer.setData('text/plain','widget:'+id);
@@ -19,8 +72,8 @@ widget.addEventListener('dragstart',event=>{
 widget.addEventListener('dragend',()=>{homeDrag=null;});
 widget.ondragover=e=>{if(homeEditing&&homeDrag)e.preventDefault();};widget.ondrop=e=>{if(!homeEditing||!homeDrag)return;e.preventDefault();const from=homeDrag;homeDrag=null;if(from===id)return;changeHome(()=>{const items=homeState.widgets,target=items.findIndex(w=>w.id===id),[item]=items.splice(items.findIndex(w=>w.id===from),1);items.splice(target,0,item);});};widgetNodes[id]=widget;}
 main.replaceChildren();main.classList.add('dashboard');oldHeader?.remove();
-const editToggle=document.createElement('button');editToggle.id='home-edit-toggle';editToggle.textContent='Настроить страницу';document.querySelector('footer').append(editToggle);
-const editor=document.createElement('aside');editor.id='home-editor';editor.hidden=true;editor.setAttribute('aria-label','Редактор главной страницы');editor.innerHTML=`<div class="home-editor-row"><strong>Ваше пространство</strong><button id="home-undo">Отменить изменение</button><button id="home-reset">Стандартная сетка</button><button id="home-save">Сохранить</button><button id="home-edit-close">Готово</button></div><div id="home-widgets" class="home-editor-row"></div><div class="home-editor-row"><label>Выбранный блок <select id="home-selected"></select></label><label>Ширина <input id="home-span" type="range" min="3" max="12" step="1"></label><button id="home-move-up">Раньше</button><button id="home-move-down">Позже</button><label>Заголовок <input id="home-title" type="text" maxlength="120" placeholder="Автоматическое приветствие"></label><label>Подпись <input id="home-subtitle" type="text" maxlength="240"></label></div><p id="home-status" role="status">Перетаскивайте блоки за заголовок ↕. Сетка не допускает перекрытий.</p>`;document.body.append(editor);
+const editToggle=document.createElement('button');editToggle.id='home-edit-toggle';editToggle.textContent='Настроить страницу';editToggle.setAttribute('aria-controls','home-editor');editToggle.setAttribute('aria-expanded','false');document.querySelector('footer').append(editToggle);
+const editor=document.createElement('aside');editor.id='home-editor';editor.hidden=true;editor.setAttribute('aria-label','Редактор главной страницы');editor.innerHTML=`<div id="home-editor-content"><div class="home-editor-row"><strong>Ваше пространство</strong><button id="home-undo">Отменить изменение</button><button id="home-reset">Стандартная сетка</button><button id="home-discard" title="Отказ от черновика не отменяет уже отправленные сохранения.">Отказаться от черновика</button><button id="home-save">Сохранить</button><button id="home-edit-close">Готово</button></div><div id="home-widgets" class="home-editor-row"></div><div class="home-editor-row"><label>Выбранный блок <select id="home-selected"></select></label><label>Ширина <input id="home-span" type="range" min="3" max="12" step="1"></label><button id="home-move-up">Раньше</button><button id="home-move-down">Позже</button><label>Заголовок <input id="home-title" type="text" maxlength="120" placeholder="Автоматическое приветствие"></label><label>Подпись <input id="home-subtitle" type="text" maxlength="240"></label></div></div><p id="home-status" role="status">Перетаскивайте блоки за заголовок ↕. Сетка не допускает перекрытий.</p>`;document.body.append(editor);
 const tileDialog=document.createElement('section');tileDialog.id='tile-dialog';tileDialog.hidden=true;tileDialog.setAttribute('role','dialog');tileDialog.setAttribute('aria-modal','true');tileDialog.setAttribute('aria-labelledby','tile-dialog-title');tileDialog.innerHTML=`<h2 id="tile-dialog-title">Быстрый сайт</h2><label for="tile-bookmark">Выбрать из закладок</label><select id="tile-bookmark"><option value="">Ввести вручную</option></select><label for="tile-title">Название</label><input id="tile-title" maxlength="80"><label for="tile-url">Адрес сайта</label><input id="tile-url" type="url" maxlength="2048" placeholder="https://example.com"><p id="tile-error" role="alert"></p><div class="tile-dialog-actions"><button id="tile-save">Сохранить</button><button id="tile-delete">Удалить</button><button id="tile-cancel">Отмена</button></div>`;document.body.append(tileDialog);
 function fillBookmarkChoices(){
   const select=document.getElementById('tile-bookmark');
@@ -43,6 +96,7 @@ function applyHomeLayout(){
   if(subtitle.textContent!==homeState.subtitle_text)subtitle.textContent=homeState.subtitle_text;
   document.getElementById('home-span').value=homeState.widgets.find(w=>w.id===homeSelected)?.span||12;
   document.getElementById('home-undo').disabled=!homeUndo.length;
+  updateDiscardButton();
   const clockMode=homeState.widgets.filter(item=>['clock','date','title'].includes(item.id)&&!item.hidden)
     .map(item=>item.id).sort().join(',')+'\n'+homeState.title_text;
   if(clockMode!==lastClockMode){
@@ -53,6 +107,7 @@ function applyHomeLayout(){
 let lastClockMode='';
 const widgetControls=new Map();
 function renderHomeControls(){
+  editToggle.setAttribute('aria-expanded',String(homeEditing));
   const visibility=document.getElementById('home-widgets');
   const select=document.getElementById('home-selected');
   let nextLabel=visibility.firstElementChild;
@@ -86,14 +141,29 @@ function renderHomeControls(){
 }
 function selectHomeWidget(id){homeSelected=id;document.getElementById('home-selected').value=id;applyHomeLayout();}
 function changeHome(fn){homeUndo.push(cloneHome(homeState));if(homeUndo.length>20)homeUndo.shift();fn();applyHomeLayout();renderHomeControls();homeStatus('Есть изменения. Нажмите «Сохранить».');}
-function saveHome(){window.homeSend({action:'save_home',value:homeState});homeStatus('Изменения отправлены на сохранение.');}
+function updateDiscardButton(){
+  document.getElementById('home-discard').disabled=sameHome(homeState,homeSynced);
+}
+function discardHomeDraft(){
+  homeState=cloneHome(homeSynced);
+  homeUndo=[];
+  renderHomeTiles();setHomeEditing(false);
+  homeStatus('Черновик отброшен.');
+  editToggle.focus();
+}
 window.homeSync=(value,persisted=false)=>{
-  if(!homeEditing&&JSON.stringify(value)!==JSON.stringify(homeState)){
+  homeSynced=cloneHome(value);
+  if(!homeEditing&&!sameHome(value,homeState)){
     homeState=cloneHome(value);
     applyHomeLayout();renderHomeTiles();renderHomeControls();
     if(!tileDialog.hidden)closeTile();
   }
-  homeStatus(persisted?'Сохранено в локальном профиле.':'Применено в текущем окне.');
+  updateDiscardButton();
+  // Acknowledging a previous save or a different window must not claim that
+  // a newer, still diverging draft was saved.
+  homeStatus(homeEditing&&!sameHome(value,homeState)
+    ?'Черновик отличается от состояния профиля. Сохраните или отмените несохранённые изменения.'
+    :persisted?'Сохранено в локальном профиле.':'Применено в текущем окне.');
 };
 function createTileRow(tile,nav){
   const wrap=document.createElement('div');
@@ -168,7 +238,7 @@ function createTileRow(tile,nav){
   edit.className='tile-edit';
   edit.textContent='⋯';
   edit.setAttribute('aria-label','Изменить '+tile.title);
-  edit.onclick=()=>openTile(wrap.tileIndex);
+  edit.onclick=()=>openTile(wrap.tileIndex,edit);
   wrap.append(link,edit);
   return wrap;
 }
@@ -199,7 +269,7 @@ function renderHomeTiles(){
     plus.className='add-tile';
     plus.id='add-quick-site';
     plus.textContent='+ Добавить сайт';
-    plus.onclick=()=>openTile(-1);
+    plus.onclick=()=>openTile(-1,plus);
     nav.append(plus);
   }
   plus.disabled=homeState.tiles.length>=24;
@@ -212,12 +282,37 @@ function moveTile(from,to){
   renderHomeTiles();
   if(!homeEditing)saveHome();
 }
-function openTile(index){fillBookmarkChoices();tileEditing=index;tileDialog.hidden=false;const tile=homeState.tiles[index];document.getElementById('tile-title').value=tile?.title||'';document.getElementById('tile-url').value=tile?.url||'';document.getElementById('tile-bookmark').value='';document.getElementById('tile-error').textContent='';document.getElementById('tile-delete').hidden=index<0;document.getElementById('tile-title').focus();}
-function closeTile(){tileDialog.hidden=true;document.getElementById('add-quick-site').focus();}
-document.getElementById('tile-bookmark').onchange=e=>{const b=homeBookmarks[Number(e.target.value)];if(e.target.value!==''&&b){document.getElementById('tile-title').value=b.title||b.url;document.getElementById('tile-url').value=b.url;}};
-document.getElementById('tile-save').onclick=()=>{const title=document.getElementById('tile-title').value.trim(),input=document.getElementById('tile-url').value.trim();let url;try{url=new URL(input.includes('://')?input:'https://'+input);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.href.length>2048||!title)throw Error();}catch{document.getElementById('tile-error').textContent='Введите название и HTTP(S)-адрес без логина и пароля.';return;}changeHome(()=>{const tile={title,url:url.href};if(tileEditing<0)homeState.tiles.push(tile);else homeState.tiles[tileEditing]=tile;});renderHomeTiles();if(!homeEditing)saveHome();closeTile();};
+function openTile(index,trigger=document.activeElement){
+  if(!tileDialog.hidden)return;
+  fillBookmarkChoices();tileEditing=index;tileTrigger=trigger;
+  tileDialog.hidden=false;
+  // aria-modal describes the dialog; inert actually prevents interacting
+  // with controls behind it, including with a pointer or a screen reader.
+  main.inert=true;document.querySelector('footer').inert=true;editor.inert=true;
+  const tile=homeState.tiles[index];
+  document.getElementById('tile-title').value=tile?.title||'';
+  document.getElementById('tile-url').value=tile?.url||'';
+  document.getElementById('tile-bookmark').value='';
+  document.getElementById('tile-error').textContent='';
+  document.getElementById('tile-delete').hidden=index<0;
+  tileDialog.scrollTop=0;document.getElementById('tile-title').focus();
+}
+function closeTile(){
+  if(tileDialog.hidden)return;
+  tileDialog.hidden=true;main.inert=false;document.querySelector('footer').inert=false;editor.inert=false;
+  const plus=document.getElementById('add-quick-site');
+  const nextTile=document.querySelectorAll('.tile-edit')[Math.max(0,tileEditing<0?homeState.tiles.length-1:Math.min(tileEditing,homeState.tiles.length-1))];
+  const target=tileTrigger?.isConnected&&!tileTrigger.disabled&&tileTrigger.matches('button,a')?tileTrigger:
+    (tileEditing>=0&&nextTile?nextTile:!plus.disabled?plus:nextTile||editToggle);
+  tileTrigger=null;tileEditing=-1;target?.focus();
+}
+document.getElementById('tile-bookmark').onchange=e=>{const b=homeBookmarks[Number(e.target.value)];if(e.target.value!==''&&b){document.getElementById('tile-title').value=Array.from(b.title||b.url).slice(0,80).join('');document.getElementById('tile-url').value=b.url;}};
+document.getElementById('tile-save').onclick=()=>{const title=document.getElementById('tile-title').value.trim(),input=document.getElementById('tile-url').value.trim();if(!title||Array.from(title).length>80){document.getElementById('tile-error').textContent='Название должно содержать от 1 до 80 символов.';return;}let url;try{url=new URL(input.includes('://')?input:'https://'+input);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.href.length>2048||!title)throw Error();}catch{document.getElementById('tile-error').textContent='Введите название и HTTP(S)-адрес без логина и пароля.';return;}changeHome(()=>{const tile={title,url:url.href};if(tileEditing<0)homeState.tiles.push(tile);else homeState.tiles[tileEditing]=tile;});renderHomeTiles();if(!homeEditing)saveHome();closeTile();};
 document.getElementById('tile-delete').onclick=()=>{changeHome(()=>homeState.tiles.splice(tileEditing,1));renderHomeTiles();if(!homeEditing)saveHome();closeTile();};document.getElementById('tile-cancel').onclick=closeTile;
-editToggle.onclick=()=>{homeEditing=!homeEditing;editor.hidden=!homeEditing;document.body.classList.toggle('home-editing',homeEditing);applyHomeLayout();renderHomeControls();};document.getElementById('home-edit-close').onclick=()=>{saveHome();homeEditing=false;editor.hidden=true;document.body.classList.remove('home-editing');applyHomeLayout();};document.getElementById('home-save').onclick=saveHome;
+editToggle.onclick=()=>{
+  setHomeEditing(!homeEditing);
+  if(homeEditing)document.getElementById('home-save').focus();
+};document.getElementById('home-discard').onclick=discardHomeDraft;document.getElementById('home-edit-close').onclick=()=>{finishHomeEditing();if(!homeEditing)editToggle.focus();};document.getElementById('home-save').onclick=saveHome;
 document.getElementById('home-undo').onclick=()=>{if(homeUndo.length){homeState=homeUndo.pop();applyHomeLayout();renderHomeControls();renderHomeTiles();homeStatus('Последнее изменение отменено. Сохраните результат.');}};
 document.getElementById('home-reset').onclick=()=>changeHome(()=>{homeState.widgets=Object.keys(homeLabels).map(id=>({id,span:['logo','services','clock','date'].includes(id)?6:id==='search'?7:id==='sites'?5:12,hidden:false}));homeState.title_text='';homeState.subtitle_text='Начните с вопроса. Продолжите открытием.';tick();});
 document.getElementById('home-selected').onchange=e=>selectHomeWidget(e.target.value);

@@ -862,6 +862,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     if browser.vpn_clipped.get() || browser.active_id() != vpn_active || !browser.data.tabs.iter().map(|t| t.id).eq(vpn_tabs.iter().copied()) {
                         return Err("Closing VPN changed tabs or kept the toolbar clipped");
                     }
+                    check_bookmarks_and_reopen(&mut browser)?;
                 }
                 _ => return Ok(false),
             }
@@ -888,6 +889,10 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     result?;
     writeln!(
         log,
+        "PASS: bookmark command and capacity-safe tab restoration"
+    )?;
+    writeln!(
+        log,
         "PASS: Settings reuse, switch, closure and home WebView retention on recolor"
     )?;
     writeln!(log,"PASS: separate native WebViews, navigation, scroll, resize, layout, swap, closure and group state")?;
@@ -905,6 +910,60 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         log,
         "PASS: diagnostic report, private log isolation and exact preview export"
     )?;
+    Ok(())
+}
+
+/// Exercise the production command and shortcut handlers in the disposable Windows fixture.
+fn check_bookmarks_and_reopen(browser: &mut super::Browser) -> Result<(), &'static str> {
+    use literust_browser::{
+        omnibox::{Action, Command},
+        storage::{Tab, BOOKMARKS, MAX_TABS},
+    };
+
+    browser.pick_omnibox(
+        Action::Command {
+            command: Command::Bookmarks,
+        },
+        None,
+    );
+    if browser.current_url() != BOOKMARKS {
+        return Err("The bookmark command did not select the bookmark manager");
+    }
+    browser.run_shortcut("close_tab");
+    let workspace = browser.workspace_id();
+    let pending = browser
+        .closed_tabs
+        .get(&workspace)
+        .cloned()
+        .unwrap_or_default();
+    if pending.last().map(String::as_str) != Some(BOOKMARKS) {
+        return Err("Closing the manager did not add it to the active workspace history");
+    }
+
+    // Fill only the model with synthetic tabs; do not launch unnecessary WebViews.
+    let before = browser.data.tabs.len();
+    if before >= MAX_TABS {
+        return Err("Fixture unexpectedly started at the tab limit");
+    }
+    for offset in 0..MAX_TABS - before {
+        let mut tab = Tab::new();
+        tab.id = browser.next_tab_id + offset as u64;
+        browser.data.tabs.push(tab);
+    }
+    browser.run_shortcut("reopen_tab");
+    let retained = browser.data.tabs.len() == MAX_TABS
+        && browser.closed_tabs.get(&workspace) == Some(&pending);
+    browser.data.tabs.truncate(before);
+    if !retained {
+        return Err("A failed restore at the tab limit changed the history");
+    }
+    browser.run_shortcut("reopen_tab");
+    if browser.current_url() != BOOKMARKS
+        || browser.data.tabs.len() != before + 1
+        || browser.closed_tabs[&workspace] != pending[..pending.len() - 1]
+    {
+        return Err("Restore after freeing space did not consume exactly the newest entry");
+    }
     Ok(())
 }
 

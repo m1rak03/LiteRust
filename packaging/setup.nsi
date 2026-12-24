@@ -1,8 +1,11 @@
 ﻿Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!ifndef LITERUST_VERSION
+  !error "Pass /DLITERUST_VERSION=<Cargo package version> from the release metadata."
+!endif
 Name "LiteRust"
-OutFile "LiteRust-0.18.0-alpha.10-Setup-x64.exe"
+OutFile "LiteRust-${LITERUST_VERSION}-Setup-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\LiteRust"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -83,7 +86,7 @@ WriteRegStr HKCU "Software\LiteRust\Capabilities\URLAssociations" "https" "LiteR
 WriteRegStr HKCU "Software\RegisteredApplications" "LiteRust" "Software\LiteRust\Capabilities"
 WriteUninstaller "$INSTDIR\Uninstall.exe"
 WriteRegStr HKCU "Software\LiteRust" "InstallDir" "$INSTDIR"
-WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust" "DisplayVersion" "0.18.0-alpha.10"
+WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust" "DisplayVersion" "${LITERUST_VERSION}"
 WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust" "DisplayName" "LiteRust"
 WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust" "DisplayIcon" "$INSTDIR\literust-browser.exe"
