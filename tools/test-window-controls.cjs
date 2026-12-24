@@ -8,7 +8,7 @@ await p.locator('#vpn-toolbar').click();
 for(const width of [1280,690]){
  await p.setViewportSize({width,height:600});
  assert(await p.locator('#vpn').isVisible());
- assert(await p.locator('#vpn,.vpn-connection,.power-orbit').evaluateAll(els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)));
+ assert(await p.locator('#vpn,.vpn-connection,.vpn-servers,.vpn-status-line').evaluateAll(els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)));
 }
 await p.keyboard.press('Escape');assert(await p.locator('#vpn').isHidden());
 await p.locator('#vpn-toolbar').click();

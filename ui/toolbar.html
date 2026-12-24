@@ -62,13 +62,9 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 
 .tabstrip{display:flex;height:43px}.tabstrip .tabs{flex:1;min-width:0}#profile-account{display:flex;align-items:center;gap:9px;width:166px;flex-shrink:0;border:0;border-right:1px solid var(--line);background:var(--surface);color:var(--text);text-align:left;padding:5px 10px;font:11px Segoe UI;cursor:pointer}#profile-account small{display:block;font-size:9px;margin-top:3px}.google-g{display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;width:26px;height:26px;color:var(--accent);font-size:18px;font-weight:bold}
 .hub-panel{position:absolute;inset:108px 0 0;background:var(--bg);color:var(--text);padding:20px 28px;overflow:auto;border-top:1px solid var(--line)}.hub-panel button,.dock-options button{padding:10px 14px;border:1px solid var(--line);border-radius:var(--radius,10px);background:var(--surface);color:var(--text);cursor:pointer;font:inherit}.hub-panel button:hover{border-color:var(--accent)}.hub-panel button:disabled{opacity:.45;cursor:default}.hub-panel p{font-size:13px;line-height:1.6;margin:10px 0}.hub-panel small{display:block;line-height:1.6}.dock-options{display:flex;gap:10px;flex-wrap:wrap}.settings-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:18px}article{border:1px solid var(--line);padding:18px;border-radius:var(--radius,12px);min-width:0}article h3{margin:0 0 14px}article button{margin:4px 3px 4px 0}
-.vpn-banner{display:flex;gap:14px;align-items:center;padding:15px 18px;border:1px solid var(--line);border-radius:var(--radius,12px);background:var(--surface);margin-bottom:18px}.vpn-banner p{margin:3px 0 0}.vpn-dot{width:12px;height:12px;border-radius:50%;background:var(--muted)}.vpn-dot.on{background:var(--accent);box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 15%,transparent)}.vpn-dot.failed{background:#e88c82}.vpn-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.vpn-grid label{display:block;font-size:12px;margin:12px 0 8px}#vpn-key{width:100%;min-height:90px;resize:vertical;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:12px;font:12px monospace}#vpn-server{width:100%}.vpn-actions{margin-top:18px}#vpn-connect,#vpn-import{border-color:var(--accent);color:var(--accent)}
-@media(max-width:800px){.settings-cards{grid-template-columns:1fr}.vpn-grid{grid-template-columns:1fr}.hub-panel{padding:16px}#profile-account{width:140px}}
+@media(max-width:800px){.settings-cards{grid-template-columns:1fr}.hub-panel{padding:16px}#profile-account{width:140px}}
 
-#vpn.vpn-workspace{padding:0;display:grid;grid-template-columns:minmax(290px,48%) 1fr;overflow:hidden}.vpn-servers{padding:22px 24px 0;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}.vpn-title{display:flex;align-items:center;justify-content:space-between}.vpn-title h2{font-size:25px;margin:6px 0 18px;letter-spacing:-.4px}.vpn-title>button{font-size:24px;padding:2px 10px}.server-search{display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--radius);padding:0 12px;height:40px;flex-shrink:0;background:var(--surface);margin-bottom:16px}.server-search input{width:100%;background:none;border:0;outline:none;color:var(--text);padding:10px 0;font:13px Segoe UI}.server-search span{font-size:24px;color:var(--muted)}.server-group{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius) var(--radius) 0 0}.server-group small{font-size:10px;margin-top:5px}.group-badge{color:var(--accent);font-size:9px;letter-spacing:1px;border:1px solid var(--line);padding:4px 6px;border-radius:5px}#vpn-server-list{overflow:auto;min-height:0;flex:1;scrollbar-width:thin}.server-row{width:100%;display:flex;align-items:center;gap:12px;text-align:left;border-radius:0!important;border:1px solid var(--line)!important;border-top:0!important;padding:13px 14px!important;margin:0!important;background:var(--bg)!important;min-height:62px}.server-row.selected{background:var(--surface)!important;box-shadow:inset 3px 0 var(--accent)}.server-avatar{width:28px;height:28px;display:grid;place-items:center;border-radius:50%;background:var(--surface);color:var(--accent);flex-shrink:0;font-size:18px}.server-copy{flex:1;min-width:0}.server-copy strong{display:block;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.server-copy small{font-size:9px;text-transform:uppercase;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}.server-chevron{color:var(--muted)}.vpn-list-footer{padding:12px 0;font-size:10px;color:var(--muted)}.vpn-empty{padding:32px 15px;text-align:center;color:var(--muted);line-height:1.8;font-size:13px}
-.vpn-connection{position:relative;display:flex;flex-direction:column;align-items:center;padding:20px 26px 12px;overflow:auto;background:transparent}.vpn-mode-row{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}.vpn-mode{background:var(--surface);border:1px solid var(--line);font-size:11px;padding:9px 14px;border-radius:8px;color:var(--muted);flex:1}.vpn-close{font-size:20px!important;padding:2px 10px!important}.power-orbit{margin:20px 0 6px;flex-shrink:0;width:174px;height:174px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:50%;box-shadow:inset 0 0 0 16px color-mix(in srgb,var(--surface) 65%,transparent)}#vpn-power{width:132px;height:132px;border-radius:50%;border:2px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:var(--bg);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 12%,transparent);padding:8px}.power-icon{font-size:35px;color:var(--accent);line-height:1}#vpn-power strong{font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-top:6px}#vpn-power-label{font-size:10px;color:var(--muted)}#vpn-power.running{border-color:var(--accent)}.connection-note{font-size:10px!important;text-align:center;max-width:300px;min-height:28px;margin:3px 0!important}.selected-server{margin-top:auto;padding-top:8px;width:100%;max-width:290px;text-align:center}.selected-symbol{font-size:28px;color:var(--accent)}.selected-server h3{font-size:15px;font-weight:500;margin:5px 0}.selected-server>p{font-size:9px!important;text-transform:uppercase;margin:3px 0 8px!important}.selected-server select{max-width:100%;font-size:11px;padding:6px 10px}#vpn-probe{width:100%;margin-top:12px;color:var(--bg);background:var(--accent);border-color:var(--accent);font-size:12px;padding:8px}#vpn-probe-result{font-size:10px;margin-top:7px;color:var(--muted)}.vpn-connection .vpn-actions{display:none}.connection-footnote{font-size:9px!important;text-align:center;max-width:330px;margin:10px 0 0!important;color:var(--muted)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-#vpn-import-dialog{position:absolute;inset:0;z-index:10;background:#0008;display:grid;place-items:center;padding:18px}.import-sheet{width:min(500px,100%);max-height:100%;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);padding:22px;background:var(--bg);box-shadow:0 20px 60px #0005}.import-sheet label{display:block;font-size:12px;margin:12px 0 8px}.import-sheet select{width:100%}.import-sheet small{font-size:10px}.import-sheet h3{font-size:20px;margin:0}
-@media(max-width:750px){#vpn.vpn-workspace{grid-template-columns:45% 55%}.vpn-servers{padding:16px 12px 0}.vpn-connection{padding:12px}.power-orbit{width:140px;height:140px;margin-top:12px}#vpn-power{width:110px;height:110px}.vpn-title h2{font-size:21px}.server-row{padding:10px 8px!important;gap:7px}.server-avatar{width:22px}.selected-server{padding-top:4px}.vpn-mode{font-size:9px;padding:7px}.selected-symbol{display:none}}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 #appearance,.hub-panel{left:var(--dock-left,54px);right:var(--dock-right,0px);top:calc(var(--page-start,108px) + var(--dock-top,0px));bottom:var(--dock-bottom,0px)}
 
@@ -197,18 +193,68 @@ body.split-active{--page-start:172px}
 .local-profile-item>button{min-width:0;overflow-wrap:anywhere}
 #diagnostics-preview{max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:8px;padding:12px}
 #resource-metrics dd{margin:0;max-width:120px;text-align:right;font-variant-numeric:tabular-nums;}
-#vpn.vpn-workspace{inset-inline:auto 10px;width:min(560px,calc(100% - 20px));bottom:auto;height:min(440px,calc(100vh - 110px));box-sizing:border-box;overflow:auto;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--line);border-radius:14px}
-#vpn .vpn-servers,#vpn .vpn-connection{min-width:0;padding:12px}#vpn .power-orbit{width:112px;height:112px;margin:8px auto}
 #theme-color-choice{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);padding:18px}#theme-color-choice .color-actions{display:flex;gap:8px;flex-wrap:wrap}
-#vpn.vpn-workspace{background:var(--bg);animation:none;z-index:2;grid-template-rows:minmax(0,1fr);overflow:hidden;top:var(--page-start,108px)}
-#vpn .vpn-connection{min-height:0;overflow-y:auto;scrollbar-width:thin}
-#vpn .vpn-mode{min-width:0}
-#vpn .vpn-mode select{width:100%;min-width:0;box-sizing:border-box}
-#vpn #vpn-power{width:94px;height:94px;max-width:100%;padding:4px}
-#vpn .selected-server{position:relative;min-width:0}
-#vpn .selected-server select{box-sizing:border-box;width:100%;min-width:0}
-#vpn .vpn-empty{padding:12px 8px}
-.vpn-actions,.panel-heading{flex-wrap:wrap}.vpn-actions button{max-width:100%}
+.panel-heading{flex-wrap:wrap}
+/* Keep the popup inside the native toolbar clip, including the second address bar in split view. */
+#vpn.vpn-workspace{
+  inset:var(--page-start,108px) 10px auto auto;width:min(560px,calc(100% - 20px));
+  height:min(440px,calc(100vh - var(--page-start,108px)));padding:0;
+  display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr) minmax(0,1fr);
+  overflow:hidden;animation:none;z-index:2;background:var(--bg);border:1px solid var(--line);border-radius:14px;
+  --vpn-tint:color-mix(in srgb,var(--accent) 12%,var(--bg))
+}
+.vpn-servers,.vpn-connection,.import-sheet{
+  min-width:0;min-height:0;padding:15px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere
+}
+.vpn-servers{display:flex;flex-direction:column;gap:12px;border-right:1px solid var(--line)}
+.vpn-title,.vpn-status-line,.server-search{display:flex;align-items:center;gap:9px}
+.vpn-title h2{margin:4px 0 0;font-size:21px}
+#vpn-open-import,#vpn .vpn-close,#vpn-close-import{
+  display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;padding:0;margin-left:auto;border-radius:10px
+}
+#vpn-open-import{background:var(--vpn-tint);color:var(--accent)}
+#vpn-count{font-size:12px;letter-spacing:0;font-weight:500;color:var(--muted);vertical-align:middle}
+.server-search{position:relative;color:var(--muted)}
+.server-search span{position:absolute;left:10px;pointer-events:none}
+#vpn-search,#vpn-key{width:100%;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:10px;font:inherit}
+#vpn-search{padding:9px 9px 9px 34px}
+#vpn-server-list{overflow:auto;min-height:60px;scrollbar-width:thin;flex:1}
+#vpn-server-list:empty{display:none}
+#vpn .server-row{
+  display:flex;width:100%;align-items:center;gap:9px;padding:10px 8px;text-align:left;
+  background:transparent;border:1px solid transparent;border-radius:10px;outline-offset:-2px
+}
+#vpn .server-row.selected{background:var(--vpn-tint);border-color:color-mix(in srgb,var(--accent) 50%,transparent)}
+#vpn .server-row.selected:not(:focus-visible){outline:0}
+#vpn .server-row:hover{border-color:var(--accent)}
+.server-avatar{width:30px;height:30px;display:grid;place-items:center;border-radius:50%;background:var(--surface);color:var(--accent);flex:none}
+.server-copy{min-width:0;flex:1}
+.server-copy strong,.server-copy small,#vpn-selected-detail{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.server-copy strong{font-weight:600}
+.server-copy small{font-size:11px;margin-top:2px}
+.server-chevron,.vpn-empty,.vpn-connection small,#vpn-probe-result,.connection-footnote{color:var(--muted)}
+#vpn-empty{text-align:center;font-size:13px;line-height:1.6;padding:12px}
+.vpn-connection{background:color-mix(in srgb,var(--surface) 44%,var(--bg));line-height:1.4}
+#vpn-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+#vpn-dot.on{background:var(--accent);box-shadow:0 0 0 4px var(--vpn-tint)}
+#vpn-dot.failed{background:#e58b59}
+#vpn-status{font-size:15px}
+#vpn-description,#vpn .connection-footnote p,#vpn-import-note{font-size:12px;line-height:1.45;margin:6px 0 12px}
+#vpn select{width:100%;min-width:0;max-width:100%;padding:8px;text-overflow:ellipsis;font:inherit}
+#vpn .vpn-mode{display:block;margin:12px 0 4px;font-weight:600}
+#vpn-scope-status,#vpn-selected-detail,#vpn-probe-result{font-size:11px;line-height:1.4;margin-top:5px}
+#vpn-power,#vpn-probe,#vpn-import{width:100%;margin-top:12px;font-weight:600;border-radius:10px}
+#vpn-power,#vpn-import{background:var(--accent);color:var(--accent-ink,var(--bg));border-color:transparent;display:flex;align-items:center;justify-content:center;gap:8px}
+#vpn-power.running,#vpn-probe{background:var(--vpn-tint);color:var(--text);border-color:color-mix(in srgb,var(--accent) 44%,transparent)}
+#vpn-power:enabled:hover,#vpn-import:enabled:hover,#vpn-probe:enabled:hover{box-shadow:inset 0 0 0 1px currentColor}
+.connection-footnote{font-size:12px;margin-top:12px}
+.connection-footnote summary{cursor:pointer}
+#vpn-import-dialog{position:absolute;inset:0;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);background:var(--bg)}
+.import-sheet{padding:16px 20px}
+.import-sheet h3{margin:0}
+.import-sheet label{display:block;margin:12px 0 6px}
+#vpn-key{display:block;padding:10px;font:12px monospace;min-height:64px;resize:vertical}
+#vpn :is(input,textarea,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #site-actions{position:absolute;right:6px;top:86px;z-index:11;background:var(--surface);font-size:12px}#site-actions:not([open]){background:transparent}#site-actions>summary{cursor:pointer}#site-actions button{padding:7px}
 #address-suggestions{z-index:20;padding:3px;box-shadow:0 12px 28px #0003}
 #address-suggestions button{border-radius:6px}
@@ -544,23 +590,25 @@ body.split-active{--page-start:172px}
 </article><article data-category="accounts"><button id="open-password-settings">Пароли и автозаполнение</button></article><article data-category="about"><h3>LiteRust {{LITERUST_VERSION}}</h3><p>Экспериментальный браузер для Windows на Rust и Microsoft WebView2.</p><button id="set-default-browser">Браузер по умолчанию</button><button id="open-about">О браузере</button><button id="settings-release">Открыть выпуски на GitHub</button><small>Версия установщика указана в описании выпуска. Обновление выполняется запуском нового установщика.</small></article></div><div id="settings-pending" hidden><span>Есть несохранённые настройки запуска.</span><button id="settings-back-to-draft">Вернуться к ним</button></div></div></div></section>
 <section id="vpn" class="hub-panel vpn-workspace" hidden aria-label="VPN-хаб">
 <div class="vpn-servers">
-  <div class="vpn-title"><div><span class="eyebrow">LITERUST / VPN</span><h2>Серверы</h2></div><button id="vpn-open-import" title="Добавить ключ или подписку" aria-label="Добавить серверы">＋</button></div>
+  <div class="vpn-title"><div><span class="eyebrow">LITERUST / VPN</span><h2>Серверы <span id="vpn-count"></span></h2></div><button id="vpn-open-import" title="Добавить ключ или подписку" aria-label="Добавить серверы"><span data-icon="plus"></span></button></div>
   <div class="server-search"><input id="vpn-search" type="search" placeholder="Найти сервер…" aria-label="Поиск серверов"><span data-icon="search"></span></div>
-  <div class="server-group"><div><strong>Мои серверы</strong><small id="vpn-count">0 серверов</small></div><span class="group-badge">XRAY</span></div>
   <div id="vpn-server-list" aria-label="Список серверов"></div>
-  <div id="vpn-empty" class="vpn-empty">Добавьте ключ или подписку,<br>чтобы выбрать сервер.</div>
-  <div class="vpn-list-footer">Ключи защищены Windows · Только трафик LiteRust</div>
+  <div id="vpn-empty" class="vpn-empty"></div>
 </div>
 <div class="vpn-connection">
-  <div class="vpn-mode-row"><label class="vpn-mode" for="vpn-scope">Область VPN <select id="vpn-scope"><option value="browser">Только браузер</option><option value="system">Весь компьютер · TUN</option></select><small id="vpn-scope-status"></small></label><button class="close-panel vpn-close" aria-label="Закрыть VPN-хаб"><span data-icon="close"></span></button></div>
-  <div class="power-orbit"><button id="vpn-power" aria-label="Подключить или отключить VPN"><span class="power-icon" data-icon="power"></span><strong id="vpn-status">VPN выключен</strong><span id="vpn-power-label">Подключить</span></button></div>
-  <p id="vpn-description" class="connection-note">Выберите сервер слева</p><span id="vpn-dot" hidden></span>
-  <div class="selected-server"><span class="selected-symbol" data-icon="globe"></span><h3 id="vpn-selected-name">Выберите сервер</h3><p id="vpn-selected-detail">VLESS · VMess · Trojan · Shadowsocks · SOCKS5 · HTTP</p>
-    <label for="vpn-server" class="sr-only">VPN-сервер</label><select id="vpn-server" aria-label="VPN-сервер"><option>Сначала импортируйте ключ</option></select>
-    <button id="vpn-probe">Проверить соединение</button><div id="vpn-probe-result" role="status">Тест HTTPS через выбранный VPN</div>
-    <div class="vpn-actions"><button id="vpn-connect">Подключить</button><button id="vpn-disconnect">Отключить</button></div>
+  <div class="vpn-status-line"><span id="vpn-dot"></span><strong id="vpn-status" role="status">VPN выключен</strong>
+    <button class="close-panel vpn-close" aria-label="Закрыть VPN-хаб"><span data-icon="close"></span></button>
   </div>
-  <p class="connection-footnote">Подключение и отключение перезапускают LiteRust. Cookies сохраняются, несохранённые формы теряются. TUN запрашивает права администратора. При закрытии LiteRust системный VPN отключается; Windows возвращается к обычной сети. UDP зависит от сервера и протокола.</p>
+  <p id="vpn-description"></p>
+  <select id="vpn-server" aria-label="VPN-сервер" aria-describedby="vpn-selected-detail"></select>
+  <small id="vpn-selected-detail"></small>
+  <button id="vpn-power"><span class="power-icon" data-icon="power"></span><span id="vpn-power-label">Подключить</span></button>
+  <label class="vpn-mode" for="vpn-scope">Область VPN</label>
+  <select id="vpn-scope" aria-describedby="vpn-scope-status"><option value="browser">Только браузер</option><option value="system">Весь компьютер · TUN</option></select>
+  <small id="vpn-scope-status"></small>
+  <button id="vpn-probe">Проверить соединение</button>
+  <div id="vpn-probe-result" role="status"></div>
+  <details class="connection-footnote"><summary>О перезапуске и правах Windows</summary><p>Подключение и отключение перезапускают LiteRust. Cookies сохраняются, несохранённые формы теряются. TUN запрашивает права администратора. При закрытии LiteRust системный VPN отключается; Windows возвращается к обычной сети. UDP зависит от сервера и протокола.</p></details>
 </div>
 <div id="vpn-import-dialog" hidden role="dialog" aria-modal="true" aria-label="Добавить VPN-серверы">
   <div class="import-sheet"><div class="panel-heading"><h3>Добавить серверы</h3><button id="vpn-close-import" aria-label="Закрыть импорт"><span data-icon="close"></span></button></div>
@@ -1290,7 +1338,13 @@ document.getElementById('set-default-browser').onclick=()=>send('default_browser
 document.getElementById('yandex-security').onclick=()=>{menu.classList.remove('open');send('open_yandex_security');};
 document.getElementById('vpn-toolbar').onclick=()=>window.openPanel(panelName==='vpn'?null:'vpn');
 window.addEventListener('pointerdown',event=>{if(panelName==='vpn'&&!event.target.closest('#vpn,#vpn-toolbar'))window.openPanel(null);});
-window.addEventListener('keydown',event=>{if(panelName==='vpn'&&event.key==='Escape')window.openPanel(null);});
+window.addEventListener('keydown',event=>{
+  if(panelName!=='vpn'||event.key!=='Escape')return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if(!document.getElementById('vpn-import-dialog').hidden)setVpnImport(false);
+  else window.openPanel(null);
+});
 function openGooglePasswords(){
   menu.classList.remove('open');
   send('open_google_passwords');
@@ -1499,6 +1553,7 @@ window.openPanel=name=>{
   if(!name&&current)name=current;
   if(name!=='appearance'&&colorChoice.open)colorChoice.close();
   if(name==='appearance')ensureAppearanceChoices();
+  if(panelName==='vpn'&&name!=='vpn')setVpnImport(false,false);
   panelName=name;closeTabGroupMenu();clearSuggestions();
   if(typeof cancelShortcutRecording==='function')cancelShortcutRecording();
   for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','bookmarks-manager','downloads-manager','workspaces'])document.getElementById(id).hidden=id!==name&&!(name==='vpn'&&id===current);
@@ -1917,7 +1972,7 @@ document.getElementById('bookmark-edit-cancel').onclick=()=>{
   editingBookmark=null;bookmarkEditor.hidden=true;
 };
 syncBookmarkFolders();renderBookmarkList();
-window.addEventListener('keydown',e=>{if(e.key==='Escape'&&['settings','vpn','accounts','tools','print'].some(id=>!document.getElementById(id).hidden))window.openPanel(null);});
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&['settings','accounts','tools','print'].some(id=>!document.getElementById(id).hidden))window.openPanel(null);});
 document.querySelectorAll('.close-panel').forEach(b=>b.onclick=closeCurrentPanel);
 
 document.getElementById('show-settings').onclick=()=>window.openPanel('settings');
@@ -1928,21 +1983,61 @@ document.querySelectorAll('[data-menu]').forEach(b=>b.onclick=()=>document.getEl
 document.getElementById('profile-account').onclick=()=>window.openPanel('accounts');
 document.getElementById('settings-google').onclick=()=>window.openPanel('accounts');
 document.getElementById('google-external').onclick=()=>send('google_account_external');
-let vpnNodesKey='';
+let vpnNodesKey='',vpnDetailsKey='',vpnSelectionKey='';
 function chooseVpnServer(index){document.getElementById('vpn-server').value=String(index);renderServerSelection();}
 function renderServerSelection(){
-  const index=Number(document.getElementById('vpn-server').value)||0;
-  document.querySelectorAll('.server-row').forEach(b=>{b.classList.toggle('selected',Number(b.dataset.index)===index);b.setAttribute('aria-pressed',Number(b.dataset.index)===index);});
-  document.getElementById('vpn-selected-name').textContent=(state.vpn_nodes||[])[index]||'Выберите сервер';
-  document.getElementById('vpn-selected-detail').textContent=(state.vpn_details||[])[index]||'Защищённое подключение';
+  const server=document.getElementById('vpn-server');
+  const index=Number(server.value)||0;
+  const key=JSON.stringify([index,state.vpn_enabled,state.vpn_selected]);
+  if(key===vpnSelectionKey)return;
+  vpnSelectionKey=key;
+  for(const row of document.querySelectorAll('#vpn-server-list .server-row')){
+    const selected=Number(row.dataset.index)===index;
+    row.classList.toggle('selected',selected);
+    row.setAttribute('aria-pressed',selected);
+  }
+  server.title=server.selectedOptions[0]?.textContent||'';
+  const detail=document.getElementById('vpn-selected-detail');
+  detail.hidden=!state.vpn_nodes?.length;
+  detail.textContent=detail.title=state.vpn_details?.[index]||'Защищённое подключение';
   document.getElementById('vpn-power-label').textContent=state.vpn_enabled&&index===(state.vpn_selected||0)?'Отключить':'Подключить';
 }
-function filterVpnServers(){const q=document.getElementById('vpn-search').value.toLocaleLowerCase();let count=0;document.querySelectorAll('.server-row').forEach(b=>{b.hidden=!b.textContent.toLocaleLowerCase().includes(q);if(!b.hidden)count++;});const empty=document.getElementById('vpn-empty');empty.hidden=count>0;empty.textContent=(state.vpn_nodes||[]).length?'Серверы не найдены':'Добавьте ключ или подписку, чтобы выбрать сервер.';}
+function filterVpnServers(){
+  const q=document.getElementById('vpn-search').value.trim().toLocaleLowerCase();
+  let count=0;
+  for(const row of document.querySelectorAll('#vpn-server-list .server-row')){
+    row.hidden=!row.textContent.toLocaleLowerCase().includes(q);
+    if(!row.hidden)count++;
+  }
+  const total=state.vpn_nodes?.length||0;
+  document.getElementById('vpn-count').textContent=q?count+' / '+total:String(total);
+  document.getElementById('vpn-server-list').hidden=!count;
+  const empty=document.getElementById('vpn-empty');
+  empty.hidden=count>0;
+  empty.textContent=total?'Серверы не найдены':'Добавьте ключ или подписку, чтобы выбрать сервер.';
+}
 document.getElementById('vpn-search').oninput=filterVpnServers;
 document.getElementById('vpn-server').onchange=renderServerSelection;
-document.getElementById('vpn-open-import').onclick=()=>{document.getElementById('vpn-import-dialog').hidden=false;document.getElementById('vpn-key').focus();};
-document.getElementById('vpn-close-import').onclick=()=>{document.getElementById('vpn-import-dialog').hidden=true;document.getElementById('vpn-open-import').focus();};
-document.getElementById('vpn-scope').onchange=()=>{state.vpn_system_scope=document.getElementById('vpn-scope').value==='system';if(state.vpn_enabled)applyVpn(true);else send('vpn_scope',{system:state.vpn_system_scope});};
+function setVpnImport(open,restoreFocus=true){
+  const dialog=document.getElementById('vpn-import-dialog');
+  const field=document.getElementById('vpn-key');
+  dialog.hidden=!open;
+  for(const column of document.querySelectorAll('#vpn > .vpn-servers,#vpn > .vpn-connection'))column.inert=open;
+  if(open){
+    dialog.querySelector('.import-sheet').scrollTop=0;
+    (field.disabled?document.getElementById('vpn-close-import'):field).focus({preventScroll:true});
+  }else{
+    field.value='';
+    if(restoreFocus)document.getElementById('vpn-open-import').focus();
+  }
+}
+document.getElementById('vpn-open-import').onclick=()=>setVpnImport(true);
+document.getElementById('vpn-close-import').onclick=()=>setVpnImport(false);
+document.getElementById('vpn-scope').onchange=event=>{
+  const scope=event.target;
+  if(!state.vpn_enabled)send('vpn_scope',{system:scope.value==='system'});
+  else if(!applyVpn(true))scope.value=state.vpn_system_scope?'system':'browser';
+};
 document.getElementById('vpn-power').onclick=()=>applyVpn(!(state.vpn_enabled&&Number(document.getElementById('vpn-server').value)===(state.vpn_selected||0)));
 document.getElementById('vpn-probe').onclick=()=>send('vpn_probe');
 const resourceMode=document.getElementById('resource-mode');
@@ -2011,10 +2106,44 @@ function updateHub(){
   document.getElementById('vpn-description').textContent=enabled?(running?'Движок работает. Доступность сервера зависит от вашего ключа.':'Сайты не переключаются на прямое соединение.'):'Обычное подключение к сети';
   const dot=document.getElementById('vpn-dot');dot.classList.toggle('on',running);dot.classList.toggle('failed',enabled&&!running);
   const nodes=state.vpn_nodes||[],key=JSON.stringify([nodes,state.vpn_selected]);
-  if(key!==vpnNodesKey){vpnNodesKey=key;const select=document.getElementById('vpn-server');select.replaceChildren();if(!nodes.length){const o=document.createElement('option');o.textContent='Сначала импортируйте ключ';select.append(o);}nodes.forEach((name,index)=>{const o=document.createElement('option');o.value=index;o.textContent=name;select.append(o);});select.value=String(state.vpn_selected||0);
-  const list=document.getElementById('vpn-server-list');list.replaceChildren();
-  nodes.forEach((name,index)=>{const row=document.createElement('button');row.className='server-row';row.dataset.index=index;const avatar=document.createElement('span');avatar.className='server-avatar';avatar.innerHTML=window.liteIcon('globe');const copy=document.createElement('span');copy.className='server-copy';const title=document.createElement('strong');title.textContent=name;const detail=document.createElement('small');detail.textContent=(state.vpn_details||[])[index]||'Прокси-сервер';copy.append(title,detail);const arrow=document.createElement('span');arrow.className='server-chevron';arrow.innerHTML=window.liteIcon('chevron');row.append(avatar,copy,arrow);row.onclick=()=>chooseVpnServer(index);list.append(row);});
-  document.getElementById('vpn-count').textContent=nodes.length+' серверов';filterVpnServers();
+  const details=JSON.stringify(state.vpn_details||[]);
+  const select=document.getElementById('vpn-server');
+  const list=document.getElementById('vpn-server-list');
+  if(key!==vpnNodesKey){
+    vpnNodesKey=key;
+    vpnDetailsKey='';
+    select.replaceChildren();
+    list.replaceChildren();
+    select.disabled=!nodes.length;
+    if(!nodes.length)select.add(new Option('Сначала импортируйте ключ','0'));
+    nodes.forEach((name,index)=>{
+      select.add(new Option(name,String(index)));
+      const row=document.createElement('button');
+      row.className='server-row';
+      row.dataset.index=index;
+      row.title=name;
+      const avatar=document.createElement('span');
+      avatar.className='server-avatar';
+      avatar.innerHTML=window.liteIcon('globe');
+      const copy=document.createElement('span');
+      copy.className='server-copy';
+      const title=document.createElement('strong');
+      title.textContent=name;
+      copy.append(title,document.createElement('small'));
+      const arrow=document.createElement('span');
+      arrow.className='server-chevron';
+      arrow.innerHTML=window.liteIcon('chevron');
+      row.append(avatar,copy,arrow);
+      row.onclick=()=>chooseVpnServer(index);
+      list.append(row);
+    });
+    select.value=String(nodes[state.vpn_selected]?state.vpn_selected:0);
+  }
+  if(details!==vpnDetailsKey){
+    vpnDetailsKey=details;
+    vpnSelectionKey='';
+    list.querySelectorAll('small').forEach((el,index)=>{el.textContent=state.vpn_details?.[index]||'Прокси-сервер';});
+    filterVpnServers();
   }
   renderServerSelection();
   document.getElementById('vpn-power').disabled=(!nodes.length&&!enabled)||busy||state.private_mode;
@@ -2026,14 +2155,14 @@ function updateHub(){
   document.getElementById('vpn-import').disabled=enabled||busy||state.private_mode;
   document.getElementById('vpn-import').textContent=busy?'Импортируем…':'Импортировать';
   document.getElementById('vpn-import-note').textContent=enabled?'Для замены списка серверов сначала отключите VPN.':state.private_mode?'Изменяйте ключи в обычном окне.':'Ключи защищены учётной записью Windows. После импорта поле очищается.';
-  document.getElementById('vpn-connect').disabled=!nodes.length||busy||state.private_mode;
-  document.getElementById('vpn-disconnect').disabled=!enabled||busy||state.private_mode;
   document.getElementById('profile-account').title=state.private_mode?'Приватное окно':'Локальный профиль: '+currentLocalProfile().name;
 }
-document.getElementById('vpn-import').onclick=()=>{const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value});field.value='';document.getElementById('vpn-import-dialog').hidden=true;};
-function applyVpn(enabled){if(confirm('Перезапустить LiteRust для изменения VPN? Несохранённые формы будут потеряны. Завершите загрузки и закройте другие окна LiteRust.'))send('vpn_apply',{enabled,system:document.getElementById('vpn-scope').value==='system',selected:Number(document.getElementById('vpn-server').value)||0});}
-document.getElementById('vpn-connect').onclick=()=>applyVpn(true);
-document.getElementById('vpn-disconnect').onclick=()=>applyVpn(false);
+document.getElementById('vpn-import').onclick=()=>{const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value});setVpnImport(false);};
+function applyVpn(enabled){
+  if(!confirm('Перезапустить LiteRust для изменения VPN? Несохранённые формы будут потеряны. Завершите загрузки и закройте другие окна LiteRust.'))return false;
+  send('vpn_apply',{enabled,system:document.getElementById('vpn-scope').value==='system',selected:Number(document.getElementById('vpn-server').value)||0});
+  return true;
+}
 document.getElementById('show-appearance').onclick=()=>setAppearanceOpen(true);
 document.getElementById('close-appearance').onclick=()=>setAppearanceOpen(false);
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!appearance.hidden&&!colorChoice.open)setAppearanceOpen(false);});
