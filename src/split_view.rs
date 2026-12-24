@@ -1,5 +1,8 @@
 //! Window-local selection and geometry for two existing tab WebViews.
-use crate::{layout::Bounds, storage::Tab};
+use crate::{
+    layout::Bounds,
+    storage::{self, Tab},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,18 +56,47 @@ impl SplitView {
         }
     }
 
+    /// Service panels use the toolbar controller, not an independent page WebView.
+    pub fn supports_tab(tab: &Tab) -> bool {
+        storage::service_panel(&tab.url).is_none()
+    }
+
+    fn valid_panes(self, tabs: &[Tab]) -> bool {
+        self.panes[0] != self.panes[1]
+            && self.panes.iter().all(|id| {
+                tabs.iter()
+                    .any(|tab| tab.id == *id && Self::supports_tab(tab))
+            })
+    }
+
     pub fn validate(mut self, tabs: &[Tab], active: &mut usize) -> Option<Self> {
-        if self.panes[0] == self.panes[1]
-            || self
-                .panes
-                .iter()
-                .any(|id| !tabs.iter().any(|tab| tab.id == *id))
-        {
+        if !self.valid_panes(tabs) {
             return None;
         }
         self.resize(self.percent);
         *active = tabs.iter().position(|tab| tab.id == self.tab(self.focus))?;
         Some(self)
+    }
+
+    /// Selecting a standalone service tab exits Split View instead of assigning
+    /// it a blank pane. Normal tab selection still replaces the focused pane.
+    pub fn with_selection(mut self, tabs: &[Tab], tab: u64) -> Option<Self> {
+        self.select(tab);
+        self.valid_panes(tabs).then_some(self)
+    }
+
+    /// An incompatible or duplicate pane choice must not mutate the layout.
+    pub fn choose(&mut self, tabs: &[Tab], pane: Pane, tab: u64) -> Option<usize> {
+        if self.tab(pane.other()) == tab {
+            return None;
+        }
+        let index = tabs
+            .iter()
+            .position(|item| item.id == tab && Self::supports_tab(item))?;
+        let mut next = *self;
+        next.focus = pane;
+        *self = next.with_selection(tabs, tab)?;
+        Some(index)
     }
 
     pub fn tab(self, pane: Pane) -> u64 {
@@ -155,6 +187,58 @@ mod tests {
         assert_eq!(data.tabs[data.active].id, 64);
         data.tabs.pop();
         assert!(data.clean().split.is_none());
+    }
+
+    #[test]
+    fn restored_split_rejects_service_panels_without_webviews() {
+        let data = serde_json::from_str::<BrowserData>(
+            r#"{
+               "tabs":[{"id":1,"url":"literust://settings","title":"Settings"},
+                       {"id":2,"url":"https://page.example/","title":"Page"}],
+               "active":1,
+               "split":{"panes":[1,2],"percent":50,"focus":"second"}
+            }"#,
+        )
+        .unwrap()
+        .clean();
+        assert_eq!(data.tabs.len(), 2);
+        assert!(
+            data.split.is_none(),
+            "A service panel has no independent page WebView"
+        );
+        assert_eq!(data.tabs[data.active].id, 2);
+    }
+
+    #[test]
+    fn selecting_service_exits_split_and_incompatible_choices_leave_it_unchanged() {
+        let mut data = BrowserData {
+            tabs: vec![
+                Tab::web("https://one.example/"),
+                Tab::web("https://two.example/"),
+                Tab::internal(storage::SETTINGS),
+                Tab::internal(storage::HISTORY),
+                Tab::new(),
+            ],
+            ..BrowserData::default()
+        }
+        .clean();
+        let ids = data.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+        let mut split = SplitView::new(ids[0], ids[1]);
+        let original = split;
+        assert!(split.choose(&data.tabs, Pane::Second, ids[2]).is_none());
+        assert!(split.choose(&data.tabs, Pane::Second, ids[0]).is_none());
+        assert_eq!(split, original);
+        assert!(split.with_selection(&data.tabs, ids[2]).is_none());
+        // HISTORY is a page WebView, unlike the service-panel managers.
+        assert_eq!(split.choose(&data.tabs, Pane::Second, ids[3]), Some(3));
+        assert_eq!(split.panes, [ids[0], ids[3]]);
+        assert_eq!(split.focus, Pane::Second);
+        let home = split.with_selection(&data.tabs, ids[4]).unwrap();
+        assert_eq!(home.panes, [ids[0], ids[4]]);
+        // Navigating the active page back/forward to a service panel also exits.
+        data.tabs[3] = Tab::internal(storage::DOWNLOADS);
+        data.tabs[3].id = ids[3];
+        assert!(split.with_selection(&data.tabs, ids[3]).is_none());
     }
 
     #[test]

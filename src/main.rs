@@ -571,6 +571,7 @@ struct TabSummary<'a> {
     group: Option<u32>,
     title: &'a str,
     icon: &'static str,
+    split_eligible: bool,
 }
 
 #[derive(Serialize)]
@@ -1377,6 +1378,7 @@ impl Browser {
                         group: t.group,
                         title,
                         icon,
+                        split_eligible: split_view::SplitView::supports_tab(t),
                     }
                 })
                 .collect(),
@@ -1999,8 +2001,8 @@ impl Browser {
     // position until evicted and reloaded through the same creation path.
     fn show_active(&mut self) {
         let mut active = self.active_id();
-        if let Some(split) = &mut self.data.split {
-            split.select(active);
+        if let Some(split) = self.data.split {
+            self.data.split = split.with_selection(&self.data.tabs, active);
         }
         self.usage_clock = self.usage_clock.saturating_add(1);
         let current_ready = self.ensure_page(active);
@@ -2065,6 +2067,12 @@ impl Browser {
         let id = self.active_id();
         if storage::service_panel(self.current_url()).is_some() {
             self.pages.remove(&id);
+            if self.data.split.take().is_some() {
+                // Back/forward or navigation can convert the visible tab into
+                // a toolbar-only service. Return to standalone layout.
+                self.show_active();
+                return;
+            }
         } else if self.pages.contains_key(&id) {
             self.load_page(id);
         } else {
@@ -2334,13 +2342,13 @@ impl Browser {
         match operation {
             Operation::Open { tab } => {
                 let active = self.active_id();
-                if storage::service_panel(self.current_url()).is_some()
+                if !SplitView::supports_tab(&self.data.tabs[self.data.active])
                     || tab == active
                     || !self
                         .data
                         .tabs
                         .iter()
-                        .any(|item| item.id == tab && storage::service_panel(&item.url).is_none())
+                        .any(|item| item.id == tab && SplitView::supports_tab(item))
                 {
                     return;
                 }
@@ -2357,17 +2365,13 @@ impl Browser {
             }
             Operation::Focus { pane } => self.focus_split_pane(pane),
             Operation::Choose { pane, tab } => {
-                let Some(index) = self.data.tabs.iter().position(|item| item.id == tab) else {
-                    return;
-                };
                 let Some(split) = &mut self.data.split else {
                     return;
                 };
-                if split.tab(pane.other()) == tab {
+                let Some(index) = split.choose(&self.data.tabs, pane, tab) else {
+                    self.sync_toolbar();
                     return;
-                }
-                split.focus = pane;
-                split.select(tab);
+                };
                 self.data.active = index;
                 self.show_active();
                 self.persist();

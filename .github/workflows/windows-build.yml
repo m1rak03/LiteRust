@@ -70,6 +70,10 @@ jobs:
       - run: node tools/test-omnibox.cjs
       - run: node tools/test-library-manager.cjs
       - run: node tools/test-tab-groups.cjs
+      - run: node tools/test-workspaces.cjs
+      - run: node tools/test-split-view.cjs
+      - run: node tools/test-window-tabs.cjs
+      - run: node tools/test-tab-context.cjs
       - run: node tools/test-settings.cjs
       - run: node tools/test-home-editor.cjs
       - run: node tools/test-visual-regressions.cjs

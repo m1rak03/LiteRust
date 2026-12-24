@@ -53,9 +53,11 @@ pub(crate) fn validate_tabs(
     groups: &mut TabGroups,
     split: &mut Option<SplitView>,
 ) {
-    clean_tabs(tabs, active);
+    let stable = clean_tabs(tabs, active);
     groups.clean(tabs, active);
-    *split = split.and_then(|value| value.validate(tabs, active));
+    *split = split
+        .filter(|value| value.panes.iter().all(|id| stable.contains(id)))
+        .and_then(|value| value.validate(tabs, active));
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -274,6 +276,113 @@ mod tests {
                 .tabs[0]
                 .url,
             "https://study.example/"
+        );
+    }
+
+    #[test]
+    fn cleaning_must_not_rebind_split_to_repaired_unrelated_ids() {
+        let data = serde_json::from_str::<BrowserData>(
+            r#"{
+                "tabs":[{"id":1,"url":"javascript:bad","title":"Removed invalid page"},
+                        {"id":2,"url":"https://peer.example/","title":"Peer"},
+                        {"url":"https://legacy.example/","title":"Legacy page"}],
+                "active":1,
+                "split":{"panes":[1,2],"percent":50,"focus":"first"}
+            }"#,
+        )
+        .unwrap()
+        .clean();
+        assert_eq!(data.tabs.len(), 2);
+        assert_eq!(data.tabs[0].id, 2);
+        assert_eq!(data.tabs[1].id, 1);
+        assert!(
+            data.split.is_none(),
+            "The old pane must not be assigned to the unrelated legacy page"
+        );
+        assert_eq!(data.tabs[data.active].url, "https://peer.example/");
+    }
+
+    #[test]
+    fn discarded_duplicate_ids_invalidate_only_ambiguous_panes() {
+        let data = serde_json::from_str::<BrowserData>(
+            r#"{
+                "tabs":[{"id":7,"url":"javascript:bad","title":"Removed"},
+                        {"id":7,"url":"https://survivor.example/","title":"Survivor"},
+                        {"id":8,"url":"https://peer.example/","title":"Peer"}],
+                "active":2,
+                "split":{"panes":[7,8],"percent":60,"focus":"first"}
+            }"#,
+        )
+        .unwrap()
+        .clean();
+        assert_eq!(data.tabs.len(), 2);
+        assert!(
+            data.split.is_none(),
+            "An ID was ambiguous before filtering invalid URLs"
+        );
+        assert_eq!(data.tabs[data.active].id, 8);
+
+        let mut tabs = (1..=crate::storage::MAX_TABS as u64)
+            .map(|id| {
+                let mut tab = Tab::web(&format!("https://tabs.example/{id}"));
+                tab.id = id;
+                tab
+            })
+            .collect::<Vec<_>>();
+        let mut duplicate = Tab::web("https://truncated.example/");
+        duplicate.id = 1;
+        tabs.push(duplicate);
+        let data = BrowserData {
+            tabs,
+            active: 1,
+            split: Some(SplitView::new(1, 2)),
+            ..BrowserData::default()
+        }
+        .clean();
+        assert_eq!(data.tabs.len(), crate::storage::MAX_TABS);
+        assert!(
+            data.split.is_none(),
+            "An ID was ambiguous before truncating the session"
+        );
+        assert_eq!(data.tabs[data.active].id, 2);
+
+        let mut unrelated = serde_json::from_str::<TabSession>(
+            r#"{
+                "tabs":[{"id":1,"url":"https://first.example/","title":"First"},
+                        {"id":2,"url":"https://second.example/","title":"Second"},
+                        {"id":7,"url":"https://third.example/","title":"Third"},
+                        {"id":7,"url":"https://fourth.example/","title":"Fourth"}],
+                "split":{"panes":[1,2],"percent":60,"focus":"second"}
+            }"#,
+        )
+        .unwrap();
+        unrelated.clean();
+        assert_eq!(unrelated.tabs.len(), 4);
+        assert_eq!(unrelated.split.unwrap().panes, [1, 2]);
+        assert_eq!(unrelated.tabs[unrelated.active].id, 2);
+    }
+
+    #[test]
+    fn detached_session_drops_ambiguous_split_but_keeps_tabs_and_selection() {
+        let mut session = serde_json::from_str::<TabSession>(
+            r#"{
+                "tabs":[{"id":7,"url":"https://first.example/","title":"First"},
+                        {"id":7,"url":"https://selected.example/","title":"Selected"},
+                        {"id":8,"url":"https://peer.example/","title":"Peer"}],
+                "active":1,
+                "split":{"panes":[7,8],"percent":60,"focus":"first"}
+            }"#,
+        )
+        .unwrap();
+        session.clean();
+        assert_eq!(session.tabs.len(), 3);
+        assert_eq!(session.tabs[0].id, 7);
+        assert_ne!(session.tabs[1].id, 7);
+        assert_eq!(session.tabs[2].id, 8);
+        assert!(session.split.is_none());
+        assert_eq!(
+            session.tabs[session.active].url,
+            "https://selected.example/"
         );
     }
 

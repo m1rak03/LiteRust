@@ -863,6 +863,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         return Err("Closing VPN changed tabs or kept the toolbar clipped");
                     }
                     check_bookmarks_and_reopen(&mut browser)?;
+                    check_split_service_panel(&mut browser)?;
                 }
                 _ => return Ok(false),
             }
@@ -896,6 +897,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         "PASS: Settings reuse, switch, closure and home WebView retention on recolor"
     )?;
     writeln!(log,"PASS: separate native WebViews, navigation, scroll, resize, layout, swap, closure and group state")?;
+    writeln!(log, "PASS: service tabs never appear in Split View; direct selection and Back/Forward retain standalone tab identity")?;
     writeln!(log, "PASS: workspace switching retained the original WebViews, selection, groups, Split View and display preferences")?;
     writeln!(
         log,
@@ -963,6 +965,110 @@ fn check_bookmarks_and_reopen(browser: &mut super::Browser) -> Result<(), &'stat
         || browser.closed_tabs[&workspace] != pending[..pending.len() - 1]
     {
         return Err("Restore after freeing space did not consume exactly the newest entry");
+    }
+    Ok(())
+}
+
+/// Use two existing synthetic web tabs after the original Split and resource
+/// fixture has finished. Prefer live controllers, but let normal Select/Open
+/// restore an evicted page. Do not rely on asynchronous document loading.
+fn check_split_service_panel(browser: &mut super::Browser) -> Result<(), &'static str> {
+    use super::UiCommand;
+    use literust_browser::{
+        split_view::{Operation, Pane, SplitView},
+        storage::BOOKMARKS,
+    };
+    let service = browser.active_id();
+    if browser.current_url() != BOOKMARKS {
+        return Err("Expected the restored bookmark manager fixture");
+    }
+    let mut candidates = browser
+        .data
+        .tabs
+        .iter()
+        .filter(|tab| super::valid_web_url(&tab.url) && SplitView::supports_tab(tab))
+        .map(|tab| tab.id)
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|id| !browser.pages.contains_key(id));
+    let first = *candidates
+        .first()
+        .ok_or("Missing first split fixture tab")?;
+    let second = *candidates
+        .get(1)
+        .ok_or("Missing second split fixture tab")?;
+    let ids = browser
+        .data
+        .tabs
+        .iter()
+        .map(|tab| tab.id)
+        .collect::<Vec<_>>();
+    let select = |browser: &mut super::Browser, id| -> Result<(), &'static str> {
+        let index = browser
+            .data
+            .tabs
+            .iter()
+            .position(|tab| tab.id == id)
+            .ok_or("Missing service split fixture tab")?;
+        browser.handle(UiCommand::SelectTab {
+            index,
+            tab_id: Some(id),
+        });
+        if browser.active_id() != id {
+            return Err("Selecting the split fixture tab failed");
+        }
+        Ok(())
+    };
+    browser.run_split(Operation::Open { tab: first });
+    if browser.data.split.is_some() {
+        return Err("Opening Split View alongside an active service created a pane");
+    }
+    select(browser, first)?;
+    browser.run_split(Operation::Open { tab: second });
+    let before = browser
+        .data
+        .split
+        .ok_or("Expected a two-page split fixture")?;
+    browser.run_split(Operation::Choose {
+        pane: Pane::Second,
+        tab: service,
+    });
+    if browser.data.split != Some(before) || browser.active_id() != first {
+        return Err("Choosing a service tab mutated Split View");
+    }
+    select(browser, service)?;
+    if browser.data.split.is_some() || browser.pages.contains_key(&service) {
+        return Err("Selecting a service tab left Split View or created a page controller");
+    }
+    select(browser, first)?;
+    browser.run_split(Operation::Open { tab: second });
+    if browser.data.split.is_none() {
+        return Err("Failed to restore the normal split fixture");
+    }
+    let original_url = browser.current_url().to_owned();
+    browser.data.tabs[browser.data.active]
+        .back
+        .push(BOOKMARKS.into());
+    browser.handle(UiCommand::Back);
+    if browser.data.split.is_some()
+        || browser.current_url() != BOOKMARKS
+        || browser.active_id() != first
+        || browser.pages.contains_key(&first)
+    {
+        return Err("Navigating back to a service page did not exit Split View");
+    }
+    browser.handle(UiCommand::Forward);
+    if browser.data.split.is_some()
+        || browser.current_url() != original_url
+        || browser.active_id() != first
+        || !browser.pages.contains_key(&first)
+        || !browser
+            .data
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .eq(ids.iter().copied())
+    {
+        return Err("Forward navigation changed tab identity or created an invalid split");
     }
     Ok(())
 }
