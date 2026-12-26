@@ -32,7 +32,7 @@ async function run() {
         stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
       });
       child.stderr.on('data', data => { stderr += data; });
-      const timeout = setTimeout(() => child.kill(), 50000);
+      const timeout = setTimeout(() => child.kill(), 55000);
       try {
         const [exitCode] = await once(child, 'close');
         const reportPath = path.join(fixture, 'results.log');
@@ -54,6 +54,8 @@ async function run() {
         assert.match(report, /PASS: clearing History refreshes the unfocused Split pane and preserves the peer site/);
         assert.match(report, /PASS: customization preserves visible Split and background home drafts/);
         assert.match(report, /PASS: stale Home commands cannot mutate the current document/);
+        assert.match(report, /PASS: current Home links open Appearance and Accounts; queued links cannot change the replacement tab or document/);
+        assert.match(report, /PASS: a parked print or download blocks last-tab close without losing the current tab/);
         assert.match(report, /PASS: workspace switching retained the original WebViews/);
         assert.match(report, /PASS: note editing and page links, native selection capture, and native Save As HTML/);
         assert.match(report, /PASS: process metrics, edited and pinned tab protection, manual release and scroll restoration/);

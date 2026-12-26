@@ -331,11 +331,7 @@ enum UiCommand {
     DownloadFolder {
         id: u64,
     },
-    BookmarkUpdate {
-        url: String,
-        title: String,
-        folder: Option<String>,
-    },
+    BookmarkUpdate(storage::BookmarkEdit),
     BookmarkRemove {
         url: String,
     },
@@ -437,11 +433,6 @@ enum AppEvent {
     PdfFinished {
         path: PathBuf,
         success: bool,
-    },
-    NewTabAppearance {
-        tab_id: u64,
-        generation: u64,
-        accounts: bool,
     },
     #[cfg(windows)]
     PageFocused {
@@ -1890,10 +1881,15 @@ impl Browser {
                         "literust://appearance" | "literust://accounts"
                     )
                 {
-                    let _ = internal_proxy.send_event(AppEvent::NewTabAppearance {
+                    let _ = internal_proxy.send_event(AppEvent::InternalCommand {
                         tab_id,
                         generation,
-                        accounts: url == "literust://accounts",
+                        navigation_serial: internal_navigation_serial.get(),
+                        command: if url == storage::ACCOUNTS {
+                            UiCommand::ShowAccounts
+                        } else {
+                            UiCommand::ShowAppearance
+                        },
                     });
                     return false;
                 }
@@ -3361,7 +3357,14 @@ impl Browser {
                     return;
                 }
                 let closed_id = self.data.tabs[index].id;
-                if self.pages.get(&closed_id).is_some_and(LivePage::busy) {
+                // Closing the last tab also closes this window. Check parked
+                // workspaces before changing either the tab or its undo history.
+                let busy = if self.data.tabs.len() == 1 {
+                    self.pages.values().any(LivePage::busy)
+                } else {
+                    self.pages.get(&closed_id).is_some_and(LivePage::busy)
+                };
+                if busy {
                     self.notice_localized("Завершите печать или загрузку перед закрытием вкладки.");
                     return;
                 }
@@ -3464,9 +3467,9 @@ impl Browser {
                 #[cfg(not(windows))]
                 let _ = id;
             }
-            UiCommand::BookmarkUpdate { url, title, folder } => {
+            UiCommand::BookmarkUpdate(edit) => {
                 if !self.private_mode {
-                    if !self.data.update_bookmark(&url, &title, folder) {
+                    if !self.data.update_bookmark(edit) {
                         self.notice_localized("Закладка или папка недоступна.");
                     }
                     self.persist();
@@ -5089,25 +5092,6 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                         }
                     }
                 }
-            }
-        }
-        AppEvent::NewTabAppearance {
-            tab_id,
-            generation,
-            accounts,
-        } => {
-            if browser.matching_view(tab_id, generation)
-                && browser
-                    .data
-                    .tabs
-                    .iter()
-                    .any(|t| t.id == tab_id && t.url == NEW_TAB)
-            {
-                browser.handle(if accounts {
-                    UiCommand::ShowAccounts
-                } else {
-                    UiCommand::ShowSettings
-                });
             }
         }
         AppEvent::TranslationSelected {

@@ -362,6 +362,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     // 0 = not ready, -1 = callback outstanding, 1 = draft seeded,
     // 2 = draft still visible, -2 = regression.
     let refresh_probe = Arc::new(AtomicI32::new(0));
+    let link_panel = Arc::new(AtomicI32::new(0));
     let mut pdf_result = None;
     let pdf_path = root.join("fixture-print.pdf");
     let renderer_continued = Arc::new(AtomicI32::new(0));
@@ -378,7 +379,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     events.run_return(|event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
-        if started.elapsed() >= Duration::from_secs(40) {
+        if started.elapsed() >= Duration::from_secs(45) {
             *flow = ControlFlow::Exit;
             return;
         }
@@ -553,6 +554,27 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         .workspace
                         .current
                         .ok_or("Active workspace missing")?;
+                    // Closing this workspace's only tab requests a window close.
+                    // A parked operation must veto *before* dropping the current
+                    // Home controller or adding a phantom recovery entry.
+                    let sole = browser.active_id();
+                    let generation = browser.pages.get(&sole).ok_or("Sole workspace page missing")?.generation;
+                    let closed = browser.closed_tabs.get(&active).cloned();
+                    for print in [true, false] {
+                        let parked = browser.pages.get(&ids[0]).ok_or("Parked page missing")?;
+                        parked.printing.set(print);
+                        parked.downloads.set(usize::from(!print));
+                        browser.handle(UiCommand::CloseTab { index: 0, tab_id: Some(sole) });
+                        let parked = browser.pages.get(&ids[0]).ok_or("Parked operation was discarded")?;
+                        parked.printing.set(false);
+                        parked.downloads.set(0);
+                        if browser.close_requested || browser.active_id() != sole
+                            || browser.pages.get(&sole).is_none_or(|page| page.generation != generation)
+                            || browser.closed_tabs.get(&active) != closed.as_ref()
+                        {
+                            return Err("Blocked last-tab close changed the tab, controller, or recovery stack");
+                        }
+                    }
                     if !browser.data.workspaces.update(
                         active,
                         "Named fixture",
@@ -983,7 +1005,44 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         return Err("Unpinning did not release only the background controller while preserving its tab");
                     }
                 }
-                39 => {
+                39 | 41 if browser.active_id() == refresh_home && !browser.appearance_open => {
+                    // Follow the actual anchors through WebView2's navigation callback,
+                    // not a toolbar command or a synthetic click destination.
+                    let selector = if stage == 39 { ".customize" } else { ".sign-in" };
+                    browser.pages.get(&refresh_home).ok_or("Missing source Home for link")?.view
+                        .evaluate_script(&format!("document.querySelector('{selector}').click()"))
+                        .map_err(|_| "Could not click the Home service link")?;
+                }
+                40 | 42 if browser.appearance_open => {
+                    let (url, panel) = if stage == 40 {
+                        (literust_browser::storage::APPEARANCE, "appearance")
+                    } else {
+                        (literust_browser::storage::ACCOUNTS, "accounts")
+                    };
+                    if browser.current_url() != url {
+                        return Err("Home service link opened a different destination");
+                    }
+                    // These panels report only open:true, not their name, to
+                    // Rust. Verify the actual visible panel in the toolbar DOM.
+                    match link_panel.load(Ordering::Relaxed) {
+                        0 => {
+                            link_panel.store(-1, Ordering::Relaxed);
+                            let result = link_panel.clone();
+                            browser.toolbar.evaluate_script_with_callback(
+                                &format!("document.getElementById('{panel}')?.hidden === false"),
+                                move |json| result.store(if json.trim() == "true" { 1 } else { 2 }, Ordering::Relaxed),
+                            ).map_err(|_| "Could not inspect the Home link destination")?;
+                            return Ok(false);
+                        }
+                        -1 => return Ok(false),
+                        1 => link_panel.store(0, Ordering::Relaxed),
+                        _ => return Err("Home service link did not expose its panel"),
+                    }
+                    let index = browser.data.tabs.iter().position(|tab| tab.id == refresh_home)
+                        .ok_or("Home service link discarded its source tab")?;
+                    browser.handle(UiCommand::SelectTab { index, tab_id: Some(refresh_home) });
+                }
+                43 if browser.active_id() == refresh_home && !browser.appearance_open => {
                     if !private_mode {
                         check_peer_vpn_restart(&browser, target)?;
                     }
@@ -997,7 +1056,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = writeln!(log, "phase {stage}: true");
                 stage += 1;
                 since = Instant::now();
-                if stage == 40 {
+                if stage == 44 {
                     result = Ok(());
                     *flow = ControlFlow::Exit;
                 }
@@ -1032,6 +1091,11 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         log,
         "PASS: stale Home commands cannot mutate the current document"
+    )?;
+    writeln!(log, "PASS: current Home links open Appearance and Accounts; queued links cannot change the replacement tab or document")?;
+    writeln!(
+        log,
+        "PASS: a parked print or download blocks last-tab close without losing the current tab"
     )?;
     writeln!(log, "PASS: workspace switching retained the original WebViews, selection, groups, Split View and display preferences")?;
     writeln!(
@@ -1325,6 +1389,28 @@ fn check_stale_home_commands(browser: &mut super::Browser, id: u64) -> Result<()
     if !loopback.starts_with("http://127.0.0.1:") {
         return Err("Missing isolated loopback destination for stale Home fixture");
     }
+    let peer = browser.active_id();
+    let parked = browser
+        .pages
+        .get(&id)
+        .ok_or("Background Home link fixture missing")?;
+    let parked_key = (parked.generation, parked.navigation_serial.get());
+    if peer == id {
+        return Err("Expected the active peer of a background Home");
+    }
+    // A link clicked just before switching to the peer must not steal focus.
+    dispatch_browser_event(
+        browser,
+        AppEvent::InternalCommand {
+            tab_id: id,
+            generation: parked_key.0,
+            navigation_serial: parked_key.1,
+            command: UiCommand::ShowAccounts,
+        },
+    );
+    if browser.active_id() != peer || browser.current_url() != loopback {
+        return Err("A queued profile link from the old tab stole focus");
+    }
     let index = browser
         .data
         .tabs
@@ -1348,6 +1434,18 @@ fn check_stale_home_commands(browser: &mut super::Browser, id: u64) -> Result<()
     let generation = page.generation;
     let serial = page.navigation_serial.get();
     let stale = serial.wrapping_sub(1);
+    dispatch_browser_event(
+        browser,
+        AppEvent::InternalCommand {
+            tab_id: id,
+            generation,
+            navigation_serial: stale,
+            command: UiCommand::ShowAppearance,
+        },
+    );
+    if browser.active_id() != id || browser.current_url() != super::NEW_TAB {
+        return Err("An appearance link from a replaced Home opened a panel");
+    }
     let before = literust_browser::home::script_json(&browser.data.active_home());
     let before_changed = browser.shared_home_changed;
     let value = literust_browser::home::Dashboard {

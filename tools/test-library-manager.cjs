@@ -68,7 +68,7 @@ async function run() {
     await page.locator('#bookmark-destination').selectOption('');
     await page.locator('#bookmark-editor button[type=submit]').click();
     assert.deepEqual(await page.evaluate(() => sent.at(-1)),
-      { action: 'bookmark_update', url: 'https://example.com/beta', title: 'Edited', folder: null });
+      { action: 'bookmark_update', url: 'https://example.com/beta', title: 'Edited', folder: null, fields: ['title','folder'] });
     await page.locator('#bookmark-folder-delete').click();
     assert.deepEqual(await page.evaluate(() => sent.at(-1)), { action: 'bookmark_folder', previous: 'Work' });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

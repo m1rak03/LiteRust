@@ -148,9 +148,26 @@ pub fn parse_link(input: &str) -> Result<Node> {
             .filter(|n| *n > 0 && *n <= 65535)
             .ok_or("Некорректный порт")?;
         let mut transport = Url::parse("vmess://placeholder:443").unwrap();
-        transport
-            .set_host(Some(host))
-            .map_err(|_| "Некорректный адрес VMess")?;
+        // VMess JSON stores a host, not a URL authority. Passing a bare IPv6
+        // literal to set_host() can truncate it at its first colon.
+        let host = if host.contains(':') {
+            let literal = host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .unwrap_or(host);
+            let ip = literal
+                .parse::<std::net::Ipv6Addr>()
+                .map_err(|_| "Некорректный адрес VMess")?;
+            transport
+                .set_ip_host(ip.into())
+                .map_err(|_| "Некорректный адрес VMess")?;
+            literal
+        } else {
+            transport
+                .set_host(Some(host))
+                .map_err(|_| "Некорректный адрес VMess")?;
+            host
+        };
         {
             let mut q = transport.query_pairs_mut();
             q.append_pair(
@@ -298,6 +315,11 @@ fn safe_subscription_target(url: &Url) -> bool {
 }
 
 fn subscription_url(text: &str, kind: ImportKind) -> Option<Url> {
+    // URL parsing discards newlines and tabs. Only one intact URL can be a
+    // subscription; a pasted list must stay in the local key parser.
+    if text.chars().any(char::is_control) {
+        return None;
+    }
     Url::parse(text).ok().filter(|u| {
         safe_subscription_target(u)
             && (kind == ImportKind::Subscription || u.port().is_none() || u.path() != "/")
@@ -639,6 +661,26 @@ mod tests {
         }
     }
     #[test]
+    fn vmess_ipv6_keeps_dial_tls_and_websocket_host_forms_distinct() {
+        for (address, expected) in [
+            ("2001:db8::20", "2001:db8::20"),
+            ("[2001:db8::20]", "2001:db8::20"),
+            ("::1", "::1"),
+        ] {
+            let value = json!({"add":address, "port":443, "id":ID, "net":"ws", "tls":"tls"});
+            let link = format!("vmess://{}", STANDARD.encode(value.to_string()));
+            let nodes = import_with_kind(&link, None, ImportKind::Keys).unwrap();
+            let out = &nodes[0].outbound;
+            assert_eq!(out["settings"]["vnext"][0]["address"], expected);
+            assert_eq!(out["streamSettings"]["tlsSettings"]["serverName"], expected);
+            assert_eq!(
+                out["streamSettings"]["wsSettings"]["host"],
+                format!("[{expected}]")
+            );
+        }
+    }
+
+    #[test]
     fn protocols_and_transports() {
         for link in [
             format!("vless://{ID}@example.com:443?security=tls&type=ws&path=%2Fsocket"),
@@ -668,6 +710,24 @@ mod tests {
             assert!(parse_link(link).is_err());
         }
     }
+    #[test]
+    fn multiline_proxy_list_is_not_a_subscription_target() {
+        for separator in ["\n", "\r\n"] {
+            let text = format!(
+                "https://first.example.test:8443/{separator}socks5://second.example.test:1080"
+            );
+            // Assert the network-free dispatch boundary before exercising Auto.
+            assert!(subscription_url(&text, ImportKind::Auto).is_none());
+            assert!(subscription_url(&text, ImportKind::Subscription).is_none());
+            assert!(import_with_kind(&text, None, ImportKind::Subscription).is_err());
+            let nodes = import_with_kind(&text, None, ImportKind::Auto).unwrap();
+            assert_eq!(nodes.len(), 2);
+            assert_eq!(nodes[0].outbound["protocol"], "http");
+            assert_eq!(nodes[1].outbound["protocol"], "socks");
+        }
+        assert!(subscription_url("https://first.example.test/list", ImportKind::Auto).is_some());
+    }
+
     #[test]
     fn subscriptions_and_limits() {
         let list = "socks5://example.com:1080\nhttp://example.com:8080";

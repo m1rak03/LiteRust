@@ -457,10 +457,15 @@ impl Catalog {
         let _lock = lock_catalog(base)?;
         let archived = archived_root(base, id)?;
         let (previous, source) = Self::read_snapshot(base)?;
-        let primary_has_id = Self::read_file(&base.join("profiles.json"))
-            .is_ok_and(|catalog| catalog.profiles.iter().any(|p| p.id == id));
-        let backup_has_id = Self::read_file(&base.join("profiles.json.bak"))
-            .is_ok_and(|catalog| catalog.profiles.iter().any(|p| p.id == id));
+        // An I/O error does not establish that an old reference is absent.
+        // Keep the archive intact until both catalogues can be checked.
+        let references_id = |name| match Self::read_file(&base.join(name)) {
+            Ok(catalog) => Ok(catalog.profiles.iter().any(|p| p.id == id)),
+            Err(error) if profile::can_try_backup(&error) => Ok(false),
+            Err(error) => Err(error),
+        };
+        let primary_has_id = references_id("profiles.json")?;
+        let backup_has_id = references_id("profiles.json.bak")?;
         if primary_has_id || backup_has_id {
             // Clear older references first, or recovery could resurrect an empty profile.
             let bytes = encode(&previous)?;
@@ -677,6 +682,57 @@ mod tests {
         fs::write(&ready, b"damaged again").unwrap();
         assert!(Catalog::recover(&base).is_err());
         assert_eq!(fs::read(ready).unwrap(), b"damaged again");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn purge_requires_readable_recovery_catalogue_before_removing_archive() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "Archived fixture").unwrap();
+        let id = &created.profiles[1].id;
+        Catalog::delete(&base, id, "main").unwrap();
+        let archive = archived_root(&base, id).unwrap();
+        let marker = archive.join("synthetic-marker");
+        fs::write(&marker, b"must remain available to retry").unwrap();
+        let backup = base.join("profiles.json.bak");
+        assert!(Catalog::read_file(&backup)
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|p| &p.id == id));
+
+        // Portable stand-in for a temporarily unreadable backup, retaining its
+        // exact original bytes until it can be read again.
+        let holding = base.join("fixture-held-backup");
+        fs::rename(&backup, &holding).unwrap();
+        fs::create_dir(&backup).unwrap();
+        let first_attempt = Catalog::purge(&base, id);
+        fs::remove_dir(&backup).unwrap();
+        fs::rename(&holding, &backup).unwrap();
+
+        // With the catalogue temporarily unavailable a purge must not claim
+        // success, delete the payload, or leave an ID which can reappear later.
+        if first_attempt.is_ok() {
+            fs::write(base.join("profiles.json"), b"damaged fixture").unwrap();
+            assert!(
+                !Catalog::recover(&base)
+                    .unwrap()
+                    .profiles
+                    .iter()
+                    .any(|p| &p.id == id),
+                "recovery resurrected a permanently purged profile without its files"
+            );
+        }
+        assert!(first_attempt.is_err());
+        assert_eq!(fs::read(marker).unwrap(), b"must remain available to retry");
+        Catalog::purge(&base, id).unwrap();
+        assert!(!archive.exists());
+        fs::write(base.join("profiles.json"), b"damaged fixture").unwrap();
+        assert!(!Catalog::recover(&base)
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|p| &p.id == id));
         fs::remove_dir_all(base).unwrap();
     }
 

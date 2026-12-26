@@ -111,7 +111,7 @@ function applyHomeLayout(){
 }
 let lastClockMode='';
 const widgetControls=new Map();
-function renderHomeControls(){
+function renderHomeControls(syncFocusedText=false){
   editToggle.setAttribute('aria-expanded',String(homeEditing));
   const visibility=document.getElementById('home-widgets');
   const select=document.getElementById('home-selected');
@@ -141,13 +141,20 @@ function renderHomeControls(){
   select.value=homeSelected;
   for(const [id,value] of [['home-title',homeState.title_text],['home-subtitle',homeState.subtitle_text]]){
     const input=document.getElementById(id);
-    if(document.activeElement!==input&&input.value!==value)input.value=value;
+    if((syncFocusedText||document.activeElement!==input)&&input.value!==value)input.value=value;
   }
 }
 function selectHomeWidget(id){homeSelected=id;document.getElementById('home-selected').value=id;applyHomeLayout();}
 function changeHome(fn){homeUndo.push(cloneHome(homeState));if(homeUndo.length>20)homeUndo.shift();fn();applyHomeLayout();renderHomeControls();homeStatus('Есть изменения. Нажмите «Сохранить».');}
+// Text fields commit on change/blur to keep Undo at one entry per edit.
+function pendingHomeText(){
+  const input=document.activeElement;
+  return (input?.id==='home-title'&&input.value!==homeState.title_text)
+    ||(input?.id==='home-subtitle'&&input.value!==homeState.subtitle_text);
+}
+for(const id of ['home-title','home-subtitle'])document.getElementById(id).oninput=updateDiscardButton;
 function updateDiscardButton(){
-  document.getElementById('home-discard').disabled=sameHome(homeState,homeSynced);
+  document.getElementById('home-discard').disabled=!pendingHomeText()&&sameHome(homeState,homeSynced);
 }
 function discardHomeDraft(){
   homeState=cloneHome(homeSynced);
@@ -157,20 +164,24 @@ function discardHomeDraft(){
   editToggle.focus();
 }
 window.homeSync=(value,persisted=false)=>{
+  // Opening or focusing the editor is not itself a draft. Follow a peer
+  // save unless a local edit (including an uncommitted field/drag) exists.
+  const follow=!homeEditing||(!pendingHomeText()&&!homeDrag&&!tileDrag
+    &&!document.querySelector('.widget-resize:active,#home-span:active')&&sameHome(homeState,homeSynced));
   homeSynced=cloneHome(value);
-  if(!homeEditing&&!sameHome(value,homeState)){
+  if(follow&&!sameHome(value,homeState)){
     rebaseOpenTile(value.tiles);
     homeState=cloneHome(value);
     // Undo snapshots from a replaced dashboard cannot safely undo a peer's
     // authoritative changes. A matching save acknowledgement keeps Undo.
     homeUndo=[];
-    applyHomeLayout();renderHomeTiles();renderHomeControls();
+    applyHomeLayout();renderHomeTiles();renderHomeControls(true);
     if(!tileDialog.hidden)updateTileDialogGuard();
   }
   updateDiscardButton();
   // Acknowledging a previous save or a different window must not claim that
   // a newer, still diverging draft was saved.
-  homeStatus(homeEditing&&!sameHome(value,homeState)
+  homeStatus(homeEditing&&(pendingHomeText()||!sameHome(value,homeState))
     ?'Черновик отличается от состояния профиля. Сохраните или отмените несохранённые изменения.'
     :persisted?'Сохранено в локальном профиле.':'Применено в текущем окне.');
 };

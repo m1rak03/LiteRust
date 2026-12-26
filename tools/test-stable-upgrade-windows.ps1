@@ -1,10 +1,11 @@
 # Real installer upgrade/reinstall/uninstall gate on disposable GitHub Windows runners.
-# The historical .16 upgrade must have finished first; never operate on a live user profile.
+# The historical .16 upgrade (or the .19 fixture before -Alpha9) must have finished first; never operate on a live user profile.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$CandidateExecutable,
-    [Parameter(Mandatory)][string]$ExpectedVersion
+    [Parameter(Mandatory)][string]$ExpectedVersion,
+    [switch]$Alpha9
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
@@ -19,17 +20,19 @@ $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
 $profile = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser'
 $profileFile = Join-Path $profile 'browser-data.json'
 $marker = Join-Path $profile 'upgrade-marker.txt'
+$previousMarker = if ($Alpha9) { 'stable-0.19-fixture' } else { 'preserve-profile' }
+$fixtureMarker = if ($Alpha9) { 'alpha.9-fixture' } else { 'stable-0.19-fixture' }
 $log = Join-Path $profile 'diagnostics\startup.log'
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust'
 $desktop = [Environment]::GetFolderPath('Desktop')
 $programs = [Environment]::GetFolderPath('Programs')
 if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
-    (Get-Content -LiteralPath $marker -Raw).Trim() -cne 'preserve-profile' -or
+    (Get-Content -LiteralPath $marker -Raw).Trim() -cne $previousMarker -or
     (Test-Path -LiteralPath (Join-Path $folder 'literust-browser.exe')) -or
     (Test-Path -LiteralPath (Join-Path $desktop 'LiteRust.lnk')) -or
     (Test-Path -LiteralPath (Join-Path $programs 'LiteRust\LiteRust.lnk')) -or
     (Test-Path -LiteralPath $registry)) {
-    throw 'Historical synthetic upgrade/uninstall did not finish; refusing to move a profile'
+    throw 'Previous synthetic upgrade/uninstall did not finish; refusing to move a profile'
 }
 $fixtureId = [Guid]::NewGuid().ToString('N')
 $caseRoot = Join-Path $env:RUNNER_TEMP ('literust-stable-upgrade-' + $fixtureId)
@@ -39,14 +42,21 @@ New-Item -ItemType Directory -Path $caseRoot | Out-Null
 $legacyProfile = Join-Path $env:LOCALAPPDATA ('LiteRustBrowser-historical-' + $fixtureId)
 [IO.Directory]::Move($profile, $legacyProfile)
 $legacyMarker = Join-Path $legacyProfile 'upgrade-marker.txt'
-if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne 'preserve-profile') {
+if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne $previousMarker) {
     throw 'Historical fixture preservation failed'
 }
 
-# Pinned public v0.19.0 stable payload (not "latest" and not an alpha).
-$stableVersion = '0.19.0'
+# Pin both published payloads. Never choose "latest" or an arbitrary version.
+$stableVersion = if ($Alpha9) { '0.20.0-alpha.9' } else { '0.19.0' }
+$fixturePreference = if ($Alpha9) { 'bing' } else { 'duckduckgo' }
+$fixtureBookmarkTitle = "Upgrade $stableVersion bookmark"
+$fixtureHistoryTitle = "Upgrade $stableVersion history"
 $stableName = "LiteRust-$stableVersion-Setup-x64.exe"
-$stableSha = 'bb2a545a3f63469d827c227427ef95e1af7c799d168b38df7687b4649a0e2491'
+$stableSha = if ($Alpha9) {
+    'ff0aee16d8f254379d13653a07d8d1d8085cf4664b84547b023b5559cb84a2eb'
+} else {
+    'bb2a545a3f63469d827c227427ef95e1af7c799d168b38df7687b4649a0e2491'
+}
 & gh release download "v$stableVersion" --repo $env:GITHUB_REPOSITORY --pattern $stableName --dir $caseRoot
 if ($LASTEXITCODE -ne 0) { throw 'Stable installer download failed' }
 $stableInstaller = Join-Path $caseRoot $stableName
@@ -91,10 +101,10 @@ function Assert-FixtureProfile {
         [byte[]]$bytes[$magic.Length..($bytes.Length-1)], $null,
         [Security.Cryptography.DataProtectionScope]::CurrentUser)
     $saved = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
-    if ($saved.search_engine -cne 'duckduckgo' -or
-        @($saved.bookmarks | Where-Object { $_.url -ceq 'https://stable-upgrade.invalid/' -and $_.title -ceq 'Stable 0.19 fixture' }).Count -ne 1 -or
-        @($saved.history | Where-Object { $_.url -ceq 'https://history-upgrade.invalid/' -and $_.title -ceq 'Stable history fixture' }).Count -ne 1 -or
-        (Get-Content -LiteralPath $marker -Raw).Trim() -cne 'stable-0.19-fixture') {
+    if ($saved.search_engine -cne $fixturePreference -or
+        @($saved.bookmarks | Where-Object { $_.url -ceq 'https://stable-upgrade.invalid/' -and $_.title -ceq $fixtureBookmarkTitle }).Count -ne 1 -or
+        @($saved.history | Where-Object { $_.url -ceq 'https://history-upgrade.invalid/' -and $_.title -ceq $fixtureHistoryTitle }).Count -ne 1 -or
+        (Get-Content -LiteralPath $marker -Raw).Trim() -cne $fixtureMarker) {
         throw 'Stable profile preference, bookmark, history or marker was lost'
     }
 }
@@ -114,11 +124,11 @@ try {
     if (Test-Path -LiteralPath $profileFile) { throw 'Stable fixture profile was not virgin before seeding' }
     New-Item -ItemType Directory -Path $profile -Force | Out-Null
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    @{search_engine='duckduckgo'; account_prompt_seen=$true;
-      bookmarks=@(@{url='https://stable-upgrade.invalid/'; title='Stable 0.19 fixture'; added_at=$now});
-      history=@(@{url='https://history-upgrade.invalid/'; title='Stable history fixture'; visited_at=$now})} |
+    @{search_engine=$fixturePreference; account_prompt_seen=$true;
+      bookmarks=@(@{url='https://stable-upgrade.invalid/'; title=$fixtureBookmarkTitle; added_at=$now});
+      history=@(@{url='https://history-upgrade.invalid/'; title=$fixtureHistoryTitle; visited_at=$now})} |
         ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
-    'stable-0.19-fixture' | Set-Content -LiteralPath $marker
+    $fixtureMarker | Set-Content -LiteralPath $marker
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     $oldApp = Start-Process (Join-Path $folder 'literust-browser.exe') -PassThru
     Wait-BrowserReady $oldApp
@@ -154,8 +164,8 @@ try {
         if (Test-Path -LiteralPath $path) { throw "Uninstall failed to remove $path" }
     }
     Assert-FixtureProfile
-    if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne 'preserve-profile') { throw 'Historical fixture changed' }
-    Write-Output 'PASS: checksum-verified stable 0.19.0 upgrade, graceful close, native DPAPI preference/bookmark/history retained, candidate reinstall is byte-exact and live uninstall preserves the profile data'
+    if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne $previousMarker) { throw 'Historical fixture changed' }
+    Write-Output "PASS: checksum-verified $stableVersion upgrade, graceful close, native DPAPI preference/bookmark/history retained, candidate reinstall is byte-exact and live uninstall preserves the profile data"
 } finally {
     foreach ($process in @($oldApp,$newApp)) {
         if ($null -ne $process -and -not $process.HasExited) {

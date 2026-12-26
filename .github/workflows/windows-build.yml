@@ -66,6 +66,7 @@ jobs:
       - run: cargo test --locked --no-default-features --lib
       - run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
       - run: python3 -B tools/test-tab-benchmark.py
+      - run: pwsh -NoLogo -NoProfile -File tools/test-memory-sampling.ps1
   ui:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -104,3 +105,16 @@ jobs:
       - run: node tools/test-home-visual.cjs
       - run: node tools/test-visual-ux.cjs
       - run: node tools/test-ui-churn.cjs
+      - run: node tools/test-accounts-tools.cjs
+      - run: node tools/test-page-tools.cjs
+      - run: node tools/test-profiles.cjs
+      - run: node tools/test-settings-sidebar.cjs
+      - run: node tools/test-shortcuts.cjs
+      - run: node tools/test-tab-resources.cjs
+      - run: node tools/test-themed-pages.cjs
+      - run: node tools/test-ui.cjs
+      - run: node tools/test-v013.cjs
+      - run: node tools/test-alpha8.cjs
+      - run: node tools/test-window-controls.cjs
+      - run: node tools/test-sidebar.cjs
+      - run: node tools/test-incremental-ui.cjs
