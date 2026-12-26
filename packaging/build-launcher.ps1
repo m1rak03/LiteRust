@@ -4,8 +4,10 @@ param(
   [Parameter(Mandatory=$true)][string]$WebViewLoaderDll
 )
 $ErrorActionPreference = 'Stop'
-$env:LITERUST_XRAY_PAYLOAD = (Resolve-Path $XrayExe).Path
-$env:LITERUST_BROWSER_PAYLOAD = (Resolve-Path $BrowserExe).Path
-$env:LITERUST_LOADER_PAYLOAD = (Resolve-Path $WebViewLoaderDll).Path
-rustc --edition 2021 -C opt-level=s -C strip=symbols -C panic=abort "$PSScriptRoot\launcher.rs" -o "$PSScriptRoot\LiteRust-0.11.0-alpha.1-Windows-x64.exe"
+. "$PSScriptRoot/standalone-build.ps1"
+$env:LITERUST_LAUNCHER_VERSION = Get-LauncherVersion
+$env:LITERUST_XRAY_PAYLOAD = Get-PayloadFile $XrayExe
+$env:LITERUST_BROWSER_PAYLOAD = Get-PayloadFile $BrowserExe
+$env:LITERUST_LOADER_PAYLOAD = Get-PayloadFile $WebViewLoaderDll
+rustc --edition 2021 -C opt-level=s -C strip=symbols -C panic=abort "$PSScriptRoot/launcher.rs" -o "$PSScriptRoot/LiteRust-${env:LITERUST_LAUNCHER_VERSION}-Windows-x64.exe"
 if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed' }

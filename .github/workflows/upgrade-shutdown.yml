@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - tools/installer-close.rs
+      - tools/test-installer-close.rs
       - packaging/test-shutdown.nsi
       - .github/workflows/upgrade-shutdown.yml
   workflow_dispatch:
@@ -10,29 +11,57 @@ permissions:
   contents: read
 jobs:
   shutdown:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - baseline: 0.15.0-alpha.4
+            sha256: 03fe5f849d4bffc013028ecb2572ca339046ecc04002029603b825b5a50f4cec
+          - baseline: 0.19.0
+            sha256: bb2a545a3f63469d827c227427ef95e1af7c799d168b38df7687b4649a0e2491
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
+      BASELINE: ${{ matrix.baseline }}
+      INSTALLER_SHA256: ${{ matrix.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check windowless and fresh-install handoffs on temporary files
+        shell: pwsh
+        run: |
+          rustc --edition=2021 -O -C target-feature=+crt-static -C strip=symbols tools/installer-close.rs -o packaging/close-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper build failed' }
+          rustc --edition=2021 tools/test-installer-close.rs -o "$env:RUNNER_TEMP/test-installer-close.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
+          & "$env:RUNNER_TEMP/test-installer-close.exe" (Resolve-Path packaging/close-browser.exe).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Windowless shutdown regression' }
       - name: Install and close previous browser with production helper
         shell: pwsh
         run: |
-          gh release download v0.15.0-alpha.4 --repo $env:GITHUB_REPOSITORY --pattern '*Setup-x64.exe' --dir previous
+          $asset = "LiteRust-$env:BASELINE-Setup-x64.exe"
+          gh release download "v$env:BASELINE" --repo $env:GITHUB_REPOSITORY --pattern $asset --dir previous
           if ($LASTEXITCODE -ne 0) { throw 'Cannot download previous release' }
-          $setup=Get-ChildItem previous/*Setup-x64.exe | Select-Object -First 1
+          $setup=Get-Item -LiteralPath (Join-Path previous $asset)
+          if ((Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash -ne $env:INSTALLER_SHA256) {
+            throw "Unexpected installer bytes for v$env:BASELINE"
+          }
           $installer=Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw 'Baseline installation failed' }
           $folder=Join-Path $env:LOCALAPPDATA 'Programs/LiteRust'
+          $log="$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/startup.log"
+          if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
           $app=Start-Process "$folder/literust-browser.exe" -PassThru
           Write-Output "Browser PID: $($app.Id)"
-          $log="$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/startup.log"
+          $ready=$false
           for($i=0;$i -lt 30;$i++) {
             Start-Sleep -Seconds 2
-            if((Test-Path $log) -and (Get-Content $log -Raw) -match 'New tab document ready') { break }
+            $app.Refresh()
+            if ($app.HasExited) { throw 'Baseline browser exited before close test' }
+            if ($app.MainWindowHandle -ne 0 -and (Test-Path $log) -and (Get-Content $log -Raw) -match 'New tab document ready') { $ready=$true; break }
           }
+          if (-not $ready) { throw 'Baseline browser never became ready' }
           # A separate private copy must not be touched just because its exe has the same name.
           $otherFolder=Join-Path $env:RUNNER_TEMP 'OtherLiteRust'
           New-Item -ItemType Directory -Force $otherFolder | Out-Null
@@ -48,8 +77,6 @@ jobs:
           $graphics.CopyFromScreen($screen.Location,[Drawing.Point]::Empty,$screen.Size)
           $bitmap.Save("$pwd/diagnostics/before-close.png")
           $graphics.Dispose();$bitmap.Dispose()
-          rustc --edition=2021 -O -C target-feature=+crt-static -C strip=symbols tools/installer-close.rs -o packaging/close-browser.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper build failed' }
           choco install nsis -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'NSIS install failed' }
           & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" packaging/test-shutdown.nsi
@@ -57,8 +84,10 @@ jobs:
           $wrapper=Start-Process packaging/test-shutdown.exe -ArgumentList '/S' -Wait -PassThru
           $closeResult=$wrapper.ExitCode
           if (Test-Path "$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/install-helper.log") { Get-Content "$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/install-helper.log" }
-          Get-Content "$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/install-close.log"
+          $closeLog=Get-Content "$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/install-close.log" -Raw
+          Write-Host $closeLog
           if ($closeResult -ne 0) { throw "Shutdown helper failed: $closeResult" }
+          if ($closeLog -notmatch "(?m)^Closing process $($app.Id); browser windows=[1-9]") { throw 'Helper never observed the running baseline browser' }
           if(-not $app.WaitForExit(5000)) { throw 'Browser did not exit' }
           $other.Refresh()
           if($other.HasExited) { throw 'Installer closed a different installation' }
@@ -74,5 +103,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shutdown-diagnostics
+          name: shutdown-diagnostics-${{ matrix.baseline }}
           path: diagnostics/

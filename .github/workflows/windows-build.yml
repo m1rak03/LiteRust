@@ -23,6 +23,8 @@ jobs:
       - run: python -B tools/test-benchmark.py
       - run: node tools/check-source.mjs
       - run: node tools/test-home-save-bridge.cjs
+      - run: python -B tools/test-standalone-launchers.py
+      - run: pwsh -NoLogo -NoProfile -File tools/test-standalone-build.ps1
       - run: cargo fmt --all -- --check
       - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings

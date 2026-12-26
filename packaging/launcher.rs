@@ -1,7 +1,7 @@
-//! Single-file distribution launcher. Build after the browser, with the two
-//! absolute payload paths supplied as environment variables to rustc.
+//! Single-file distribution launcher. build-launcher.ps1 supplies the package
+//! version and absolute payload paths at compile time.
 #![windows_subsystem = "windows"]
-use std::{fs, io, path::Path, process::Command};
+use std::{fs, io, process::Command};
 const BROWSER: &[u8] = include_bytes!(env!("LITERUST_BROWSER_PAYLOAD"));
 const LOADER: &[u8] = include_bytes!(env!("LITERUST_LOADER_PAYLOAD"));
 #[cfg(windows)]
@@ -11,36 +11,11 @@ const XRAY_LICENSE: &[u8] = include_bytes!("../vendor/xray/LICENSE");
 #[cfg(windows)]
 const XRAY_SOURCE: &[u8] = b"Unmodified Xray-core v26.11.9 (MPL-2.0). Source: https://github.com/XTLS/Xray-core/tree/v26.11.9\n";
 
-fn matches(path: &Path, bytes: &[u8]) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64)
-        && fs::read(path).is_ok_and(|existing| existing == bytes)
-}
-
-fn install(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if matches(path, bytes) {
-        return Ok(());
-    }
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| {
-        use io::Write;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path).or_else(|err| {
-            if matches(path, bytes) {
-                Ok(())
-            } else {
-                Err(err)
-            }
-        })
-    })();
-    let _ = fs::remove_file(temp);
-    result
-}
+#[path = "standalone-payload.rs"]
+mod payload;
+use payload::install;
+#[cfg(test)]
+use payload::matches;
 
 fn run() -> io::Result<()> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -51,7 +26,10 @@ fn run() -> io::Result<()> {
             "LOCALAPPDATA должен быть абсолютным путём",
         ));
     }
-    let folder = base.join("LiteRust").join("app").join("0.11.0-alpha.1-x64");
+    let folder = base
+        .join("LiteRust")
+        .join("app")
+        .join(concat!(env!("LITERUST_LAUNCHER_VERSION"), "-x64"));
     fs::create_dir_all(&folder)?;
     install(&folder.join("WebView2Loader.dll"), LOADER)?;
     let browser = folder.join("literust-browser.exe");

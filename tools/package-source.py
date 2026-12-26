@@ -1,34 +1,71 @@
-"""Build a source archive locally. Does not access network services."""
+"""Build a source ZIP from a clean Git checkout without network access (Python 3.11+)."""
 import argparse
 import hashlib
-from pathlib import Path
-from release_metadata import metadata
+from pathlib import Path, PurePosixPath
+import subprocess
+import sys
+import tempfile
 import zipfile
 
-root = Path(__file__).resolve().parents[1]
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--output-dir', type=Path, default=root.parent / 'output')
-args = parser.parse_args()
-output = args.output_dir.resolve()
-if output == root or root in output.parents:
-    parser.error('Output directory must be outside the source tree')
-output.mkdir(parents=True, exist_ok=True)
-archive = output / metadata(root)['source']
-skip = {'target', '.git', 'node_modules', 'audit-logs', '__pycache__', 'release-source', 'legacy'}
-with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-    for path in sorted(root.rglob('*')):
-        relative = path.relative_to(root)
-        if (not path.is_file() or path.is_symlink() or skip.intersection(relative.parts)
-                or path.suffix in {'.pyc', '.pending', '.log'}):
-            continue
-        z.write(path, 'literust-browser/' + relative.as_posix())
-with zipfile.ZipFile(archive) as z:
-    broken = z.testzip()
-    if broken:
-        raise RuntimeError(f'Archive verification failed: {broken}')
-with archive.open('rb') as stream:
-    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-checksum = archive.with_suffix('.zip.sha256')
-checksum.write_text(f'{digest}  {archive.name}\n')
-print(archive)
-print(f'{archive.stat().st_size} bytes; SHA-256 {digest}')
+from release_metadata import ROOT, check_output_target, git, metadata_from_toml
+
+SKIP = {'target', '.git', 'node_modules', 'audit-logs', '__pycache__', 'release-source', 'legacy'}
+
+
+def pack(root, output):
+    output = output.resolve()
+    if output == root or root in output.parents:
+        raise ValueError('Output directory must be outside the source tree')
+    if Path(git(root, 'rev-parse', '--show-toplevel').stdout.strip()).resolve() != root:
+        raise ValueError('A source checkout at its Git root is required')
+    commit = git(root, 'rev-parse', '--verify', 'HEAD^{commit}').stdout.strip()
+    if (git(root, 'diff', '--quiet', '--cached', commit, '--', check=False).returncode
+            or git(root, 'diff', '--quiet', '--', check=False).returncode):
+        raise ValueError('Commit tracked changes before building a release source archive')
+    meta = metadata_from_toml(git(root, 'show', commit + ':Cargo.toml').stdout,
+                              git(root, 'show', commit + ':Cargo.lock').stdout)
+    archive = output / meta['source']
+    checksum = archive.with_suffix('.zip.sha256')
+    output.mkdir(parents=True, exist_ok=True)
+    for target in (archive, checksum):
+        check_output_target(target)
+    # Use immutable Git objects, not local build products, mtimes or autocrlf conversions.
+    command = ['git', '-C', str(root)]
+    entries = subprocess.check_output(command + ['ls-tree', '-r', '-z', commit]).split(b'\0')
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        staged = Path(temp) / archive.name
+        with zipfile.ZipFile(staged, 'w') as z:
+            for entry in filter(None, entries):
+                header, raw_path = entry.split(b'\t', 1)
+                mode, kind, oid = header.split()
+                path = PurePosixPath(raw_path.decode('utf-8'))
+                if (kind != b'blob' or mode not in (b'100644', b'100755')
+                        or SKIP.intersection(path.parts) or path.suffix in {'.pyc', '.pending', '.log'}):
+                    continue
+                info = zipfile.ZipInfo('literust-browser/' + path.as_posix())  # fixed ZIP epoch
+                info.create_system = 3  # same Unix permissions when writing on Windows
+                info.external_attr = int(mode, 8) << 16
+                blob = subprocess.check_output(command + ['cat-file', 'blob', oid.decode('ascii')])
+                z.writestr(info, blob, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+        with zipfile.ZipFile(staged) as z:
+            broken = z.testzip()
+            if broken:
+                raise ValueError(f'Archive verification failed: {broken}')
+        with staged.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        staged_sum = Path(temp) / checksum.name
+        staged_sum.write_bytes(f'{digest}  {archive.name}\n'.encode('ascii'))
+        staged.replace(archive)
+        staged_sum.replace(checksum)
+    print(archive)
+    print(f'{archive.stat().st_size} bytes; SHA-256 {digest}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path, default=ROOT.parent / 'output')
+    args = parser.parse_args()
+    try:
+        pack(ROOT, args.output_dir)
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f'Source packaging error: {exc}')
