@@ -29,6 +29,7 @@ jobs:
           python-version: '3.12'
       - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
       - run: python -B tools/test-benchmark.py
+      - run: python -B tools/test-session-fixture.py
       - id: meta
         name: Resolve release metadata and check tag
         env:
