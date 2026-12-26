@@ -2093,8 +2093,18 @@ window.bookmarkManagerUpdate=value=>{
   const digest=JSON.stringify(value);
   if(digest!==bookmarkDigest){
     const foldersChanged=!bookmarkDigest||JSON.stringify(bookmarkSnapshot.folders)!==JSON.stringify(value.folders);
+    const before=editingBookmark&&bookmarkSnapshot.items.find(item=>item.url===editingBookmark);
+    const after=before&&value.items.find(item=>item.url===editingBookmark);
+    // Rebase only untouched fields. Keep an intentionally changed destination
+    // even if it disappeared, so validation prompts instead of moving to root.
+    const followFolder=after&&bookmarkDestination.value===(before.folder||'');
     bookmarkDigest=digest;bookmarkSnapshot=value;
     if(foldersChanged)syncBookmarkFolders();
+    if(after){
+      const title=after.title||after.url;
+      if(bookmarkTitle.value===(before.title||before.url)&&bookmarkTitle.value!==title)bookmarkTitle.value=title;
+      if(followFolder&&bookmarkDestination.value!==(after.folder||''))setBookmarkDestination(after.folder||'');
+    }
     renderBookmarkList();
   }
 };
@@ -2518,11 +2528,52 @@ function saveCustomization(){const value={...state.customization};for(const key 
 for(const key of [...customBools,...customNumbers,'custom_accent','accent'])document.getElementById('pref-'+key).onchange=saveCustomization;
 document.getElementById('pref-wallpaper_dim').oninput=e=>document.getElementById('dim-value').textContent=e.target.value+'%';
 document.getElementById('reset-customization').onclick=()=>{document.activeElement?.blur();chooseAppearance({},null,true);state.customization={...window.customizationDefaults};render();send('set_customization',{value:state.customization});};
+function setBrowserFormValue(el,value){
+  if(el.type==='checkbox'){el.checked=value;return;}
+  if(el.id==='browser-zoom_percent'){
+    const selected=String(value),temporary=el.querySelector('option[data-profile-zoom]');
+    if(temporary&&temporary.value!==selected)temporary.remove();
+    if(Number.isInteger(value)&&value>=50&&value<=200&&!Array.from(el.options).some(option=>option.value===selected)){
+      const option=new Option(selected,selected);
+      option.dataset.profileZoom='';
+      el.add(option,Array.from(el.options).find(other=>Number(other.value)>value)||null);
+    }
+  }
+  el.value=value;
+}
 const browserDefaults={language:'ru',home_url:'',startup:'restore',background_links:false,history_enabled:true,zoom_percent:100};
-let browserSettingsDirty=false;
-function renderBrowserSettings(){if(browserSettingsDirty)return;const p={...browserDefaults,...state.browser_settings};for(const key of Object.keys(browserDefaults)){const el=document.getElementById('browser-'+key);if(el.type==='checkbox')el.checked=p[key];else el.value=p[key];}}
-for(const key of Object.keys(browserDefaults))document.getElementById('browser-'+key).oninput=()=>{browserSettingsDirty=true;document.getElementById('settings-pending').hidden=false;};
-function saveBrowserSettings(value){state.browser_settings=value;browserSettingsDirty=false;document.getElementById('settings-pending').hidden=true;send('set_browser_settings',{value});renderBrowserSettings();document.getElementById('browser-settings-status').textContent='Настройки отправлены на сохранение';}
+// A shared profile update may arrive from another window while this form
+// is open. A draft belongs to the individual field, not to the whole form.
+const browserDirtyFields=new Set();
+function browserControlValue(el){
+  return el.type==='checkbox'?el.checked:el.value;
+}
+function browserFieldMatches(el,value){
+  return browserControlValue(el)===(el.type==='checkbox'?value:String(value));
+}
+function showBrowserPending(){document.getElementById('settings-pending').hidden=!browserDirtyFields.size;}
+function renderBrowserSettings(){
+  const p={...browserDefaults,...state.browser_settings};
+  for(const key of Object.keys(browserDefaults)){
+    const el=document.getElementById('browser-'+key);
+    if(browserDirtyFields.has(key)){
+      if(!browserFieldMatches(el,p[key]))continue;
+      browserDirtyFields.delete(key);
+    }
+    setBrowserFormValue(el,p[key]);
+  }
+  showBrowserPending();
+}
+for(const key of Object.keys(browserDefaults)){
+  const el=document.getElementById('browser-'+key);
+  el.oninput=()=>{
+    const authoritative=state.browser_settings?.[key]??browserDefaults[key];
+    if(browserFieldMatches(el,authoritative))browserDirtyFields.delete(key);
+    else browserDirtyFields.add(key);
+    showBrowserPending();
+  };
+}
+function saveBrowserSettings(value){state.browser_settings=value;browserDirtyFields.clear();send('set_browser_settings',{value});renderBrowserSettings();document.getElementById('browser-settings-status').textContent='Настройки отправлены на сохранение';}
 document.getElementById('save-browser-settings').onclick=()=>{const value={};for(const key of Object.keys(browserDefaults)){const el=document.getElementById('browser-'+key);value[key]=el.type==='checkbox'?el.checked:el.value.trim();}value.zoom_percent=Number(value.zoom_percent);if(value.home_url){try{const url=new URL(value.home_url);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error();}catch{document.getElementById('browser-settings-status').textContent='Нужен HTTP(S)-адрес без логина и пароля';return;}}saveBrowserSettings(value);};
 document.getElementById('reset-browser-settings').onclick=()=>saveBrowserSettings({...browserDefaults});
 let settingsCategory='accounts';

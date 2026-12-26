@@ -876,9 +876,7 @@ impl Browser {
                     _ => 100,
                 };
                 self.data.browser_settings.zoom_percent = value;
-                if let Some(page) = self.pages.get(&self.active_id()) {
-                    let _ = page.view.zoom(f64::from(value) / 100.0);
-                }
+                self.apply_page_zoom();
                 self.persist();
                 self.sync_toolbar();
                 return;
@@ -1124,6 +1122,13 @@ impl Browser {
         }
     }
 
+    fn apply_page_zoom(&self) {
+        let zoom = f64::from(self.data.browser_settings.zoom_percent) / 100.0;
+        for page in self.pages.values() {
+            let _ = page.view.zoom(zoom);
+        }
+    }
+
     fn use_shared_profile(&mut self, profile: std::rc::Rc<storage::ProfileData>) {
         let zoom_changed =
             profile.browser_settings.zoom_percent != self.data.browser_settings.zoom_percent;
@@ -1162,10 +1167,7 @@ impl Browser {
             self.background_policy_changed();
         }
         if zoom_changed {
-            let zoom = f64::from(self.data.browser_settings.zoom_percent) / 100.0;
-            for page in self.pages.values() {
-                let _ = page.view.zoom(zoom);
-            }
+            self.apply_page_zoom();
         }
         if theme_changed {
             let appearance = serde_json::to_string(&self.data.appearance).unwrap_or_default();
@@ -2919,11 +2921,7 @@ impl Browser {
                 }
                 let language_changed = self.ui_language != value.language;
                 self.data.browser_settings = value.validated();
-                for page in self.pages.values() {
-                    let _ = page
-                        .view
-                        .zoom(f64::from(self.data.browser_settings.zoom_percent) / 100.0);
-                }
+                self.apply_page_zoom();
                 self.persist();
                 self.sync_toolbar();
                 self.notice(if language_changed {

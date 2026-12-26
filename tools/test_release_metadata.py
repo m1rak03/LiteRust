@@ -79,6 +79,33 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('git ls-remote --exit-code origin "refs/tags/$env:RELEASE_TAG"', workflow)
         self.assertNotIn("gh release edit ", workflow)
 
+    def test_published_checksum_manifest_covers_both_uploaded_files(self):
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        publish = workflow.split("      - name: Publish verified release", 1)[1]
+        checksum = "python -B tools/release_checksums.py $exe $zip"
+        self.assertIn(checksum, publish, "checksum BOTH exact files sent to GitHub Releases")
+        self.assertLess(publish.index(checksum), publish.index("gh release create "))
+        self.assertIn("packaging/SHA256SUMS.txt $zip", publish)
+        self.assertNotIn("Set-Content packaging/SHA256SUMS.txt", workflow)
+        build = self.root / "install dir"
+        source = self.root / "source dir"
+        build.mkdir()
+        source.mkdir()
+        names = metadata(self.root)
+        exe = build / names["installer"]
+        archive = source / names["source"]
+        exe.write_bytes(b"abc")
+        archive.write_bytes(b"test")
+        command = [sys.executable, "-B", str(ROOT / "tools/release_checksums.py"), str(exe), str(archive)]
+        subprocess.run(command, check=True, capture_output=True)
+        manifest = build / "SHA256SUMS.txt"
+        expected = (f"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {exe.name}\n"
+                    f"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  {archive.name}\n")
+        self.assertEqual(manifest.read_bytes(), expected.encode("ascii"))
+        archive.unlink()
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertEqual(manifest.read_bytes(), expected.encode("ascii"))
+
     def test_reject_unsafe_and_invalid_versions(self):
         for value in ["../alpha", "1.2", "v1.2.3", "1.2.3\nBAD=x", "1.2.3;exit",
                       "01.2.3", "1.2.3-rc.01", "1.2.3-α", "1.2.3+build.", "1.2.3-"]:
