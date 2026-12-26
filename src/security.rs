@@ -49,7 +49,28 @@ pub fn reject_address_input(input: &str) -> bool {
     if input.len() > MAX_URL_LEN || input.chars().any(char::is_control) {
         return true;
     }
+    // Explorer's "Copy as path" can wrap a native path in double quotes.
+    // These paths are not web addresses, and searching them would disclose them.
+    let path = input
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(input);
+    if path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+    {
+        return true;
+    }
     if let Some((scheme, tail)) = input.split_once(':') {
+        // Unsupported native links can carry phone numbers, messages or coordinates
+        // without "//". A bare label or a phrase such as "geo: map symbols" is still text.
+        if !tail.is_empty()
+            && !tail.starts_with(char::is_whitespace)
+            && ["tel", "sms", "geo"]
+                .iter()
+                .any(|native| scheme.eq_ignore_ascii_case(native))
+        {
+            return true;
+        }
         // Both valid and malformed proxy-share links may embed credentials in
         // opaque/Base64 payloads, with no URL username/password whatsoever.
         if [
@@ -166,6 +187,73 @@ mod tests {
         assert!(!reject_address_input("пример.рф"));
         assert!(!reject_address_input("обычный поиск"));
     }
+    #[test]
+    fn native_windows_paths_do_not_become_searches() {
+        use crate::navigation::{checked_destination_with_theme, SearchEngine};
+        use crate::storage::{BrowserData, Language};
+        let data = BrowserData::default();
+        for path in [
+            r"C:\Fixture Folder\notes.txt",
+            "d:/fixture folder/notes.txt",
+            r"\\fixture-host\share\notes.txt",
+            r#""C:\Fixture Folder\notes.txt""#,
+            r#""\\fixture-host\share\notes.txt""#,
+        ] {
+            assert!(checked_destination_with_theme(path, SearchEngine::Google, false).is_none());
+            assert!(crate::omnibox::suggestions(&data, path, Language::En, false).is_empty());
+            assert!(!crate::search_hints::eligible(path));
+        }
+        for query in [
+            "C: programming language",
+            r"how to open C:\fixture",
+            "rust docs",
+        ] {
+            assert_eq!(
+                checked_destination_with_theme(query, SearchEngine::Google, false),
+                Some(SearchEngine::Google.search(query, Some(false)))
+            );
+        }
+        assert_eq!(
+            checked_destination_with_theme("localhost:8080", SearchEngine::Google, false)
+                .as_deref(),
+            Some("http://localhost:8080/")
+        );
+    }
+
+    #[test]
+    fn private_contact_and_location_links_do_not_become_searches() {
+        use crate::navigation::{checked_destination_with_theme, SearchEngine};
+        use crate::storage::{BrowserData, Language};
+        let data = BrowserData::default();
+        let cases = [
+            ("phone", "TeL:+1-202-555-0100"),
+            ("message", "sms:+1-202-555-0101?body=fixture"),
+            ("message without recipient", "sms:?body=fixture"),
+            ("coordinates", "geo:0.0,0.0"),
+        ];
+        let accepted: Vec<_> = cases
+            .into_iter()
+            .filter_map(|(label, input)| {
+                let navigation = checked_destination_with_theme(input, SearchEngine::Google, false);
+                let rows = crate::omnibox::suggestions(&data, input, Language::En, false);
+                (navigation.is_some() || !rows.is_empty() || crate::search_hints::eligible(input))
+                    .then_some(label)
+            })
+            .collect();
+        assert!(accepted.is_empty(), "unexpectedly accepted: {accepted:?}");
+        for query in [
+            "sms guide",
+            "how to use tel: links",
+            "geo: map symbols",
+            "sms:",
+        ] {
+            assert_eq!(
+                checked_destination_with_theme(query, SearchEngine::Google, false),
+                Some(SearchEngine::Google.search(query, Some(false)))
+            );
+        }
+    }
+
     #[test]
     fn explicit_credentials_and_malformed_addresses_never_fall_back_to_search() {
         use crate::navigation::{checked_destination_with_theme, SearchEngine};
