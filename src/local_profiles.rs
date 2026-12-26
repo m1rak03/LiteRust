@@ -194,8 +194,7 @@ impl Catalog {
 
     fn read_file(path: &Path) -> io::Result<Self> {
         let bytes = profile::read_limited(path, CATALOG_LIMIT)?;
-        let value: Self = serde_json::from_slice(&protected_data::open(&bytes)?)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let value: Self = profile::decode_snapshot(&bytes)?;
         value.validate()?;
         Ok(value)
     }
@@ -221,6 +220,7 @@ impl Catalog {
     fn read_snapshot(base: &Path) -> io::Result<(Self, Source)> {
         let (mut catalog, source) = match Self::read_file(&base.join("profiles.json")) {
             Ok(data) => (data, Source::Primary),
+            Err(primary) if !profile::can_try_backup(&primary) => return Err(primary),
             Err(primary) => match Self::read_file(&base.join("profiles.json.bak")) {
                 Ok(data) => (data, Source::Backup),
                 Err(backup)
@@ -577,6 +577,72 @@ mod tests {
         assert_eq!(loaded.profiles.len(), c.profiles.len());
         assert_eq!(fs::read(base.join("legacy-marker")).unwrap(), b"keep");
         assert!(Catalog::delete(&base, "main", "main").is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn upgrade_from_019_keeps_profiles_isolated_across_start_and_restart() {
+        use crate::storage::{BrowserData, Language};
+        let base = fixture();
+        let catalog = Catalog::create_profile(&base, "Secondary").unwrap();
+        let second_id = &catalog.profiles[1].id;
+        let main_file = base.join("browser-data.json");
+        let second_root = root(&base, second_id).unwrap();
+        let second_file = second_root.join("browser-data.json");
+        // Serialized by BrowserData in tag v0.19.0, commit 4bd970a0. On Windows,
+        // construct the account-bound envelope here rather than shipping ciphertext.
+        let stable = include_bytes!("../tests/fixtures/profile-v0.19.0.json");
+        let stable = protected_data::seal(stable).unwrap();
+        fs::write(&main_file, &stable).unwrap();
+        // Keep separate coverage of the supported plaintext format with pre-ID tabs.
+        let old_json = br#"{"tabs":[{"url":"https://secondary.example/","title":"Legacy"}]}"#;
+        fs::write(&second_file, old_json).unwrap();
+
+        for resume in [false, true] {
+            let (_, lock) = Catalog::activate(&base, "main").unwrap();
+            let main = BrowserData::load_for_startup(&main_file, resume).unwrap();
+            assert_eq!(main.tabs.len(), 2);
+            assert_eq!(main.tabs[0].url, "https://left.example/");
+            assert_eq!(main.tabs[0].back, ["https://previous.example/"]);
+            assert_eq!(main.tabs[main.active].url, "https://right.example/");
+            assert_eq!(main.split.unwrap().panes, [41, 62]);
+            assert_eq!(main.split.unwrap().percent, 60);
+            assert_eq!(main.browser_settings.language, Language::En);
+            assert_eq!(main.browser_settings.zoom_percent, 125);
+            assert!(main.bookmarked("https://marker.example/"));
+            assert_eq!(fs::read(&main_file).unwrap(), stable);
+            drop(lock);
+
+            let (_, lock) = Catalog::activate(&base, second_id).unwrap();
+            let second = BrowserData::load_for_startup(&second_file, resume).unwrap();
+            assert_eq!(second.tabs.len(), 1);
+            assert_eq!(second.tabs[0].url, "https://secondary.example/");
+            assert_ne!(second.tabs[0].id, 0);
+            assert!(!second.bookmarked("https://marker.example/"));
+            let archive = fs::read(second_root.join("browser-data.pre-v09.json")).unwrap();
+            assert_eq!(protected_data::open(&archive).unwrap(), old_json);
+            assert_eq!(Catalog::load(&base).unwrap().selected, *second_id);
+            drop(lock);
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn startup_does_not_replace_catalogue_directory_with_an_older_backup() {
+        let base = fixture();
+        let primary = base.join("profiles.json");
+        let backup = base.join("profiles.json.bak");
+        let previous = encode(&Catalog::default()).unwrap();
+        fs::write(&backup, &previous).unwrap();
+        fs::create_dir(&primary).unwrap();
+        fs::write(primary.join("keep"), b"synthetic").unwrap();
+
+        // Both normal startup discovery and activation must refuse before any repair.
+        let discovered = Catalog::load(&base);
+        let activated = Catalog::activate(&base, "main");
+        assert!(discovered.is_err() && activated.is_err());
+        assert_eq!(fs::read(primary.join("keep")).unwrap(), b"synthetic");
+        assert_eq!(fs::read(backup).unwrap(), previous);
         fs::remove_dir_all(base).unwrap();
     }
 

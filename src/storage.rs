@@ -830,9 +830,7 @@ impl BrowserData {
     fn read_data(path: &Path) -> io::Result<(Self, bool)> {
         let bytes = crate::profile::read_limited(path, MAX_BROWSER_DATA_BYTES)?;
         let current = crate::protected_data::is_current_format(&bytes);
-        serde_json::from_slice::<Self>(&crate::protected_data::open(&bytes)?)
-            .map(|data| (data, current))
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+        Ok((crate::profile::decode_snapshot(&bytes)?, current))
     }
 
     /// Fail closed if existing files cannot be recovered.
@@ -891,11 +889,7 @@ impl BrowserData {
         }
         match Self::read_data(&backup) {
             Ok(_) => return Ok(()),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::Other
-                ) => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
             Err(_) => return Ok(()),
         }
         // The primary was already successfully decoded while the profile lock
@@ -924,6 +918,9 @@ impl BrowserData {
                     SnapshotSource::Legacy
                 },
             )),
+            Err(primary_error) if !crate::profile::can_try_backup(&primary_error) => {
+                Err(primary_error)
+            }
             Err(primary_error) => match Self::read_data(&backup) {
                 Ok((data, _)) => Ok((data.clean(), SnapshotSource::Backup)),
                 Err(backup_error)
@@ -1718,6 +1715,27 @@ mod tests {
         fs::remove_file(path.with_extension("json.bak")).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn startup_does_not_replace_session_directory_with_an_older_backup() {
+        let base = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir(&base).unwrap();
+        let primary = base.join("browser-data.json");
+        let backup = primary.with_extension("json.bak");
+        let previous = BrowserData::default().protected_snapshot().unwrap();
+        fs::write(&backup, &previous).unwrap();
+        fs::create_dir(&primary).unwrap();
+        fs::write(primary.join("keep"), b"synthetic").unwrap();
+        // An existing archive permits activation to reach the normal session loader.
+        fs::write(base.join("browser-data.pre-v09.json"), &previous).unwrap();
+        let (_, lock) = crate::local_profiles::Catalog::activate(&base, "main").unwrap();
+
+        assert!(BrowserData::load_for_startup(&primary, true).is_err());
+        assert_eq!(fs::read(primary.join("keep")).unwrap(), b"synthetic");
+        assert_eq!(fs::read(backup).unwrap(), previous);
+        drop(lock);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

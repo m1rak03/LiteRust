@@ -1,5 +1,9 @@
 """Offline release tests. Temporary Git histories never touch the actual checkout."""
+import hashlib
 import json
+import os
+import shutil
+import zipfile
 from pathlib import Path
 import subprocess
 import sys
@@ -91,7 +95,7 @@ class ReleaseTests(unittest.TestCase):
         source = self.root / "source dir"
         build.mkdir()
         source.mkdir()
-        names = metadata(self.root)
+        names = metadata(ROOT)
         exe = build / names["installer"]
         archive = source / names["source"]
         exe.write_bytes(b"abc")
@@ -105,6 +109,161 @@ class ReleaseTests(unittest.TestCase):
         archive.unlink()
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         self.assertEqual(manifest.read_bytes(), expected.encode("ascii"))
+
+    def source_fixture(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("package-source.py", "release_metadata.py"):
+            shutil.copyfile(ROOT / "tools" / name, tools / name)
+        self.commit()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return Path(temp.name)
+
+    def package(self, output):
+        return subprocess.run([sys.executable, "-B", str(self.root / "tools/package-source.py"),
+                               "--output-dir", str(output)], capture_output=True, text=True)
+
+    def test_archive_has_exact_tracked_payload_and_reproducible_digest(self):
+        out = self.source_fixture()
+        name = metadata(self.root)["source"]
+        treefile = self.root / "readme.txt"
+        treefile.write_bytes(b"from git\n")
+        history = self.root / "release-source"
+        history.mkdir()
+        (history / "old.zip").write_bytes(b"previous source distribution")
+        self.commit()
+        (self.root / "local-settings.json").write_bytes(b"local only")
+        (self.root / "packaging").mkdir()
+        (self.root / "packaging/LiteRust-previous-Setup-x64.exe").write_bytes(b"old installer")
+        def read_archive():
+            proc = self.package(out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            archive = out / name
+            with zipfile.ZipFile(archive) as z:
+                self.assertIsNone(z.testzip())
+                self.assertEqual(set(z.namelist()), {"literust-browser/" + p for p in
+                    ["Cargo.toml", "Cargo.lock", "docs/releases/" + self.version + ".md",
+                     "tools/package-source.py", "tools/release_metadata.py", "readme.txt"]})
+                self.assertEqual(z.read("literust-browser/readme.txt"), b"from git\n")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertEqual((out / (name + ".sha256")).read_bytes(), f"{digest}  {name}\n".encode())
+            return digest
+        first = read_archive()
+        os.utime(treefile, (946684800, 946684800))
+        self.assertEqual(read_archive(), first)
+
+    def test_archive_ignores_checkout_timestamps(self):
+        out = self.source_fixture()
+        name = metadata(self.root)["source"]
+        self.assertEqual(self.package(out).returncode, 0)
+        first = hashlib.sha256((out / name).read_bytes()).digest()
+        os.utime(self.root / "Cargo.toml", (946684800, 946684800))
+        self.assertEqual(self.package(out).returncode, 0)
+        self.assertEqual(hashlib.sha256((out / name).read_bytes()).digest(), first)
+
+    def test_bad_checksum_target_preserves_previous_archive(self):
+        out = self.source_fixture()
+        name = metadata(self.root)["source"]
+        archive = out / name
+        archive.write_bytes(b"previous archive")
+        (out / (name + ".sha256")).mkdir()
+        self.assertNotEqual(self.package(out).returncode, 0)
+        self.assertEqual(archive.read_bytes(), b"previous archive")
+
+    def test_dirty_tracked_tree_never_replaces_previously_verified_archive(self):
+        out = self.source_fixture()
+        archive = out / metadata(self.root)["source"]
+        self.assertEqual(self.package(out).returncode, 0)
+        verified = archive.read_bytes()
+        (self.root / "Cargo.toml").write_text((self.root / "Cargo.toml").read_text() + "# dirty\n")
+        self.assertNotEqual(self.package(out).returncode, 0)
+        self.assertEqual(archive.read_bytes(), verified)
+
+    def test_staged_changes_are_rejected_even_when_worktree_matches_head(self):
+        out = self.source_fixture()
+        tracked = self.root / "Cargo.toml"
+        original = tracked.read_bytes()
+        tracked.write_bytes(original + b"# staged only\n")
+        self.git("add", "Cargo.toml")
+        tracked.write_bytes(original)
+        self.assertNotEqual(self.package(out).returncode, 0)
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_output_must_be_outside_checkout(self):
+        self.source_fixture()
+        self.assertNotEqual(self.package(self.root / "out").returncode, 0)
+        self.assertFalse((self.root / "out").exists())
+
+    def symlink_or_skip(self, link, target, is_dir=False):
+        try:
+            link.symlink_to(target, target_is_directory=is_dir)
+        except (NotImplementedError, OSError):
+            self.skipTest("symlink creation unavailable")
+
+    def test_existing_linked_archive_is_not_followed(self):
+        out = self.source_fixture()
+        name = metadata(self.root)["source"]
+        source = self.root / "Cargo.toml"
+        before = source.read_bytes()
+        self.symlink_or_skip(out / name, source)
+        self.assertNotEqual(self.package(out).returncode, 0)
+        self.assertEqual(source.read_bytes(), before)
+
+    def test_checksum_rejects_wrong_payload_without_replacing_manifest(self):
+        active = metadata(ROOT)
+        exe = self.root / active["installer"]
+        other = self.root / "wrong-source.zip"
+        exe.write_bytes(b"installer")
+        other.write_bytes(b"old source")
+        manifest = self.root / "SHA256SUMS.txt"
+        manifest.write_bytes(b"verified")
+        command = [sys.executable, "-B", str(ROOT / "tools/release_checksums.py")]
+        for files in [(exe, other), (exe, exe), (manifest, other)]:
+            with self.subTest(files=files):
+                self.assertNotEqual(subprocess.run(command + list(map(str, files)), capture_output=True).returncode, 0)
+                self.assertEqual(manifest.read_bytes(), b"verified")
+
+    def test_empty_payload_cannot_replace_verified_manifest(self):
+        active = metadata(ROOT)
+        exe = self.root / active["installer"]
+        source = self.root / active["source"]
+        manifest = self.root / "SHA256SUMS.txt"
+        command = [sys.executable, "-B", str(ROOT / "tools/release_checksums.py"), str(exe), str(source)]
+        for empty in (exe, source):
+            with self.subTest(empty=empty.name):
+                exe.write_bytes(b"installer")
+                source.write_bytes(b"source")
+                manifest.write_bytes(b"previous verified manifest")
+                empty.write_bytes(b"")
+                result = subprocess.run(command, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(manifest.read_bytes(), b"previous verified manifest")
+                manifest.unlink()
+                result = subprocess.run(command, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(manifest.exists())
+
+    def test_linked_manifest_destination_is_not_followed(self):
+        active = metadata(ROOT)
+        exe = self.root / active["installer"]
+        source = self.root / active["source"]
+        exe.write_bytes(b"installer")
+        source.write_bytes(b"source")
+        self.symlink_or_skip(self.root / "SHA256SUMS.txt", exe)
+        proc = subprocess.run([sys.executable, "-B", str(ROOT / "tools/release_checksums.py"),
+                               str(exe), str(source)], capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(exe.read_bytes(), b"installer")
+
+    def test_release_notes_parent_must_not_be_a_link(self):
+        meta = metadata(self.root)
+        current = self.root / "docs/releases"
+        moved = self.root / "other-notes"
+        current.rename(moved)
+        self.symlink_or_skip(current, moved, is_dir=True)
+        with self.assertRaises(ValueError):
+            validate_notes(self.root, meta)
 
     def test_reject_unsafe_and_invalid_versions(self):
         for value in ["../alpha", "1.2", "v1.2.3", "1.2.3\nBAD=x", "1.2.3;exit",

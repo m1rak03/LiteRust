@@ -97,7 +97,10 @@ mod shutdown {
     }
     pub fn run(install: &Path, log: &mut fs::File) -> Result<(), String> {
         let target = install.join("literust-browser.exe");
-        if !target.exists() {
+        if !target
+            .try_exists()
+            .map_err(|e| format!("Cannot inspect installed browser: {e}"))?
+        {
             writeln!(log, "No existing installation").ok();
             return Ok(());
         }
@@ -150,6 +153,14 @@ mod shutdown {
                 }
             }
         }
+        // An instance can own the executable before its first browser window exists.
+        // Never proceed on an unreplaceable image, or truncate/change it while probing.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map_err(|e| {
+                format!("Installed browser is not writable; retry after it closes: {e}")
+            })?;
         writeln!(log, "Graceful shutdown complete").ok();
         Ok(())
     }

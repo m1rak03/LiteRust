@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: write
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       GH_TOKEN: ${{ github.token }}
       LITERUST_VERSION: ${{ needs.plan.outputs.version }}
@@ -269,12 +269,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper build failed' }
           choco install nsis -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          python -B tools/test_installer_safety.py --windows
+          if ($LASTEXITCODE -ne 0) { throw 'Installer safety fixture failed' }
           & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" "/DLITERUST_VERSION=$env:LITERUST_VERSION" packaging/setup.nsi
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
           $exe = Join-Path packaging $env:INSTALLER_NAME
           $baselineInstaller = "LiteRust-$env:UPGRADE_BASELINE-Setup-x64.exe"
           gh release download "v$env:UPGRADE_BASELINE" --repo $env:GITHUB_REPOSITORY --pattern $baselineInstaller --dir previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
+          if ((Get-FileHash (Join-Path previous $baselineInstaller) -Algorithm SHA256).Hash.ToLowerInvariant() -cne '6905e112bbd9b2a56b409a058dffb26fccae6097f6e7c69ca79fd03f49b2f90e') { throw 'Historical installer checksum mismatch' }
           $oldInstall = Start-Process (Join-Path previous $baselineInstaller) -ArgumentList '/S' -Wait -PassThru
           if ($oldInstall.ExitCode -ne 0) { throw 'Previous version installation failed' }
           $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
@@ -351,11 +354,27 @@ jobs:
               if ((Test-Path $log) -and ((Get-Content $log -Raw) -match 'Main toolbar IPC ready')) { $ready = $true; break }
             }
             if (-not $ready) { throw 'Installed application failed startup' }
-          } finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; $app.WaitForExit() }
+            if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) { throw 'Installed application failed graceful shutdown' }
+          } finally { if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; $app.WaitForExit() } }
+          $closedProfileHash = (Get-FileHash "$profile/browser-data.json" -Algorithm SHA256).Hash
           Copy-Item "$folder/Uninstall.exe" "$env:TEMP/LiteRustUninstall.exe"
           $uninstall = Start-Process "$env:TEMP/LiteRustUninstall.exe" -ArgumentList "/S _?=$folder" -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed: $($uninstall.ExitCode)" }
           if (Test-Path "$desktop/LiteRust.lnk") { throw 'Desktop shortcut not removed' }
           if (Test-Path "$folder/literust-browser.exe") { Get-ChildItem $folder; throw "Installed browser not removed, uninstall exit: $($uninstall.ExitCode)" }
+          if ((Get-FileHash "$profile/browser-data.json" -Algorithm SHA256).Hash -cne $closedProfileHash -or (Get-Content "$profile/upgrade-marker.txt").Trim() -cne 'preserve-profile') { throw 'Closed uninstall modified the historical profile' }
+      - name: Verify upgrade from stable 0.19.0 and live uninstall
+        shell: pwsh
+        run: |
+          try {
+            & ./tools/test-stable-upgrade-windows.ps1 -CandidateInstaller (Resolve-Path "packaging/$env:INSTALLER_NAME") -CandidateExecutable (Resolve-Path target/release/literust-browser.exe) -ExpectedVersion $env:LITERUST_VERSION
+          } finally {
+            $diag = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser/diagnostics'
+            foreach ($name in @('startup.log','install-close.log','install-helper.log','uninstall-close.log','uninstall-helper.log')) {
+              $diagnostic = Join-Path $diag $name
+              if (Test-Path -LiteralPath $diagnostic -PathType Leaf) { Copy-Item -LiteralPath $diagnostic -Destination "target/release/stable19-$name" -ErrorAction SilentlyContinue }
+            }
+          }
       - name: Preserve installer under test
         if: always()
         uses: actions/upload-artifact@v4
@@ -383,6 +402,9 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw 'Could not verify tag absence; refusing to publish' }
           $exe = Join-Path packaging $env:INSTALLER_NAME
           $zip = Join-Path "$env:RUNNER_TEMP/literust-source" $env:SOURCE_ARCHIVE
+          $originalManifest = (Get-Content -LiteralPath "${zip}.sha256" -Raw).TrimEnd([char]10,[char]13)
+          $actualArchiveHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($originalManifest -cne "$actualArchiveHash  $env:SOURCE_ARCHIVE") { throw 'Source archive changed after its verified packaging' }
           python -B tools/release_checksums.py $exe $zip
           if ($LASTEXITCODE -ne 0) { throw 'Checksum generation failed; refusing to publish' }
           if ($env:RELEASE_PRERELEASE -ceq 'true') {

@@ -1,9 +1,13 @@
 //! Standalone distribution: browser + Microsoft Evergreen offline installer.
-//! Uses the same browser payload as alpha.2; only packaging changes.
+//! The browser and its standalone cache are versioned by the Cargo package.
 #![windows_subsystem = "windows"]
+#[cfg(any(windows, test))]
+use std::fs;
+use std::io;
+#[cfg(windows)]
+use std::path::Path;
 #[cfg(windows)]
 use std::process::Command;
-use std::{fs, io, path::Path};
 #[cfg(windows)]
 const BROWSER: &[u8] = include_bytes!(env!("LITERUST_BROWSER_PAYLOAD"));
 #[cfg(windows)]
@@ -17,50 +21,11 @@ const XRAY_SOURCE: &[u8] = b"Unmodified Xray-core v26.11.9 (MPL-2.0). Source: ht
 #[cfg(windows)]
 const RUNTIME_INSTALLER: &[u8] = include_bytes!(env!("LITERUST_RUNTIME_INSTALLER"));
 
-// Stream comparisons: the 205 MiB installer must never be copied into a Vec.
-fn matches(path: &Path, bytes: &[u8]) -> bool {
-    use io::Read;
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    if !file.metadata().is_ok_and(|m| m.len() == bytes.len() as u64) {
-        return false;
-    }
-    let mut chunk = [0u8; 65536];
-    for expected in bytes.chunks(chunk.len()) {
-        if file.read_exact(&mut chunk[..expected.len()]).is_err()
-            || &chunk[..expected.len()] != expected
-        {
-            return false;
-        }
-    }
-    true
-}
-fn install(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if matches(path, bytes) {
-        return Ok(());
-    }
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| {
-        use io::Write;
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path).or_else(|error| {
-            if matches(path, bytes) {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        })
-    })();
-    let _ = fs::remove_file(temp);
-    result
-}
+#[path = "standalone-payload.rs"]
+mod payload;
+use payload::install;
+#[cfg(test)]
+use payload::matches;
 
 #[cfg(windows)]
 mod native {
@@ -162,7 +127,7 @@ fn run() -> io::Result<()> {
     let folder = base
         .join("LiteRust")
         .join("app")
-        .join("0.11.0-alpha.2-bundled-x64");
+        .join(concat!(env!("LITERUST_LAUNCHER_VERSION"), "-bundled-x64"));
     fs::create_dir_all(&folder)?;
     let loader = folder.join("WebView2Loader.dll");
     install(&loader, LOADER)?;

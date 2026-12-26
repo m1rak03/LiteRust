@@ -89,6 +89,22 @@ pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Keep I/O failures distinct from unreadable snapshot contents. Only the
+/// latter (or a missing file) justifies rolling a profile back to its backup.
+pub(crate) fn decode_snapshot<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
+    let payload = crate::protected_data::open(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    serde_json::from_slice(&payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+pub(crate) fn can_try_backup(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+    )
+}
+
 pub(crate) fn unique_id() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;

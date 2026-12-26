@@ -21,11 +21,16 @@ def local_versions(lock, name):
 
 
 def metadata(root):
-    package = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+    return metadata_from_toml((root / "Cargo.toml").read_text(encoding="utf-8"),
+                              (root / "Cargo.lock").read_text(encoding="utf-8"))
+
+
+def metadata_from_toml(manifest_text, lock_text):
+    package = tomllib.loads(manifest_text)["package"]
     name, version = package["name"], package["version"]
     if name != "literust-browser" or not isinstance(version, str) or not SEMVER.fullmatch(version):
         raise ValueError("Expected literust-browser and a valid SemVer in [package]")
-    lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
+    lock = tomllib.loads(lock_text)
     local = local_versions(lock, name)
     if local != [version]:
         raise ValueError(f"Cargo.lock out of sync for {name}: {local!r} != {[version]!r}; refresh it with Cargo")
@@ -35,9 +40,14 @@ def metadata(root):
 
 
 def validate_notes(root, meta):
-    path = root / meta["notes"]
-    if not path.is_file() or path.is_symlink() or not path.read_text(encoding="utf-8-sig").strip():
+    path = root.resolve() / meta["notes"]
+    if path.resolve() != path or not path.is_file() or not path.read_text(encoding="utf-8-sig").strip():
         raise ValueError(f"Missing, empty or symlinked release notes: {meta['notes']}")
+
+
+def check_output_target(path):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Expected a regular output file, not a link or directory: {path}")
 
 
 def git(root, *args, check=True):
