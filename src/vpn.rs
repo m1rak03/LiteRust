@@ -168,6 +168,16 @@ pub fn parse_link(input: &str) -> Result<Node> {
                 .map_err(|_| "Некорректный адрес VMess")?;
             host
         };
+        // An explicitly provided value of the wrong JSON type is not an
+        // omitted TLS setting. Reject it rather than importing a different route.
+        let tls = match v.get("tls") {
+            None => "none",
+            Some(value) => match value.as_str() {
+                Some("" | "none") => "none",
+                Some("tls") => "tls",
+                _ => return Err("Неизвестный режим TLS в VMess"),
+            },
+        };
         {
             let mut q = transport.query_pairs_mut();
             q.append_pair(
@@ -178,10 +188,7 @@ pub fn parse_link(input: &str) -> Result<Node> {
                     text("net")
                 },
             );
-            q.append_pair(
-                "security",
-                if text("tls") == "tls" { "tls" } else { "none" },
-            );
+            q.append_pair("security", tls);
             for (src, dst) in [
                 ("sni", "sni"),
                 ("host", "host"),
@@ -196,9 +203,6 @@ pub fn parse_link(input: &str) -> Result<Node> {
             if text("net") == "grpc" {
                 q.append_pair("serviceName", text("path"));
             }
-        }
-        if !matches!(text("tls"), "" | "none" | "tls") {
-            return Err("Неизвестный режим TLS в VMess");
         }
         let alter = v["aid"]
             .as_u64()
@@ -545,6 +549,41 @@ mod tests {
     }
 
     const ID: &str = "11111111-2222-4333-8444-555555555555";
+    #[test]
+    fn vmess_explicit_tls_setting_never_defaults_to_plaintext() {
+        let import = |tls: Option<Value>| {
+            let mut payload = json!({"add":"127.0.0.1","port":443,"id":ID});
+            if let Some(tls) = tls {
+                payload["tls"] = tls;
+            }
+            let link = format!("vmess://{}", STANDARD.encode(payload.to_string()));
+            import_with_kind(&link, None, ImportKind::Keys)
+        };
+        for unsupported in [
+            json!(true),
+            json!(1),
+            Value::Null,
+            json!({}),
+            json!(["tls"]),
+        ] {
+            assert!(
+                import(Some(unsupported)).is_err(),
+                "an explicit unrecognized TLS setting must not select plaintext"
+            );
+        }
+        for (value, expected) in [
+            (None, "none"),
+            (Some(json!("")), "none"),
+            (Some(json!("none")), "none"),
+            (Some(json!("tls")), "tls"),
+        ] {
+            let nodes = import(value).unwrap();
+            let outbound = &config(&nodes[0], 18080)["outbounds"][0];
+            assert_eq!(outbound["streamSettings"]["security"], expected);
+            assert_eq!(outbound["settings"]["vnext"][0]["address"], "127.0.0.1");
+        }
+    }
+
     #[test]
     fn pinning_preserves_transport_hosts() {
         for transport in ["ws", "xhttp", "grpc"] {
