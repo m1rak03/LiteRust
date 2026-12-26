@@ -903,10 +903,13 @@ function sendSplit(kind,fields={}){
 function renderSecurityStatus(element,url,warning){
   const isHttps=(url||'').startsWith('https://');
   const description=warning||(isHttps?'HTTPS (зашифрованное соединение, не гарантия безопасности сайта)':'Нет сведений о HTTPS');
-  element.dataset.icon=warning?'warning':(isHttps?'lock':'info');
-  window.updateLiteIcon(element,element.dataset.icon);
-  element.title=description;element.setAttribute('aria-label',description);
-  element.style.color=warning?'#e8b16d':'';
+  const icon=warning?'warning':(isHttps?'lock':'info');
+  if(element.dataset.icon!==icon)element.dataset.icon=icon;
+  window.updateLiteIcon(element,icon);
+  if(element.title!==description)element.title=description;
+  if(element.getAttribute('aria-label')!==description)element.setAttribute('aria-label',description);
+  const color=warning?'rgb(232, 177, 109)':'';
+  if(element.style.color!==color)element.style.color=color;
 }
 function renderSplit(){
   const split=state.split;
@@ -1285,7 +1288,7 @@ function render(){
   renderWorkspaces(activeSpace);
   document.body.classList.toggle('motion-off',!prefs.animations);document.body.classList.toggle('compact-tabs',display.compact_tabs);
   for(const key of ['animations','compact_tabs','show_clock','show_greeting','show_shortcuts','show_services','wallpaper_contain','clock_24','custom_tab_shape'])document.getElementById('pref-'+key).checked=prefs[key];
-  if(document.activeElement!==document.getElementById('pref-wallpaper_dim'))document.getElementById('pref-wallpaper_dim').value=prefs.wallpaper_dim;document.getElementById('dim-value').textContent=document.getElementById('pref-wallpaper_dim').value+'%';
+  if(document.activeElement!==document.getElementById('pref-wallpaper_dim'))document.getElementById('pref-wallpaper_dim').value=prefs.wallpaper_dim;setText(document.getElementById('dim-value'),document.getElementById('pref-wallpaper_dim').value+'%');
   const engine=document.getElementById('search-engine');
   engine.value=state.search_engine||'google';
   const online=document.getElementById('online-suggestions');
@@ -1322,11 +1325,11 @@ function render(){
   document.getElementById('history').title=`История (${state.history})`;
   document.getElementById('downloads').title=`Загрузки (${state.downloads})`;
   const mark=document.getElementById('mode-badge');
-  mark.textContent=state.private_mode?'ПРИВАТНО':'LiteRust';
+  setText(mark,state.private_mode?'ПРИВАТНО':'LiteRust');
   mark.classList.toggle('private',Boolean(state.private_mode));mark.hidden=!state.private_mode;
-  document.getElementById('toggle-network-blocking').textContent='Сетевой AdBlock (ограниченные правила): '+(state.network_blocking?'вкл.':'выкл.');
-  document.getElementById('toggle-auto-discard').textContent='Автовыгрузка: '+(state.auto_discard?'вкл.':'выкл.');
-  document.getElementById('cycle-memory-mode').textContent='Цель автовыгрузки: '+(state.live_tab_budget||3);
+  setText(document.getElementById('toggle-network-blocking'),'Сетевой AdBlock (ограниченные правила): '+(state.network_blocking?'вкл.':'выкл.'));
+  setText(document.getElementById('toggle-auto-discard'),'Автовыгрузка: '+(state.auto_discard?'вкл.':'выкл.'));
+  setText(document.getElementById('cycle-memory-mode'),'Цель автовыгрузки: '+(state.live_tab_budget||3));
   const siteToggle=document.getElementById('toggle-site-adblock');
   siteToggle.disabled=!state.network_blocking||!state.site_host;
   siteToggle.hidden=siteToggle.disabled;
@@ -1334,11 +1337,11 @@ function render(){
   siteToggle.title=state.site_host
     ? `AdBlock для ${state.site_host}: ${state.site_adblock_exception?'выкл. (исключение)':'вкл.'}`
     : 'AdBlock для сайта: откройте HTTP(S)-страницу';
-  document.getElementById('toggle-cosmetic-filter').textContent='Косметический фильтр рекламы: '+(state.cosmetic_filter?'вкл.':'выкл.');
+  setText(document.getElementById('toggle-cosmetic-filter'),'Косметический фильтр рекламы: '+(state.cosmetic_filter?'вкл.':'выкл.'));
   bookmark.disabled=state.private_mode||bookmark.disabled;
   document.getElementById('google-passwords').title='Google Password Manager — passwords.google.com';
 }
-window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');b.textContent=maximized?'❐':'□';b.setAttribute('aria-label',maximized?'Восстановить окно':'Развернуть окно');};
+window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');setText(b,maximized?'❐':'□');const label=maximized?'Восстановить окно':'Развернуть окно';if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);};
 window.browserUpdate=value=>{const previous=state;state=value;
   if((previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile){
     closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
@@ -1787,7 +1790,7 @@ function workspaceDisplay(profile,space=workspaceFor(state.current_workspace)){
 }
 function renderWorkspaces(active){
   const label=active?.name||'Пространства';
-  document.getElementById('workspace-label').textContent=label;
+  setText(document.getElementById('workspace-label'),label);
   workspaceSwitcher.title=active?label:'Рабочие пространства';
   if(panelName!=='workspaces')return;
   const spaces=state.workspaces||[];
@@ -2149,7 +2152,7 @@ document.querySelectorAll('[data-menu]').forEach(b=>b.onclick=()=>document.getEl
 document.getElementById('profile-account').onclick=()=>window.openPanel('accounts');
 document.getElementById('settings-google').onclick=()=>window.openPanel('accounts');
 document.getElementById('google-external').onclick=()=>send('google_account_external');
-let vpnNodesKey='',vpnDetailsKey='',vpnSelectionKey='';
+let vpnNodesKey='',vpnDetailsKey='',vpnSelectionKey='',vpnAppliedIndex=null;
 function chooseVpnServer(index){document.getElementById('vpn-server').value=String(index);renderServerSelection();}
 function renderServerSelection(){
   const server=document.getElementById('vpn-server');
@@ -2246,16 +2249,15 @@ window.resourcesUpdate=([counts,sample])=>{
 function updateHub(){
   const mode=state.resource_mode||(state.auto_discard?'automatic':'manual');
   resourceMode.value=mode;
-  resourceModeDescription.textContent=resourceDescriptions[mode]||'';
   const policy=state.background_policy||'browser_pages';
-  if(mode==='manual'&&policy!=='off'){
-    resourceModeDescription.textContent='Сайты выгружаются вручную. Из пустых главных страниц в фоне остаётся одна. Черновики сохраняются.';
-  }
+  setText(resourceModeDescription,mode==='manual'&&policy!=='off'
+    ?'Сайты выгружаются вручную. Из пустых главных страниц в фоне остаётся одна. Черновики сохраняются.'
+    :resourceDescriptions[mode]||'');
   backgroundPolicy.value=policy;
   backgroundPolicy.disabled=mode==='performance';
-  backgroundDescription.textContent=backgroundDescriptions[mode==='performance'?'off':policy]||'';
-  document.getElementById('settings-performance-state').textContent='Живых вкладок: '+(state.live_ids?.length||0)+' · Автовыгрузка: '+(state.auto_discard?'включена':'выключена');
-  document.getElementById('tools-memory-summary').textContent='Живых вкладок: '+(state.live_ids?.length||0)+'. При возврате на выгруженную вкладку страница загрузится заново.';
+  setText(backgroundDescription,backgroundDescriptions[mode==='performance'?'off':policy]||'');
+  setText(document.getElementById('settings-performance-state'),'Живых вкладок: '+(state.live_ids?.length||0)+' · Автовыгрузка: '+(state.auto_discard?'включена':'выключена'));
+  setText(document.getElementById('tools-memory-summary'),'Живых вкладок: '+(state.live_ids?.length||0)+'. При возврате на выгруженную вкладку страница загрузится заново.');
   if(!document.getElementById('tools').hidden)renderToolsTabs();
   if(document.activeElement.id!=='account-always')document.getElementById('account-always').checked=!!state.account_prompt_always;
   if(panelName==='tools')renderToolPreferences();
@@ -2263,21 +2265,22 @@ function updateHub(){
 
   document.getElementById('vpn-scope').value=state.vpn_system_scope?'system':'browser';
   document.getElementById('vpn-scope').disabled=state.private_mode;
-  document.getElementById('vpn-scope-status').textContent=state.vpn_system_scope?(state.vpn_system_running?'TUN работает для Windows':'TUN не запущен. Для включения нужны права администратора.'):'Трафик других приложений не меняется';
+  setText(document.getElementById('vpn-scope-status'),state.vpn_system_scope?(state.vpn_system_running?'TUN работает для Windows':'TUN не запущен. Для включения нужны права администратора.'):'Трафик других приложений не меняется');
   const dock=state.dock_position||'left';
-  for(const side of ['left','right','top','bottom'])document.documentElement.style.setProperty('--dock-'+side,dock===side?'54px':'0px');
-  document.querySelectorAll('[data-position]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.position===(state.dock_position||'left')));
+  for(const side of ['left','right','top','bottom']){const style=document.documentElement.style,key='--dock-'+side,value=dock===side?'54px':'0px';if(style.getPropertyValue(key)!==value)style.setProperty(key,value);}
+  document.querySelectorAll('[data-position]').forEach(b=>{const pressed=String(b.dataset.position===dock);if(b.getAttribute('aria-pressed')!==pressed)b.setAttribute('aria-pressed',pressed);});
   const enabled=Boolean(state.vpn_enabled),running=Boolean(state.vpn_running)&&(!state.vpn_system_scope||state.vpn_system_running),busy=Boolean(state.vpn_importing);
-  document.getElementById('vpn-status').textContent=enabled?(running?'Туннель запущен':'VPN остановился'):'VPN выключен';
-  document.getElementById('vpn-description').textContent=enabled?(running?'Движок работает. Доступность сервера зависит от вашего ключа.':'Сайты не переключаются на прямое соединение.'):'Обычное подключение к сети';
+  setText(document.getElementById('vpn-status'),enabled?(running?'Туннель запущен':'VPN остановился'):'VPN выключен');
+  setText(document.getElementById('vpn-description'),enabled?(running?'Движок работает. Доступность сервера зависит от вашего ключа.':'Сайты не переключаются на прямое соединение.'):'Обычное подключение к сети');
   const dot=document.getElementById('vpn-dot');dot.classList.toggle('on',running);dot.classList.toggle('failed',enabled&&!running);
-  const nodes=state.vpn_nodes||[],key=JSON.stringify([nodes,state.vpn_selected]);
+  const nodes=state.vpn_nodes||[],key=JSON.stringify(nodes);
   const details=JSON.stringify(state.vpn_details||[]);
   const select=document.getElementById('vpn-server');
   const list=document.getElementById('vpn-server-list');
   if(key!==vpnNodesKey){
     vpnNodesKey=key;
     vpnDetailsKey='';
+    vpnAppliedIndex=null;
     select.replaceChildren();
     list.replaceChildren();
     select.disabled=!nodes.length;
@@ -2303,7 +2306,13 @@ function updateHub(){
       row.onclick=()=>chooseVpnServer(index);
       list.append(row);
     });
-    select.value=String(nodes[state.vpn_selected]?state.vpn_selected:0);
+  }
+  // An updated applied server is authoritative, but its selection doesn't
+  // change the options or rows. Keep local browsing selection on other updates.
+  const appliedIndex=nodes[state.vpn_selected]?state.vpn_selected:0;
+  if(vpnAppliedIndex!==appliedIndex){
+    vpnAppliedIndex=appliedIndex;
+    select.value=String(appliedIndex);
   }
   if(details!==vpnDetailsKey){
     vpnDetailsKey=details;
@@ -2315,12 +2324,12 @@ function updateHub(){
   document.getElementById('vpn-power').disabled=(!nodes.length&&!enabled)||busy||state.private_mode;
   document.getElementById('vpn-power').classList.toggle('running',running);
   document.getElementById('vpn-probe').disabled=!running||Boolean(state.vpn_probing);
-  document.getElementById('vpn-probe-result').textContent=state.vpn_probe||'Тест HTTPS через активный VPN';
-  document.getElementById('vpn-probe').textContent=state.vpn_probing?'Проверяем…':'Проверить соединение';
+  setText(document.getElementById('vpn-probe-result'),state.vpn_probe||'Тест HTTPS через активный VPN');
+  setText(document.getElementById('vpn-probe'),state.vpn_probing?'Проверяем…':'Проверить соединение');
   document.getElementById('vpn-key').disabled=enabled||busy||state.private_mode;
   document.getElementById('vpn-import').disabled=enabled||busy||state.private_mode;
-  document.getElementById('vpn-import').textContent=busy?'Импортируем…':'Импортировать';
-  document.getElementById('vpn-import-note').textContent=enabled?'Для замены списка серверов сначала отключите VPN.':state.private_mode?'Изменяйте ключи в обычном окне.':'Ключи защищены учётной записью Windows. После импорта поле очищается.';
+  setText(document.getElementById('vpn-import'),busy?'Импортируем…':'Импортировать');
+  setText(document.getElementById('vpn-import-note'),enabled?'Для замены списка серверов сначала отключите VPN.':state.private_mode?'Изменяйте ключи в обычном окне.':'Ключи защищены учётной записью Windows. После импорта поле очищается.');
   document.getElementById('profile-account').title=state.private_mode?'Приватное окно':'Локальный профиль: '+currentLocalProfile().name;
 }
 document.getElementById('vpn-import').onclick=()=>{const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value});setVpnImport(false);};
@@ -2573,9 +2582,15 @@ for(const key of Object.keys(browserDefaults)){
     showBrowserPending();
   };
 }
-function saveBrowserSettings(value){state.browser_settings=value;browserDirtyFields.clear();send('set_browser_settings',{value});renderBrowserSettings();document.getElementById('browser-settings-status').textContent='Настройки отправлены на сохранение';}
+function saveBrowserSettings(value,reset=false){
+  // Peer saves can be queued before either WebView receives browserUpdate.
+  // Only an explicit Reset replaces all fields in the current native profile.
+  const command=reset?{value}:{value,fields:[...browserDirtyFields]};
+  state.browser_settings=value;browserDirtyFields.clear();send('set_browser_settings',command);
+  renderBrowserSettings();document.getElementById('browser-settings-status').textContent='Настройки отправлены на сохранение';
+}
 document.getElementById('save-browser-settings').onclick=()=>{const value={};for(const key of Object.keys(browserDefaults)){const el=document.getElementById('browser-'+key);value[key]=el.type==='checkbox'?el.checked:el.value.trim();}value.zoom_percent=Number(value.zoom_percent);if(value.home_url){try{const url=new URL(value.home_url);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error();}catch{document.getElementById('browser-settings-status').textContent='Нужен HTTP(S)-адрес без логина и пароля';return;}}saveBrowserSettings(value);};
-document.getElementById('reset-browser-settings').onclick=()=>saveBrowserSettings({...browserDefaults});
+document.getElementById('reset-browser-settings').onclick=()=>saveBrowserSettings({...browserDefaults},true);
 let settingsCategory='accounts';
 
 

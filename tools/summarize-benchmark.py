@@ -15,6 +15,7 @@ def summarize(paths):
     runs = defaultdict(lambda: defaultdict(list))
     for path in paths:
         invalid = Counter()
+        out_of_range = Counter()
         with open(path, encoding="utf-8-sig", newline="") as source:
             reader = csv.DictReader(source)
             missing = set(KEY_FIELDS) - set(reader.fieldnames or ())
@@ -34,13 +35,18 @@ def summarize(paths):
                     except ValueError:
                         invalid[metric] += 1
                         continue
-                    if math.isfinite(value):
-                        samples[metric].append(value)
-                    else:
+                    if not math.isfinite(value):
                         invalid[metric] += 1
+                    elif value < 0 or (metric == "CpuPercent" and value > 100):
+                        out_of_range[metric] += 1
+                    else:
+                        samples[metric].append(value)
         if invalid:
             counts = ", ".join(f"{m}={invalid[m]}" for m in METRICS if invalid[m])
             print(f"{path}: ignored non-numeric or non-finite samples: {counts}", file=sys.stderr)
+        if out_of_range:
+            counts = ", ".join(f"{m}={out_of_range[m]}" for m in METRICS if out_of_range[m])
+            print(f"{path}: ignored out-of-range samples: {counts}", file=sys.stderr)
 
     scenarios = defaultdict(lambda: defaultdict(list))
     runs_seen = Counter()
@@ -60,7 +66,7 @@ def summarize(paths):
         status = ("INSUFFICIENT REPEATS: " + ", ".join(insufficient) if insufficient
                   else f">={MIN_REPEATS} independent repeats for all metrics")
         print(" | ".join([scenario, browser, str(runs_seen[scenario, browser]), *values, coverage, status]))
-    print("Runs counts distinct Repeat IDs per scenario/browser; valid repeats count IDs with a finite sample for that metric.")
+    print("Runs counts distinct Repeat IDs per scenario/browser; valid repeats count IDs with a finite, in-range sample for that metric.")
     print("Use a new Repeat ID for every independent browser restart; samples with the same ID form one run.")
     print("Private bytes are committed memory; summed working sets double-count shared pages. Neither is unique RAM.")
 

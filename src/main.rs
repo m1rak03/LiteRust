@@ -175,9 +175,7 @@ enum UiCommand {
     SetCustomization {
         value: storage::Customization,
     },
-    SetBrowserSettings {
-        value: storage::BrowserSettings,
-    },
+    SetBrowserSettings(storage::BrowserSettingsEdit),
     SetBackground {
         value: String,
     },
@@ -2911,18 +2909,23 @@ impl Browser {
                 self.refresh_newtabs();
                 self.notice_localized("Значок сохранён");
             }
-            UiCommand::SetBrowserSettings { mut value } => {
-                value.home_url = value.home_url.trim().to_owned();
-                if !value.valid_home() {
+            UiCommand::SetBrowserSettings(edit) => {
+                let Some(value) = edit.resolve(&self.data.browser_settings) else {
                     self.notice_localized(
                         "Для домашней страницы нужен HTTP(S)-адрес без логина и пароля.",
                     );
                     return;
-                }
+                };
                 let language_changed = self.ui_language != value.language;
-                self.data.browser_settings = value.validated();
-                self.apply_page_zoom();
-                self.persist();
+                if value != self.data.browser_settings {
+                    let zoom_changed =
+                        value.zoom_percent != self.data.browser_settings.zoom_percent;
+                    self.data.browser_settings = value;
+                    if zoom_changed {
+                        self.apply_page_zoom();
+                    }
+                    self.persist();
+                }
                 self.sync_toolbar();
                 self.notice(if language_changed {
                     "Язык интерфейса изменится после перезапуска LiteRust. / Restart LiteRust to change the interface language."
@@ -3315,12 +3318,13 @@ impl Browser {
             UiCommand::NextWindow => self.next_window_requested = true,
             UiCommand::Split { operation } => self.run_split(operation),
             UiCommand::TabGroup { operation } => {
+                let formerly_pinned = self.pinned_page_ids();
                 if self
                     .data
                     .tab_groups
                     .apply(&mut self.data.tabs, &mut self.data.active, operation)
                 {
-                    self.update_background_hints(std::time::Instant::now());
+                    self.tab_group_resources_changed(formerly_pinned);
                     self.persist();
                     self.sync_toolbar();
                 } else {
@@ -3332,6 +3336,7 @@ impl Browser {
                 target,
                 after,
             } => {
+                let formerly_pinned = self.pinned_page_ids();
                 if self.data.tab_groups.move_tab(
                     &mut self.data.tabs,
                     &mut self.data.active,
@@ -3339,7 +3344,7 @@ impl Browser {
                     target,
                     after,
                 ) {
-                    self.update_background_hints(std::time::Instant::now());
+                    self.tab_group_resources_changed(formerly_pinned);
                     self.persist();
                     self.sync_toolbar();
                 }
@@ -5287,6 +5292,30 @@ fn next_window_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_commands_accept_both_legacy_and_field_scoped_saves() {
+        let current = storage::BrowserSettings {
+            history_enabled: false,
+            ..Default::default()
+        };
+        for (command, history) in [
+            (
+                r#"{"action":"set_browser_settings","value":{"zoom_percent":133}}"#,
+                true,
+            ),
+            (
+                r#"{"action":"set_browser_settings","value":{"zoom_percent":133},"fields":["zoom_percent"]}"#,
+                false,
+            ),
+        ] {
+            let UiCommand::SetBrowserSettings(edit) = serde_json::from_str(command).unwrap() else {
+                panic!("expected browser preferences");
+            };
+            let settings = edit.resolve(&current).unwrap();
+            assert_eq!(settings.zoom_percent, 133);
+            assert_eq!(settings.history_enabled, history);
+        }
+    }
     #[test]
     fn google_manager_command_is_explicitly_opt_in() {
         assert!(matches!(

@@ -394,7 +394,7 @@ impl Language {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserSettings {
     pub language: Language,
@@ -405,6 +405,59 @@ pub struct BrowserSettings {
     pub history_enabled: bool,
     pub zoom_percent: u16,
 }
+
+/// Old toolbar clients and an explicit Reset replace the whole value. An
+/// ordinary Save names the controls the user actually edited (possibly none).
+#[derive(Deserialize)]
+pub struct BrowserSettingsEdit {
+    value: BrowserSettings,
+    fields: Option<Vec<BrowserSettingsField>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BrowserSettingsField {
+    Language,
+    HomeUrl,
+    Startup,
+    BackgroundLinks,
+    HistoryEnabled,
+    ZoomPercent,
+}
+
+impl BrowserSettingsEdit {
+    /// Resolve against the native profile, not the snapshot held by the page.
+    /// Same-field writes follow event order; other fields never overwrite peers.
+    pub fn resolve(self, current: &BrowserSettings) -> Option<BrowserSettings> {
+        let mut next = if let Some(fields) = self.fields {
+            let mut merged = current.clone();
+            for field in fields {
+                match field {
+                    BrowserSettingsField::Language => merged.language = self.value.language,
+                    BrowserSettingsField::HomeUrl => {
+                        merged.home_url.clone_from(&self.value.home_url)
+                    }
+                    BrowserSettingsField::Startup => merged.startup = self.value.startup,
+                    BrowserSettingsField::BackgroundLinks => {
+                        merged.background_links = self.value.background_links
+                    }
+                    BrowserSettingsField::HistoryEnabled => {
+                        merged.history_enabled = self.value.history_enabled
+                    }
+                    BrowserSettingsField::ZoomPercent => {
+                        merged.zoom_percent = self.value.zoom_percent
+                    }
+                }
+            }
+            merged
+        } else {
+            self.value
+        };
+        next.home_url = next.home_url.trim().to_owned();
+        next.valid_home().then(|| next.validated())
+    }
+}
+
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
@@ -1881,6 +1934,92 @@ mod appearance_tests {
 #[cfg(test)]
 mod expanded_settings_tests {
     use super::*;
+    #[test]
+    fn settings_saves_sent_before_peer_refresh_preserve_both_edits_in_either_order() {
+        let initial = BrowserSettings {
+            home_url: "https://old.test/".into(),
+            home_in_new_tabs: true, // Stored preference not present in the form.
+            ..BrowserSettings::default()
+        };
+        let first = serde_json::json!({"value":{"home_url":"  https://new.test/  ","history_enabled":true},"fields":["home_url"]});
+        let second = serde_json::json!({"value":{"home_url":"https://old.test/","history_enabled":false},"fields":["history_enabled"]});
+        for commands in [[&first, &second], [&second, &first]] {
+            let mut latest = initial.clone();
+            for command in commands {
+                let edit: BrowserSettingsEdit = serde_json::from_value(command.clone()).unwrap();
+                latest = edit.resolve(&latest).unwrap();
+            }
+            assert_eq!(latest.home_url, "https://new.test/");
+            assert!(!latest.history_enabled);
+            assert!(latest.home_in_new_tabs);
+        }
+    }
+
+    #[test]
+    fn all_visible_preferences_support_last_explicit_write_and_unknown_fields_are_rejected() {
+        let fields = serde_json::json!([
+            "language",
+            "home_url",
+            "startup",
+            "background_links",
+            "history_enabled",
+            "zoom_percent"
+        ]);
+        let value = BrowserSettings {
+            language: Language::En,
+            home_url: "https://first.test/".into(),
+            startup: Startup::Home,
+            background_links: true,
+            history_enabled: false,
+            zoom_percent: 133,
+            ..BrowserSettings::default()
+        };
+        let edit: BrowserSettingsEdit =
+            serde_json::from_value(serde_json::json!({"value":value,"fields":fields})).unwrap();
+        let latest = edit.resolve(&BrowserSettings::default()).unwrap();
+        assert_eq!(latest, value);
+        let command =
+            serde_json::json!({"value":{"home_url":"https://second.test/"},"fields":["home_url"]});
+        let edit: BrowserSettingsEdit = serde_json::from_value(command).unwrap();
+        assert_eq!(
+            edit.resolve(&latest).unwrap(),
+            BrowserSettings {
+                home_url: "https://second.test/".into(),
+                ..value
+            }
+        );
+        assert!(serde_json::from_value::<BrowserSettingsEdit>(
+            serde_json::json!({"value":{},"fields":["typo"]})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn settings_edits_validate_atomically_and_reset_stays_a_full_replacement() {
+        let initial = BrowserSettings {
+            home_url: "https://kept.test/".into(),
+            home_in_new_tabs: true,
+            history_enabled: false,
+            ..BrowserSettings::default()
+        };
+        let edit = |json| {
+            serde_json::from_value::<BrowserSettingsEdit>(json)
+                .unwrap()
+                .resolve(&initial)
+        };
+        let bad = serde_json::json!({"home_url":"file:///invalid", "zoom_percent":900});
+        assert!(
+            edit(serde_json::json!({"value":bad,"fields":["zoom_percent","home_url"]})).is_none()
+        );
+        let unrelated = edit(serde_json::json!({"value":bad,"fields":["zoom_percent"]})).unwrap();
+        assert_eq!(unrelated.zoom_percent, 200);
+        assert_eq!(unrelated.home_url, initial.home_url);
+        let untouched = edit(serde_json::json!({"value":{},"fields":[]})).unwrap();
+        assert_eq!(untouched, initial);
+        let reset = edit(serde_json::json!({"value":{}})).unwrap();
+        assert_eq!(reset, BrowserSettings::default());
+    }
+
     #[test]
     fn startup_preserves_restart_and_accepts_only_safe_home() {
         let mut data = BrowserData {

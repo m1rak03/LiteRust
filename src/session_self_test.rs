@@ -948,6 +948,41 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     check_stale_home_commands(&mut browser, refresh_home)?;
                 }
+                36 => {
+                    // Automatic release may exceed its target while a clean
+                    // background page is pinned. Removing that protection must
+                    // trigger the ordinary guarded release without another click.
+                    browser.handle(UiCommand::SetBackgroundPolicy {
+                        policy: literust_browser::tab_resources::BackgroundPolicy::Off,
+                    });
+                    browser.handle(UiCommand::SetResourceMode {
+                        mode: literust_browser::tab_resources::Mode::Automatic,
+                    });
+                }
+                37 if browser.release_deadline().is_none() => {
+                    let group = browser.data.tabs.iter().find(|tab| tab.id == pinned_tab)
+                        .and_then(|tab| tab.group).ok_or("Pinned release fixture group missing")?;
+                    if !browser.data.tab_groups.entries().iter().any(|entry| entry.id == group && entry.pinned)
+                        || !browser.pages.get(&pinned_tab).is_some_and(|page| !page.foreground)
+                        || browser.pages.len() <= 1
+                    {
+                        return Err("Automatic release fixture requires a pinned background WebView over budget");
+                    }
+                    browser.handle(UiCommand::TabGroup {
+                        operation: literust_browser::tab_groups::Operation::Pin { id: group },
+                    });
+                    if browser.pages.contains_key(&pinned_tab) && browser.release_deadline().is_none() {
+                        return Err("Unpinning an eligible page did not schedule automatic release");
+                    }
+                }
+                38 if browser.release_deadline().is_none() => {
+                    if browser.pages.contains_key(&pinned_tab)
+                        || !browser.data.tabs.iter().any(|tab| tab.id == pinned_tab)
+                        || !browser.pages.contains_key(&browser.active_id())
+                    {
+                        return Err("Unpinning did not release only the background controller while preserving its tab");
+                    }
+                }
                 _ => return Ok(false),
             }
             Ok(true)
@@ -957,7 +992,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = writeln!(log, "phase {stage}: true");
                 stage += 1;
                 since = Instant::now();
-                if stage == 36 {
+                if stage == 39 {
                     result = Ok(());
                     *flow = ControlFlow::Exit;
                 }
@@ -999,6 +1034,10 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         "PASS: note editing and page links, native selection capture, and native Save As HTML"
     )?;
     writeln!(log, "PASS: process metrics, edited and pinned tab protection, manual release and scroll restoration")?;
+    writeln!(
+        log,
+        "PASS: unpinning schedules guarded automatic release without another tab switch"
+    )?;
     writeln!(
         log,
         "PASS: real WebView2 background policy, protected tabs and continued page scripts"
