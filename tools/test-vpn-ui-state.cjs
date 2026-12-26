@@ -81,6 +81,28 @@ async function availableDraft(page){
   assert.equal(await field.inputValue(),'');
   assert(await page.locator('#vpn-import-dialog').isHidden());
 }
+// Import and select a second inert profile while WebView2 stays on its current browser-only proxy.
+async function hotSwitch(page){
+  await show(page,{...base,vpn_enabled:true,vpn_running:true,vpn_system_scope:false});
+  assert(await page.locator('#vpn-open-import').isEnabled(),'active browser-only route may add a key');
+  await page.locator('#vpn-open-import').click();
+  await page.locator('#vpn-key').fill(fakeDraft);
+  await page.locator('#vpn-input-kind').selectOption('keys');
+  await page.locator('#vpn-import').click();
+  assert.equal(await page.locator('#vpn-key').inputValue(),'');
+  assert.deepEqual(await page.evaluate(()=>sent.filter(c=>c.action==='vpn_import')),[{action:'vpn_import',value:fakeDraft,kind:'keys',active_server:0}]);
+  await update(page,{vpn_nodes:['A','B'],vpn_details:['fixture','fixture'],vpn_selected:0});
+  await page.locator('#vpn-server-list [data-index="1"]').click();
+  const prompts=[];page.on('dialog',async d=>{prompts.push(d.message());await d.accept();});
+  await page.locator('#vpn-power').click();
+  assert.deepEqual(await page.evaluate(()=>sent.filter(c=>c.action==='vpn_apply')),[{action:'vpn_apply',enabled:true,system:false,selected:1}]);
+  assert.equal(prompts.length,0,'switching browser-only key must not ask for app restart');
+  await page.locator('#vpn-open-import').click();await page.locator('#vpn-key').fill(fakeDraft);
+  await update(page,{vpn_selected:1});
+  assert(await page.locator('#vpn-import-dialog').isHidden(),'peer switching the active route must invalidate a pending subscription draft');
+  assert.equal(await page.locator('#vpn-key').inputValue(),'');await page.locator('#vpn-power').click();
+  assert.equal(prompts.length,1,'disabling the browser proxy still explicitly confirms restart');
+}
 async function main(){
   const browser=await chromium.launch({headless:true,executablePath:process.env.LITERUST_TEST_BROWSER_EXECUTABLE||undefined});
   let failed=0;
@@ -89,9 +111,9 @@ async function main(){
       const html=process.env.LITERUST_CONTROLS_FIXTURE_EXE
         ?execFileSync(process.env.LITERUST_CONTROLS_FIXTURE_EXE,[language],{encoding:'utf8'}):fixture('security_controls',language);
       for(const [name,run] of Object.entries({
-        tunnelIndicator,tunnelProbe,
+        tunnelIndicator,tunnelProbe,hotSwitch,
         peerImport:page=>secretDraftInvalidation(page,{vpn_importing:true}),
-        peerEnable:page=>secretDraftInvalidation(page,{vpn_enabled:true,vpn_running:true}),
+        peerEnable:page=>secretDraftInvalidation(page,{vpn_enabled:true,vpn_running:true,vpn_system_scope:true}),
         privateContext:page=>secretDraftInvalidation(page,{private_mode:true}),
         availableDraft
       })){

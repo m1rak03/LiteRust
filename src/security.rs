@@ -41,6 +41,11 @@ pub fn hostname_warning(input: &str) -> Option<&'static str> {
 /// Reject unsafe address-bar input instead of sending credentials to a search engine.
 pub fn reject_address_input(input: &str) -> bool {
     let input = input.trim();
+    // A copied profile or subscription may start with a UTF-8 signature.
+    // Reject rather than turning an unrecognized credential-bearing URL into a search.
+    if input.starts_with('\u{feff}') {
+        return true;
+    }
     if input.len() > MAX_URL_LEN || input.chars().any(char::is_control) {
         return true;
     }
@@ -134,6 +139,16 @@ pub fn reject_address_input(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_format_never_searches_a_signature_prefixed_clipboard_value() {
+        for input in [
+            "\u{feff}VMess://U3ludGhldGlj",
+            " \u{feff}ss://U3ludGhldGlj ",
+            "\u{feff}https://127.0.0.1/synthetic-list",
+        ] {
+            assert!(reject_address_input(input));
+        }
+    }
     #[test]
     fn address_input_never_sends_credentials_to_search() {
         for input in [

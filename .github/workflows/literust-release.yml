@@ -100,6 +100,7 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Runtime installer signature invalid' }
           Start-Process ./runtime-installer.exe -ArgumentList '/silent','/install' -Wait
           Copy-Item $loader.FullName target/release/WebView2Loader.dll
+          Copy-Item vendor/xray/xray.exe target/release/xray.exe
           Copy-Item vendor/sing-box/sing-box.exe target/release/
           Copy-Item vendor/sing-box/libcronet.dll target/release/
           Copy-Item packaging/system-vpn.ps1 target/release/
@@ -263,6 +264,8 @@ jobs:
           }
           node tools/test-downloads-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native download manager test failed' }
+          node tools/test-vpn-switch-windows.cjs (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
           node tools/test-split-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native split view, workspace, tools, resource or diagnostics test failed' }
           & ./tools/test-window-lifecycle.ps1 -Exe (Resolve-Path target/release/literust-browser.exe)

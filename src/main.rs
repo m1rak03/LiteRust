@@ -17,6 +17,8 @@ mod session_self_test;
 #[cfg(windows)]
 mod tab_load_benchmark;
 #[cfg(windows)]
+mod vpn_switch_self_test;
+#[cfg(windows)]
 mod webview_resources;
 #[cfg(windows)]
 mod windows_platform;
@@ -283,6 +285,8 @@ enum UiCommand {
         value: String,
         #[serde(default)]
         kind: vpn::ImportKind,
+        #[serde(default)]
+        active_server: Option<usize>,
     },
     VpnApply {
         #[serde(default)]
@@ -657,6 +661,8 @@ struct Browser {
     vpn_probe: String,
     vpn_probing: bool,
     restart_requested: bool,
+    #[cfg(windows)]
+    vpn_hot_request: Option<vpn::Vault>,
     data: BrowserData,
     ui_language: storage::Language,
     shortcut_catalog: Vec<(&'static str, String, &'static str)>,
@@ -744,6 +750,8 @@ impl Browser {
             vpn_probe: String::new(),
             vpn_probing: false,
             restart_requested: false,
+            #[cfg(windows)]
+            vpn_hot_request: None,
             context,
             #[cfg(windows)]
             page_environment: None,
@@ -3003,9 +3011,20 @@ impl Browser {
                 }
                 self.sync_toolbar();
             }
-            UiCommand::VpnImport { value, kind } => {
-                if self.private_mode || self.vpn_importing || self.vpn_vault.enabled {
-                    self.notice_localized("Импорт доступен в обычном окне при выключенном VPN.");
+            UiCommand::VpnImport {
+                value,
+                kind,
+                active_server,
+            } => {
+                if active_server != self.vpn_vault.enabled.then_some(self.vpn_vault.selected)
+                    || self.private_mode
+                    || self.vpn_importing
+                    || (self.vpn_vault.enabled
+                        && (self.vpn_vault.system_scope
+                            || !self.vpn_running
+                            || self.vpn_port.is_none()))
+                {
+                    self.notice_localized("Импорт недоступен в этом режиме VPN");
                     return;
                 }
                 if value.len() > vpn::MAX_IMPORT {
@@ -3038,6 +3057,20 @@ impl Browser {
                 }
                 if self.pages.values().any(LivePage::busy) {
                     self.notice_localized("Дождитесь завершения скачиваний перед изменением VPN.");
+                    return;
+                }
+                #[cfg(windows)]
+                if self.vpn_vault.enabled && enabled && !self.vpn_vault.system_scope && !system {
+                    if self.vpn_vault.selected == selected && self.vpn_running {
+                        return;
+                    }
+                    if self.vpn_probing {
+                        self.notice_localized("Дождитесь окончания проверки VPN.");
+                        return;
+                    }
+                    let mut candidate = (*self.vpn_vault).clone();
+                    candidate.selected = selected;
+                    self.vpn_hot_request = Some(candidate);
                     return;
                 }
                 let previous = self.vpn_vault.clone();
@@ -4212,6 +4245,7 @@ fn main() {
             let result = match pair[1].as_str() {
                 "extensions" => session_self_test::extensions(),
                 "downloads" => session_self_test::downloads(),
+                "vpn-switch" => vpn_switch_self_test::run(),
                 "split" => session_self_test::split(false),
                 "split-private" => session_self_test::split(true),
                 "tab-load" => tab_load_benchmark::run(),
@@ -4420,7 +4454,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     #[cfg(windows)]
-    let vpn_port = vpn_tunnel.as_ref().map(|t| t.port);
+    let mut vpn_relay = if !private_mode && !vpn_vault.system_scope {
+        vpn_tunnel
+            .as_ref()
+            .map(|t| t.backend().and_then(literust_browser::vpn_hot::Relay::new))
+            .transpose()?
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let vpn_port = vpn_relay
+        .as_ref()
+        .map(|r| r.port())
+        .or_else(|| vpn_tunnel.as_ref().map(|t| t.port));
     #[cfg(windows)]
     let mut system_vpn = if vpn_vault.enabled && vpn_vault.system_scope && !private_mode {
         let result = literust_browser::system_vpn::SystemTunnel::start(
@@ -4487,6 +4533,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         {
             if windows[0].vpn_running && vpn_tunnel.as_mut().is_some_and(|tunnel| !tunnel.alive()) {
+                if let Some(relay) = &mut vpn_relay { relay.replace(None); }
                 note_diagnostic(diagnostics::Event::ProxyStopped);
                 for browser in &mut windows {
                     browser.vpn_running = false;
@@ -4558,6 +4605,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     focused = windows[owner].window.id();
                     handled = Some(owner);
+                }
+            }
+        }
+        #[cfg(windows)]
+        if let Some(index) = handled {
+            if let Some(next) = windows[index].vpn_hot_request.take() {
+                let result = vpn_relay.as_mut().ok_or_else(|| std::io::Error::other("Не найден локальный маршрут VPN")).and_then(|relay|
+                    literust_browser::vpn_platform::switch_browser_route(&profile_root(), &next, relay, &mut vpn_tunnel));
+                if result.is_ok() {
+                    windows[index].vpn_vault = std::rc::Rc::new(next);
+                    for browser in &mut windows {
+                        browser.vpn_running = true;
+                        browser.vpn_probe.clear();
+                        browser.cancel_all_suggestions();
+                    }
+                    windows[index].notice_localized("VPN-сервер изменён без перезапуска. Доступность можно проверить в VPN-хабе.");
+                    refresh = true;
+                } else {
+                    windows[index].notice_localized("Не удалось применить новый VPN-сервер. Маршрут не изменён.");
                 }
             }
         }
@@ -5026,7 +5092,7 @@ fn dispatch_window_browser_event<'a>(
     mut peers: impl Iterator<Item = &'a Browser>,
     event: AppEvent,
 ) {
-    // A VPN change saves the shared vault and restarts the entire process.
+    // A VPN change can interrupt active transfers or restart the process.
     // Refuse before mutation if a download or print is busy in ANY window.
     if matches!(&event, AppEvent::Ui(UiCommand::VpnApply { .. }))
         && (browser.pages.values().any(LivePage::busy)
@@ -5154,22 +5220,42 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
             browser.vpn_importing = false;
             match result {
                 Ok(nodes) => {
-                    let system_scope = browser.vpn_vault.system_scope;
-                    let previous = std::mem::replace(
-                        &mut browser.vpn_vault,
-                        std::rc::Rc::new(vpn::Vault {
+                    let active = browser.vpn_vault.enabled;
+                    let next = if active {
+                        if !browser.vpn_running || browser.private_mode {
+                            browser.notice_localized("Импорт недоступен в этом режиме VPN");
+                            browser.sync_toolbar();
+                            return;
+                        }
+                        match literust_browser::vpn_hot::append_while_active(
+                            &browser.vpn_vault,
+                            nodes,
+                        ) {
+                            Ok(next) => next,
+                            Err(message) => {
+                                browser.notice_localized(message);
+                                browser.sync_toolbar();
+                                return;
+                            }
+                        }
+                    } else {
+                        vpn::Vault {
                             nodes,
                             enabled: false,
                             selected: 0,
-                            system_scope,
-                        }),
-                    );
+                            system_scope: browser.vpn_vault.system_scope,
+                        }
+                    };
+                    let previous =
+                        std::mem::replace(&mut browser.vpn_vault, std::rc::Rc::new(next));
                     #[cfg(windows)]
                     if literust_browser::vpn_platform::save(&profile_root(), &browser.vpn_vault)
                         .is_err()
                     {
                         browser.vpn_vault = previous;
                         browser.notice_localized("Не удалось сохранить VPN-ключи");
+                    } else if active {
+                        browser.notice_localized("Список VPN обновлён. Выберите сервер для переключения без перезапуска.");
                     } else {
                         browser.notice_localized("Серверы импортированы и защищены учётной записью Windows. Выберите сервер и подключитесь.");
                     }

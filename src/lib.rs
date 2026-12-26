@@ -40,3 +40,5 @@ pub mod tab_groups;
 pub mod tab_resources;
 pub mod window_session;
 pub mod workspaces;
+
+pub mod vpn_hot;

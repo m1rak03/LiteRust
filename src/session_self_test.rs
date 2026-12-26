@@ -601,9 +601,9 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         .ordinary
                         .as_ref()
                         .ok_or("Original tabs missing after serialization")?;
-                    if !parked
+                    if parked
                         .split
-                        .is_some_and(|split| split.panes == [ids[1], ids[0]])
+                        .is_none_or(|split| split.panes != [ids[1], ids[0]])
                         || parked.tab_groups.entries().len() != 1
                         || restored.active_workspace().map(|space| space.name.as_str())
                             != Some("Named fixture")
@@ -985,7 +985,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     let group = browser.data.tabs.iter().find(|tab| tab.id == pinned_tab)
                         .and_then(|tab| tab.group).ok_or("Pinned release fixture group missing")?;
                     if !browser.data.tab_groups.entries().iter().any(|entry| entry.id == group && entry.pinned)
-                        || !browser.pages.get(&pinned_tab).is_some_and(|page| !page.foreground)
+                        || browser.pages.get(&pinned_tab).is_none_or(|page| page.foreground)
                         || browser.pages.len() <= 1
                     {
                         return Err("Automatic release fixture requires a pinned background WebView over budget");
@@ -1151,29 +1151,58 @@ fn check_peer_vpn_restart(
         Some(owner),
     )
     .map_err(|_| "Create second window for VPN restart fixture")?;
+    sender.vpn_vault = std::rc::Rc::new(literust_browser::vpn::Vault {
+        enabled: true,
+        selected: 0,
+        system_scope: false,
+        nodes: literust_browser::vpn::import_with_kind(
+            "http://127.0.0.1:18081\nhttp://127.0.0.1:18082",
+            None,
+            literust_browser::vpn::ImportKind::Keys,
+        )?,
+    });
+    sender.vpn_running = true;
     let before = sender.vpn_vault.clone();
     let path = super::profile_root().join("vpn.dpapi");
     let bytes = std::fs::read(&path).ok();
-    for printing in [false, true] {
+    for (printing, hot) in [(false, false), (true, false), (false, true), (true, true)] {
         page.downloads.set(usize::from(!printing));
         page.printing.set(printing);
         dispatch_window_browser_event(
             &mut sender,
             std::iter::once(owner),
             AppEvent::Ui(UiCommand::VpnApply {
-                enabled: false,
-                selected: 0,
-                system: !before.system_scope,
+                enabled: hot,
+                selected: usize::from(hot),
+                system: !hot,
             }),
         );
         page.downloads.set(0);
         page.printing.set(false);
         if sender.restart_requested
+            || sender.vpn_hot_request.is_some()
             || !std::rc::Rc::ptr_eq(&before, &sender.vpn_vault)
             || std::fs::read(&path).ok() != bytes
         {
             return Err("Busy peer did not block a process-wide VPN restart and vault write");
         }
+    }
+    dispatch_window_browser_event(
+        &mut sender,
+        std::iter::once(owner),
+        AppEvent::Ui(UiCommand::VpnApply {
+            enabled: true,
+            selected: 1,
+            system: false,
+        }),
+    );
+    if sender.restart_requested
+        || sender.vpn_hot_request.is_none_or(|v| v.selected != 1)
+        || std::fs::read(&path).ok() != bytes
+    {
+        return Err(
+            "Idle browser-only switch must stage a route, not restart or save before readiness",
+        );
     }
     Ok(())
 }
