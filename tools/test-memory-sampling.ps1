@@ -52,62 +52,105 @@ try {
     # or send real keystrokes in this fixture. Failure cases cannot produce a result CSV.
     Add-Type -TypeDefinition @'
 using System;
+using System.IO;
 public static class LiteRustBenchmarkWindow {
-    public static int Foreground, Owner, Requests, AcquireAfter;
+    public static int Foreground, Owner, Requests, AcquireAfter, Focus, Sent, TotalSent;
+    public static string Mode, LogPath;
     public static IntPtr GetForegroundWindow() { return (IntPtr)Foreground; }
     public static uint OwnerOf(IntPtr h) { return h == (IntPtr)123 ? (uint)Owner : 999u; }
     public static bool SetForegroundWindow(IntPtr h) {
         if (h != (IntPtr)123 || Owner != 100) throw new Exception("Activation of foreign window");
         if (++Requests >= AcquireAfter) Foreground = 123;
-        return false; // Not a reliable observation of the foreground, even on a later poll.
+        return false;
+    }
+    public static IntPtr FocusedChild(IntPtr h) {
+        return h == (IntPtr)123 && Foreground == 123 && Focus == 456
+            ? (IntPtr)456 : IntPtr.Zero;
+    }
+    public static void SendNewTab(IntPtr h, uint pid) {
+        if (h != (IntPtr)123 || pid != 100 || Owner != 100 || FocusedChild(h) == IntPtr.Zero)
+            throw new Exception("Unsafe fixture input");
+        Sent++; TotalSent++;
+        if (Mode == "partial") throw new Exception("incomplete input");
+        if (!((Mode == "dropped" || Mode == "late-ack") && Sent == 2)) {
+            File.AppendAllText(LogPath, "Shortcut dispatched: new_tab\n");
+            if (Mode == "duplicate")
+                File.AppendAllText(LogPath, "Shortcut dispatched: new_tab\n");
+            if (Mode != "missing-doc" && !(Mode == "stale-doc" && Sent == 2)) {
+                File.AppendAllText(LogPath, "New tab document ready\n");
+                if (Mode == "stale-doc" && Sent == 1)
+                    File.AppendAllText(LogPath, "New tab document ready\n");
+            }
+        }
+        if (Mode == "lost" && Sent == 2) Foreground=777;
+        if (Mode == "child-lost" && Sent == 2) Focus=777;
     }
 }
 '@
-    $fixture = @{ totalSent=0; sent=0; log=''; mode='complete' }
+    $fixture = @{ log=''; mode='complete'; lockedAttempts=0; oldLog=(Join-Path $diagnostics 'startup.log'); roots=[Collections.Generic.HashSet[string]]::new(); delivered=$false }
     function New-Object([string]$ComObject) {
         if ($ComObject -ne 'WScript.Shell') { throw "Unexpected object: $ComObject" }
         $keys = [pscustomobject]@{}
         $keys | Add-Member ScriptMethod AppActivate {
             if ($args[0] -ne 100) { throw 'Activation must target the benchmark PID' }
             if ($fixture.mode -eq 'alternate') { [LiteRustBenchmarkWindow]::Foreground=123; return $false }
-            return $true  # In the foreign case, this must never grant permission to send.
+            return $true
         }
-        $keys | Add-Member ScriptMethod SendKeys {
-            if ($args[0] -cne '^t') { throw 'Unexpected fixture command' }
-            $fixture.totalSent++; $fixture.sent++
-            if (!(($fixture.mode -eq 'dropped' -and $fixture.sent -eq 2) -or ($fixture.mode -eq 'late-ack' -and $fixture.sent -eq 4))) {
-                [IO.File]::AppendAllText($fixture.log, "Shortcut dispatched: new_tab`n")
-            }
-            if ($fixture.mode -eq 'lost' -and $fixture.sent -eq 2) { [LiteRustBenchmarkWindow]::Foreground=777 }
-        }
+        $keys | Add-Member ScriptMethod SendKeys { throw 'legacy COM SendKeys must not be used' }
         $keys
     }
-    function Start-Process([string]$FilePath, [string]$ArgumentList, [switch]$PassThru) {
+    function Start-Process([string]$FilePath, [string]$ArgumentList, [switch]$PassThru, [hashtable]$Environment) {
         if ($FilePath -notin @('old-fixture','new-fixture')) { throw "Unexpected executable: $FilePath" }
+        if ($ArgumentList -ne '--profile main --private --vpn-off' -or !$Environment.LOCALAPPDATA -or $Environment.LOCALAPPDATA -eq $env:LOCALAPPDATA) {
+            throw 'run lacks a private isolated fixture profile'
+        }
+        $root=$Environment.LOCALAPPDATA
+        if (!$fixture.roots.Add($root) -or !(Test-Path -LiteralPath $root -PathType Container)) {
+            throw 'run profile reused or missing'
+        }
         $logName = if ($FilePath -eq 'old-fixture') {'startup.log'} else {'private-startup.log'}
-        $fixture.log=Join-Path $diagnostics $logName
+        $diag = Join-Path $root 'LiteRustBrowser/diagnostics'
+        New-Item -ItemType Directory -Path $diag -Force | Out-Null
+        $fixture.log=Join-Path $diag $logName
         [IO.File]::WriteAllText($fixture.log, "Main toolbar IPC ready`n")
-        $fixture.sent=0; $fixture.delivered=$false
+        if ($fixture.mode -ne 'missing-first-doc') { [IO.File]::AppendAllText($fixture.log, "New tab document ready`n") }
+        $fixture.delivered=$false; $fixture.lockedAttempts=0
+        [LiteRustBenchmarkWindow]::Sent=0
+        [LiteRustBenchmarkWindow]::Mode=$fixture.mode
+        [LiteRustBenchmarkWindow]::LogPath=$fixture.log
         [LiteRustBenchmarkWindow]::Requests=0
         [LiteRustBenchmarkWindow]::AcquireAfter=2
         [LiteRustBenchmarkWindow]::Owner=if ($fixture.mode -eq 'stale') {999} else {100}
         [LiteRustBenchmarkWindow]::Foreground=if ($fixture.mode -in @('delayed','foreign','alternate')) {777} else {123}
+        [LiteRustBenchmarkWindow]::Focus=if ($fixture.mode -in @('late-child','no-child')) {777} else {456}
         if ($fixture.mode -in @('foreign','alternate')) { [LiteRustBenchmarkWindow]::AcquireAfter=[int]::MaxValue }
         $app = [pscustomobject]@{Id=100; HasExited=$false; StartTime=$epoch.AddSeconds(10); MainWindowHandle=123}
-        $app | Add-Member ScriptMethod Refresh { if ($fixture.mode -eq 'swapped' -and $fixture.sent -ge 2) { $this.MainWindowHandle=321 } }
+        $app | Add-Member ScriptMethod Refresh { if ($fixture.mode -eq 'swapped' -and [LiteRustBenchmarkWindow]::Sent -ge 2) { $this.MainWindowHandle=321 } }
         $app | Add-Member ScriptMethod CloseMainWindow {return $true}
-        $app | Add-Member ScriptMethod WaitForExit {return $true}
+        $app | Add-Member ScriptMethod WaitForExit {$this.HasExited=$true;return $true}
+        $app | Add-Member ScriptMethod Dispose {}
         $app
     }
+    function Remove-Item {
+        [CmdletBinding()]param([string]$LiteralPath,[switch]$Recurse,[switch]$Force)
+        # A renderer can release a handle shortly after its parent has exited.
+        # Inject a transient failure only for this test's actual generated root.
+        if ($fixture.mode -eq 'cleanup-lock' -and $fixture.roots.Contains($LiteralPath) -and $fixture.lockedAttempts++ -eq 0) {
+            throw 'synthetic transient file lock'
+        }
+        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Recurse:$Recurse -Force:$Force
+    }
     function Start-Sleep([int]$Seconds, [int]$Milliseconds) {
-        if ($fixture.mode -eq 'late-ack' -and $fixture.sent -eq 4 -and $Milliseconds -eq 100 -and !$fixture.delivered) {
-            [IO.File]::AppendAllText($fixture.log, "Shortcut dispatched: new_tab`n")
+        if ($fixture.mode -eq 'late-ack' -and [LiteRustBenchmarkWindow]::Sent -eq 2 -and $Milliseconds -eq 100 -and !$fixture.delivered) {
+            [IO.File]::AppendAllText($fixture.log, "Shortcut dispatched: new_tab`nNew tab document ready`n")
             $fixture.delivered=$true
         }
+        if ($fixture.mode -eq 'late-child' -and $Milliseconds -eq 100) { [LiteRustBenchmarkWindow]::Focus=456 }
     }
     try {
         $env:LOCALAPPDATA = $local
         New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
+        [IO.File]::WriteAllText($fixture.oldLog,'do not read or remove existing profile')
         foreach ($case in @('complete','exited','reused')) {
             & (Join-Path $PSScriptRoot 'benchmark-release-windows.ps1') -OldExe old-fixture -NewExe new-fixture -OutputPath $csv | Out-Null
             $rows = @(Import-Csv -LiteralPath $csv)
@@ -124,9 +167,12 @@ public static class LiteRustBenchmarkWindow {
         }
         foreach ($spec in @(
             @('delayed',24,$null), @('alternate',24,$null), @('foreign',0,'foreground'), @('stale',0,'owner'),
-            @('lost',2,'foreground'), @('swapped',2,'owner'), @('dropped',4,'dispatch'), @('late-ack',24,$null)
+            @('lost',2,'foreground'), @('swapped',2,'owner'), @('dropped',2,'dispatch'), @('late-ack',24,$null),
+            @('no-child',0,'child focus'), @('late-child',24,$null), @('child-lost',2,'child focus'),
+            @('partial',1,'incomplete input'), @('missing-doc',1,'document'), @('duplicate',1,'dispatch'),
+            @('missing-first-doc',0,'first document'), @('stale-doc',2,'document'), @('cleanup-lock',24,$null)
         )) {
-            $fixture.mode=$spec[0]; $fixture.totalSent=0; $errorText=''
+            $fixture.mode=$spec[0]; [LiteRustBenchmarkWindow]::TotalSent=0; $errorText=''
             Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue
             try {
                 & (Join-Path $PSScriptRoot 'benchmark-release-windows.ps1') -OldExe old-fixture -NewExe new-fixture -OutputPath $csv | Out-Null
@@ -139,16 +185,18 @@ public static class LiteRustBenchmarkWindow {
             } elseif ($errorText -notmatch $expectedError -or (Test-Path -LiteralPath $csv)) {
                 $failures += "$($fixture.mode): missing explicit failure, or produced invalid CSV: $errorText"
             }
-            if ($fixture.totalSent -ne $spec[1]) {
-                $failures += "$($fixture.mode): sent $($fixture.totalSent) commands, expected $($spec[1])"
+            if ([LiteRustBenchmarkWindow]::TotalSent -ne $spec[1]) {
+                $failures += "$($fixture.mode): sent $([LiteRustBenchmarkWindow]::TotalSent) commands, expected $($spec[1])"
             }
         }
+        if ([IO.File]::ReadAllText($fixture.oldLog) -cne 'do not read or remove existing profile') { $failures += 'original profile log changed' }
+        foreach ($root in $fixture.roots) { if (Test-Path -LiteralPath $root) { $failures += 'fixture profile not removed after process exit' } }
     } finally {
         $env:LOCALAPPDATA = $previousLocalAppData
         if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Recurse -Force }
     }
     if ($failures) { throw ($failures -join " | ") }
-    Write-Output 'PASS: bounded foreground acquisition, refused activation, stale owner, changed handle, mid-sample focus loss and lost/delayed dispatch'
+    Write-Output 'PASS: isolated profiles, bounded foreground and child focus, native input count, per-command dispatch and document readiness'
     Write-Output 'PASS: 3 synthetic process inventories in both manual and release CSV paths; ancestry, PID identity, missing vs measured zero and independent controls'
 } finally {
     if (Test-Path -LiteralPath $csv) { Remove-Item -LiteralPath $csv }
