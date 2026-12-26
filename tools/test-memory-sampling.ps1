@@ -48,24 +48,63 @@ try {
     $previousLocalAppData = $env:LOCALAPPDATA
     $local = Join-Path ([IO.Path]::GetTempPath()) ('literust-release-memory-' + [Guid]::NewGuid())
     $diagnostics = Join-Path $local 'LiteRustBrowser/diagnostics'
+    # A process-owned handle is not necessarily the foreground window; never call user32
+    # or send real keystrokes in this fixture. Failure cases cannot produce a result CSV.
+    Add-Type -TypeDefinition @'
+using System;
+public static class LiteRustBenchmarkWindow {
+    public static int Foreground, Owner, Requests, AcquireAfter;
+    public static IntPtr GetForegroundWindow() { return (IntPtr)Foreground; }
+    public static uint OwnerOf(IntPtr h) { return h == (IntPtr)123 ? (uint)Owner : 999u; }
+    public static bool SetForegroundWindow(IntPtr h) {
+        if (h != (IntPtr)123 || Owner != 100) throw new Exception("Activation of foreign window");
+        if (++Requests >= AcquireAfter) Foreground = 123;
+        return false; // Not a reliable observation of the foreground, even on a later poll.
+    }
+}
+'@
+    $fixture = @{ totalSent=0; sent=0; log=''; mode='complete' }
     function New-Object([string]$ComObject) {
         if ($ComObject -ne 'WScript.Shell') { throw "Unexpected object: $ComObject" }
         $keys = [pscustomobject]@{}
-        $keys | Add-Member ScriptMethod AppActivate { return $true }
-        $keys | Add-Member ScriptMethod SendKeys {}
+        $keys | Add-Member ScriptMethod AppActivate {
+            if ($args[0] -ne 100) { throw 'Activation must target the benchmark PID' }
+            if ($fixture.mode -eq 'alternate') { [LiteRustBenchmarkWindow]::Foreground=123; return $false }
+            return $true  # In the foreign case, this must never grant permission to send.
+        }
+        $keys | Add-Member ScriptMethod SendKeys {
+            if ($args[0] -cne '^t') { throw 'Unexpected fixture command' }
+            $fixture.totalSent++; $fixture.sent++
+            if (!(($fixture.mode -eq 'dropped' -and $fixture.sent -eq 2) -or ($fixture.mode -eq 'late-ack' -and $fixture.sent -eq 4))) {
+                [IO.File]::AppendAllText($fixture.log, "Shortcut dispatched: new_tab`n")
+            }
+            if ($fixture.mode -eq 'lost' -and $fixture.sent -eq 2) { [LiteRustBenchmarkWindow]::Foreground=777 }
+        }
         $keys
     }
     function Start-Process([string]$FilePath, [string]$ArgumentList, [switch]$PassThru) {
         if ($FilePath -notin @('old-fixture','new-fixture')) { throw "Unexpected executable: $FilePath" }
         $logName = if ($FilePath -eq 'old-fixture') {'startup.log'} else {'private-startup.log'}
-        [IO.File]::WriteAllText((Join-Path $diagnostics $logName), 'Main toolbar IPC ready')
+        $fixture.log=Join-Path $diagnostics $logName
+        [IO.File]::WriteAllText($fixture.log, "Main toolbar IPC ready`n")
+        $fixture.sent=0; $fixture.delivered=$false
+        [LiteRustBenchmarkWindow]::Requests=0
+        [LiteRustBenchmarkWindow]::AcquireAfter=2
+        [LiteRustBenchmarkWindow]::Owner=if ($fixture.mode -eq 'stale') {999} else {100}
+        [LiteRustBenchmarkWindow]::Foreground=if ($fixture.mode -in @('delayed','foreign','alternate')) {777} else {123}
+        if ($fixture.mode -in @('foreign','alternate')) { [LiteRustBenchmarkWindow]::AcquireAfter=[int]::MaxValue }
         $app = [pscustomobject]@{Id=100; HasExited=$false; StartTime=$epoch.AddSeconds(10); MainWindowHandle=123}
-        $app | Add-Member ScriptMethod Refresh {}
+        $app | Add-Member ScriptMethod Refresh { if ($fixture.mode -eq 'swapped' -and $fixture.sent -ge 2) { $this.MainWindowHandle=321 } }
         $app | Add-Member ScriptMethod CloseMainWindow {return $true}
         $app | Add-Member ScriptMethod WaitForExit {return $true}
         $app
     }
-    function Start-Sleep([int]$Seconds, [int]$Milliseconds) {}
+    function Start-Sleep([int]$Seconds, [int]$Milliseconds) {
+        if ($fixture.mode -eq 'late-ack' -and $fixture.sent -eq 4 -and $Milliseconds -eq 100 -and !$fixture.delivered) {
+            [IO.File]::AppendAllText($fixture.log, "Shortcut dispatched: new_tab`n")
+            $fixture.delivered=$true
+        }
+    }
     try {
         $env:LOCALAPPDATA = $local
         New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
@@ -83,11 +122,33 @@ try {
                 }
             }
         }
+        foreach ($spec in @(
+            @('delayed',24,$null), @('alternate',24,$null), @('foreign',0,'foreground'), @('stale',0,'owner'),
+            @('lost',2,'foreground'), @('swapped',2,'owner'), @('dropped',4,'dispatch'), @('late-ack',24,$null)
+        )) {
+            $fixture.mode=$spec[0]; $fixture.totalSent=0; $errorText=''
+            Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue
+            try {
+                & (Join-Path $PSScriptRoot 'benchmark-release-windows.ps1') -OldExe old-fixture -NewExe new-fixture -OutputPath $csv | Out-Null
+            } catch { $errorText=$_.Exception.Message }
+            $expectedError=$spec[2]
+            if ($null -eq $expectedError) {
+                if ($errorText -or !(Test-Path -LiteralPath $csv) -or @(Import-Csv -LiteralPath $csv).Count -ne 18) {
+                    $failures += "$($fixture.mode): valid run did not yield all 18 rows: $errorText"
+                }
+            } elseif ($errorText -notmatch $expectedError -or (Test-Path -LiteralPath $csv)) {
+                $failures += "$($fixture.mode): missing explicit failure, or produced invalid CSV: $errorText"
+            }
+            if ($fixture.totalSent -ne $spec[1]) {
+                $failures += "$($fixture.mode): sent $($fixture.totalSent) commands, expected $($spec[1])"
+            }
+        }
     } finally {
         $env:LOCALAPPDATA = $previousLocalAppData
         if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Recurse -Force }
     }
     if ($failures) { throw ($failures -join " | ") }
+    Write-Output 'PASS: bounded foreground acquisition, refused activation, stale owner, changed handle, mid-sample focus loss and lost/delayed dispatch'
     Write-Output 'PASS: 3 synthetic process inventories in both manual and release CSV paths; ancestry, PID identity, missing vs measured zero and independent controls'
 } finally {
     if (Test-Path -LiteralPath $csv) { Remove-Item -LiteralPath $csv }
