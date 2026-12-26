@@ -54,12 +54,37 @@ try {
 using System;
 using System.IO;
 public static class LiteRustBenchmarkWindow {
-    public static int Foreground, Owner, Requests, AcquireAfter, Focus, Sent, TotalSent;
+    public static int Foreground, Owner, Requests, AcquireAfter, Focus, Sent, TotalSent, Observations, Stable;
     public static string Mode, LogPath;
     public static IntPtr GetForegroundWindow() { return (IntPtr)Foreground; }
     public static uint OwnerOf(IntPtr h) { return h == (IntPtr)123 ? (uint)Owner : 999u; }
+    // Simulates the independently qualified native candidates, not .NET's
+    // first visible main-window guess. No host UI APIs are called.
+    public static IntPtr[] FindBrowserWindows(uint pid, string[] titles) {
+        if (pid != 100) throw new Exception("Wrong process enumeration");
+        bool baseline=LogPath.EndsWith("startup.log", StringComparison.Ordinal)
+            && !LogPath.EndsWith("private-startup.log", StringComparison.Ordinal);
+        if (baseline ? !(titles.Length == 1 && titles[0] == "LiteRust 0.16-alpha.2 — приватное окно")
+            : !(titles.Length == 2 && titles[0] == "LiteRust — приватное окно" && titles[1] == "LiteRust — private window"))
+            throw new Exception("Unexpected exact expected private titles");
+        Observations++;
+        if (Owner != 100 || Mode == "missing-native" || (Mode == "vanished" && Sent >= 2))
+            return Array.Empty<IntPtr>();
+        if (Mode == "ambiguous" || (Mode == "late-ambiguous" && Sent >= 2))
+            return new[] { (IntPtr)123, (IntPtr)321 };
+        if (Mode == "unstable") return new[] { (IntPtr)(Observations % 2 == 0 ? 123 : 321) };
+        if (Mode == "swapped" && Sent >= 2) return new[] { (IntPtr)321 };
+        if (Mode == "settling") {
+            if (Observations == 1) return Array.Empty<IntPtr>();
+            if (Observations == 2) return new[] { (IntPtr)123, (IntPtr)321 };
+            if (Observations == 3) return new[] { (IntPtr)321 };
+        }
+        Stable++;
+        return new[] { (IntPtr)123 };
+    }
     public static bool SetForegroundWindow(IntPtr h) {
         if (h != (IntPtr)123 || Owner != 100) throw new Exception("Activation of foreign window");
+        if (Mode == "settling" && Stable < 5) throw new Exception("Activation before stable native identity");
         if (++Requests >= AcquireAfter) Foreground = 123;
         return false;
     }
@@ -67,9 +92,11 @@ public static class LiteRustBenchmarkWindow {
         return h == (IntPtr)123 && Foreground == 123 && Focus == 456
             ? (IntPtr)456 : IntPtr.Zero;
     }
-    public static void SendNewTab(IntPtr h, uint pid) {
-        if (h != (IntPtr)123 || pid != 100 || Owner != 100 || FocusedChild(h) == IntPtr.Zero)
+    public static void SendNewTab(IntPtr h, uint pid, string[] titles) {
+        if (h != (IntPtr)123 || pid != 100 || Owner != 100 || FocusedChild(h) == IntPtr.Zero || (Mode == "settling" && Stable < 5))
             throw new Exception("Unsafe fixture input");
+        var matches=FindBrowserWindows(pid,titles);
+        if (matches.Length != 1 || matches[0] != h) throw new Exception("Unsafe native identity before fixture input");
         Sent++; TotalSent++;
         if (Mode == "partial") throw new Exception("incomplete input");
         if (!((Mode == "dropped" || Mode == "late-ack") && Sent == 2)) {
@@ -119,13 +146,21 @@ public static class LiteRustBenchmarkWindow {
         [LiteRustBenchmarkWindow]::Mode=$fixture.mode
         [LiteRustBenchmarkWindow]::LogPath=$fixture.log
         [LiteRustBenchmarkWindow]::Requests=0
+        [LiteRustBenchmarkWindow]::Observations=0
+        [LiteRustBenchmarkWindow]::Stable=0
         [LiteRustBenchmarkWindow]::AcquireAfter=2
         [LiteRustBenchmarkWindow]::Owner=if ($fixture.mode -eq 'stale') {999} else {100}
-        [LiteRustBenchmarkWindow]::Foreground=if ($fixture.mode -in @('delayed','foreign','alternate')) {777} else {123}
+        [LiteRustBenchmarkWindow]::Foreground=if ($fixture.mode -in @('delayed','foreign','alternate','settling')) {777} else {123}
         [LiteRustBenchmarkWindow]::Focus=if ($fixture.mode -in @('late-child','no-child')) {777} else {456}
         if ($fixture.mode -in @('foreign','alternate')) { [LiteRustBenchmarkWindow]::AcquireAfter=[int]::MaxValue }
-        $app = [pscustomobject]@{Id=100; HasExited=$false; StartTime=$epoch.AddSeconds(10); MainWindowHandle=123}
-        $app | Add-Member ScriptMethod Refresh { if ($fixture.mode -eq 'swapped' -and [LiteRustBenchmarkWindow]::Sent -ge 2) { $this.MainWindowHandle=321 } }
+        $app = [pscustomobject]@{Id=100; HasExited=$false; StartTime=$epoch.AddSeconds(10); MainWindowHandle=123; Refreshes=0}
+        $app | Add-Member ScriptMethod Refresh {
+            $this.Refreshes++
+            if ($fixture.mode -eq 'swapped' -and [LiteRustBenchmarkWindow]::Sent -ge 2) { $this.MainWindowHandle=321 }
+            if ($fixture.mode -eq 'dotnet-zero' -and $this.Refreshes -ge 2) { $this.MainWindowHandle=0 }
+            if ($fixture.mode -eq 'dotnet-helper' -and $this.Refreshes -ge 2) { $this.MainWindowHandle=321 }
+            if ($fixture.mode -eq 'dotnet-noise-after' -and [LiteRustBenchmarkWindow]::Sent -ge 2) { $this.MainWindowHandle=321 }
+        }
         $app | Add-Member ScriptMethod CloseMainWindow {return $true}
         $app | Add-Member ScriptMethod WaitForExit {$this.HasExited=$true;return $true}
         $app | Add-Member ScriptMethod Dispose {}
@@ -170,7 +205,10 @@ public static class LiteRustBenchmarkWindow {
             @('lost',2,'foreground'), @('swapped',2,'owner'), @('dropped',2,'dispatch'), @('late-ack',24,$null),
             @('no-child',0,'child focus'), @('late-child',24,$null), @('child-lost',2,'child focus'),
             @('partial',1,'incomplete input'), @('missing-doc',1,'document'), @('duplicate',1,'dispatch'),
-            @('missing-first-doc',0,'first document'), @('stale-doc',2,'document'), @('cleanup-lock',24,$null)
+            @('missing-first-doc',0,'first document'), @('stale-doc',2,'document'), @('cleanup-lock',24,$null),
+            @('dotnet-zero',24,$null), @('dotnet-helper',24,$null), @('dotnet-noise-after',24,$null),
+            @('settling',24,$null), @('missing-native',0,'window'), @('ambiguous',0,'window'), @('unstable',0,'window'),
+            @('vanished',2,'window'), @('late-ambiguous',2,'window')
         )) {
             $fixture.mode=$spec[0]; [LiteRustBenchmarkWindow]::TotalSent=0; $errorText=''
             Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue
@@ -196,7 +234,7 @@ public static class LiteRustBenchmarkWindow {
         if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Recurse -Force }
     }
     if ($failures) { throw ($failures -join " | ") }
-    Write-Output 'PASS: isolated profiles, bounded foreground and child focus, native input count, per-command dispatch and document readiness'
+    Write-Output 'PASS: isolated profiles, stable unique owned native window, transient .NET mismatch, bounded foreground and child focus, native input count, per-command dispatch and document readiness'
     Write-Output 'PASS: 3 synthetic process inventories in both manual and release CSV paths; ancestry, PID identity, missing vs measured zero and independent controls'
 } finally {
     if (Test-Path -LiteralPath $csv) { Remove-Item -LiteralPath $csv }

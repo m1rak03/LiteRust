@@ -4,6 +4,8 @@ $rows=[System.Collections.Generic.List[object]]::new()
 if (-not ('LiteRustBenchmarkWindow' -as [type])) {
  Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class LiteRustBenchmarkWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -12,6 +14,51 @@ public static class LiteRustBenchmarkWindow {
     public static uint OwnerOf(IntPtr window) {
         uint id; return GetWindowThreadProcessId(window, out id) == 0 ? 0 : id;
     }
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private delegate bool EnumWindowCallback(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetClassNameW(IntPtr window, StringBuilder text, int maxCount);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetWindowTextW(IntPtr window, StringBuilder text, int maxCount);
+
+    // Both comparison builds use Tao 0.37.2's default "Window Class" and
+    // a fixed LiteRust private-window title. Same-PID helper/pop-up HWNDs
+    // are not browser windows. Never select by title or class alone.
+    private static bool MatchesExpectedTitle(string title, string[] titles) {
+        return titles != null && Array.Exists(titles, expected => String.Equals(expected, title, StringComparison.Ordinal));
+    }
+    private static bool IsPrivateBrowserWindow(IntPtr window, uint pid, string[] titles) {
+        if (window == IntPtr.Zero || OwnerOf(window) != pid || !IsWindowVisible(window)
+            || GetWindow(window, 4) != IntPtr.Zero || GetAncestor(window, 2) != window)
+            return false;
+        var name = new StringBuilder(256);
+        if (GetClassNameW(window, name, name.Capacity) == 0 || name.ToString() != "Window Class")
+            return false;
+        var title = new StringBuilder(256);
+        if (GetWindowTextW(window, title, title.Capacity) == 0) return false;
+        return MatchesExpectedTitle(title.ToString(), titles) && OwnerOf(window) == pid;
+    }
+    public static IntPtr[] FindBrowserWindows(uint pid, string[] titles) {
+        if (pid == 0 || titles == null || titles.Length == 0) throw new ArgumentException("Invalid benchmark process or titles");
+        var windows = new List<IntPtr>();
+        EnumWindowCallback callback = (window, parameter) => {
+            if (IsPrivateBrowserWindow(window, pid, titles)) windows.Add(window);
+            return true;
+        };
+        if (!EnumWindows(callback, IntPtr.Zero))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return windows.ToArray();
+    }
+    private static bool IsOnlyBrowserWindow(IntPtr window, uint pid, string[] titles) {
+        var matches = FindBrowserWindows(pid, titles);
+        return matches.Length == 1 && matches[0] == window && IsPrivateBrowserWindow(window, pid, titles);
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
@@ -51,8 +98,8 @@ public static class LiteRustBenchmarkWindow {
     }
     [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, Input[] input, int size);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
-    public static void SendNewTab(IntPtr window, uint pid) {
-        if (OwnerOf(window) != pid || FocusedChild(window) == IntPtr.Zero)
+    public static void SendNewTab(IntPtr window, uint pid, string[] titles) {
+        if (!IsOnlyBrowserWindow(window, pid, titles) || FocusedChild(window) == IntPtr.Zero)
             throw new InvalidOperationException("Benchmark foreground or child focus changed before input");
         foreach (int modifier in new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c }) {
             if (GetAsyncKeyState(modifier) < 0)
@@ -64,7 +111,7 @@ public static class LiteRustBenchmarkWindow {
             events[i] = new Input { Type=1, Payload=new InputPayload { Key=new KeyboardInput { Key=keys[i] } } };
             events[events.Length-1-i] = new Input { Type=1, Payload=new InputPayload { Key=new KeyboardInput { Key=keys[i], Flags=2 } } };
         }
-        if (OwnerOf(window) != pid || FocusedChild(window) == IntPtr.Zero)
+        if (!IsOnlyBrowserWindow(window, pid, titles) || FocusedChild(window) == IntPtr.Zero)
             throw new InvalidOperationException("Benchmark foreground or child focus changed before input");
         var count=SendInput((uint)events.Length, events, Marshal.SizeOf<Input>());
         if (count != events.Length)
@@ -73,20 +120,46 @@ public static class LiteRustBenchmarkWindow {
 }
 '@
 }
-function Test-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label) {
+function Resolve-BenchmarkWindow($App, [string]$Label, [string[]]$Titles) {
+ # MainWindowHandle can choose another visible same-process window or
+ # temporarily return zero. Only a unique actual browser window may settle.
+ # All this happens after first document readiness, before activation/input.
+ $last=[IntPtr]::Zero
+ $stable=0
+ for ($poll=0;$poll -le 60;$poll++) {
+  $App.Refresh()
+  if ($App.HasExited) { throw "Benchmark browser exited during window readiness: $Label" }
+  $current=[IntPtr]$App.MainWindowHandle
+  $matches=@([LiteRustBenchmarkWindow]::FindBrowserWindows([uint32]$App.Id,$Titles))
+  if ($matches.Count -eq 1 -and $matches[0] -ne [IntPtr]::Zero -and [LiteRustBenchmarkWindow]::OwnerOf($matches[0]) -eq $App.Id) {
+   if ($last -eq $matches[0]) { $stable++ } else { $last=$matches[0]; $stable=1 }
+   if ($stable -ge 5) {
+    Write-Host "Benchmark owned window settled: $Label hwnd=$last dotnetMain=$current readinessPolls=$poll"
+    return $last
+   }
+  } else { $last=[IntPtr]::Zero; $stable=0 }
+  if ($poll -lt 60) { Start-Sleep -Milliseconds 100 }
+ }
+ throw "Benchmark owned window readiness timeout: $Label dotnetMain=$current dotnetOwner=$([LiteRustBenchmarkWindow]::OwnerOf($current)) candidates=$($matches -join ',') stableObservations=$stable"
+}
+function Test-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label, [string[]]$Titles) {
  $App.Refresh()
  if ($App.HasExited) { throw "Benchmark process exited: $Label" }
+ $current=[IntPtr]$App.MainWindowHandle
  $owner=[LiteRustBenchmarkWindow]::OwnerOf($Target)
- if ($Target -eq [IntPtr]::Zero -or [IntPtr]$App.MainWindowHandle -ne $Target -or $owner -ne $App.Id) {
-  throw "Benchmark window owner changed: $Label hwnd=$Target owner=$owner"
+ $matches=@([LiteRustBenchmarkWindow]::FindBrowserWindows([uint32]$App.Id,$Titles))
+ # Freeze the native HWND for the entire workload. A heuristic .NET change
+ # alone is diagnostic, but losing the real browser identity/uniqueness aborts.
+ if ($Target -eq [IntPtr]::Zero -or $owner -ne $App.Id -or $matches.Count -ne 1 -or $matches[0] -ne $Target) {
+  throw "Benchmark window owner/identity changed: $Label hwnd=$Target owner=$owner dotnetMain=$current nativeCandidates=$($matches -join ',')"
  }
  return [LiteRustBenchmarkWindow]::GetForegroundWindow() -eq $Target
 }
-function Wait-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label, $Shell) {
+function Wait-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label, $Shell, [string[]]$Titles) {
  # Activation requests can be refused or complete asynchronously. Observe the actual
  # foreground window, not an activation API's return value. Never activate by title.
  for ($i=0;$i -lt 50;$i++) {
-  if (Test-BenchmarkForeground $App $Target $Label) { return }
+  if (Test-BenchmarkForeground $App $Target $Label $Titles) { return }
   if ($i -eq 5) {
    # Keep the original PID-specific mechanism as a bounded alternate request;
    # a true/false return is never treated as evidence of current focus.
@@ -96,14 +169,14 @@ function Wait-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label, $Shell)
   }
   Start-Sleep -Milliseconds 100
  }
- if (-not (Test-BenchmarkForeground $App $Target $Label)) {
+ if (-not (Test-BenchmarkForeground $App $Target $Label $Titles)) {
   $fg=[LiteRustBenchmarkWindow]::GetForegroundWindow()
   throw "Benchmark foreground timeout: $Label hwnd=$Target foreground=$fg"
  }
 }
-function Wait-BenchmarkChildFocus($App, [IntPtr]$Target, [string]$Label) {
+function Wait-BenchmarkChildFocus($App, [IntPtr]$Target, [string]$Label, [string[]]$Titles) {
  for ($poll=0;$poll -le 50;$poll++) {
-  if (-not (Test-BenchmarkForeground $App $Target $Label)) { throw "Benchmark foreground lost: $Label hwnd=$Target" }
+  if (-not (Test-BenchmarkForeground $App $Target $Label $Titles)) { throw "Benchmark foreground lost: $Label hwnd=$Target" }
   $child=[LiteRustBenchmarkWindow]::FocusedChild($Target)
   if ($child -ne [IntPtr]::Zero) { return $child }
   if ($poll -lt 50) { Start-Sleep -Milliseconds 100 }
@@ -126,6 +199,10 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
   $runRoot=(New-Item -ItemType Directory -Path (Join-Path $temp ('literust-release-benchmark-' + [Guid]::NewGuid().ToString('N')))).FullName
   $log=Join-Path $runRoot "LiteRustBrowser/diagnostics/$($version[2])"
   $label="version=$($version[0]) repeat=$repeat"
+  # The release workflow compares the pinned 0.16.0-alpha.2 binary and current
+  # candidate. Their exact fixed native private-window captions differ.
+  [string[]]$titles=if ($version[2] -eq 'startup.log') { @('LiteRust 0.16-alpha.2 — приватное окно') }
+      else { @('LiteRust — приватное окно','LiteRust — private window') }
   $app=$null
   try {
    $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -135,8 +212,8 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
    for($i=0;$i -lt 150;$i++){Start-Sleep -Milliseconds 200;$app.Refresh();if($app.HasExited){throw "Benchmark browser exited: $label"};if($app.MainWindowHandle -ne 0 -and (Test-Path -LiteralPath $log) -and (Get-Content -LiteralPath $log -Raw) -match 'Main toolbar IPC ready'){$ready=$true;break}}
    if(-not $ready){throw "Benchmark startup timed out: $label"}
    $startup=$clock.Elapsed.TotalMilliseconds
-   $handle=[IntPtr]$app.MainWindowHandle
-   Write-Host "Benchmark ready: $label hwnd=$handle"
+   $startupHandle=[IntPtr]$app.MainWindowHandle
+   Write-Host "Benchmark ready: $label dotnetMain=$startupHandle"
    # Do not confound startup-to-toolbar metric with first page/focus readiness.
    for ($poll=0;$poll -le 120;$poll++) {
     if ($app.HasExited) { throw "Benchmark browser exited before first document: $label" }
@@ -145,25 +222,26 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
     if ($poll -lt 120) { Start-Sleep -Milliseconds 100 }
    }
    if ($counts.Documents -lt 1) { throw "Benchmark first document timeout: $label" }
-   Wait-BenchmarkForeground $app $handle $label $keys
+   $handle=Resolve-BenchmarkWindow $app $label $titles
+   Wait-BenchmarkForeground $app $handle $label $keys $titles
    Start-Sleep -Seconds 1
-   Wait-BenchmarkForeground $app $handle $label $keys
-   $child=Wait-BenchmarkChildFocus $app $handle $label
+   Wait-BenchmarkForeground $app $handle $label $keys $titles
+   $child=Wait-BenchmarkChildFocus $app $handle $label $titles
    $initial=Get-BenchmarkLogCounts $log
    if ($initial.Shortcuts -ne 0) { throw "Unexpected initial benchmark shortcut dispatch: $label" }
    Write-Host "Benchmark input target: $label hwnd=$handle focusedChild=$child initialDocuments=$($initial.Documents)"
    $tabsClock=[Diagnostics.Stopwatch]::StartNew()
    for ($command=1;$command -le 4;$command++){
     # No reactivation, other keys, or retrying a command during a sample.
-    $child=Wait-BenchmarkChildFocus $app $handle "$label command=$command"
+    $child=Wait-BenchmarkChildFocus $app $handle "$label command=$command" $titles
     $prior=Get-BenchmarkLogCounts $log
     if ($prior.Shortcuts-$initial.Shortcuts -ne $command-1) { throw "Unexpected shortcut dispatch before benchmark input: $label command=$command" }
-    [LiteRustBenchmarkWindow]::SendNewTab($handle,[uint32]$app.Id)
+    [LiteRustBenchmarkWindow]::SendNewTab($handle,[uint32]$app.Id,$titles)
     Start-Sleep -Milliseconds 750
     # Acknowledgements must precede the next input; allow slow real WebView2
     # creation, but do not substitute a simulated or partially delivered workload.
     for ($poll=0;$poll -le 80;$poll++) {
-     if (-not (Test-BenchmarkForeground $app $handle "$label command=$command")) {
+     if (-not (Test-BenchmarkForeground $app $handle "$label command=$command" $titles)) {
       throw "Benchmark foreground lost: $label command=$command hwnd=$handle"
      }
      $counts=Get-BenchmarkLogCounts $log
@@ -185,7 +263,7 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
    }
    Write-Host "Benchmark verified: $label four new-tab shortcuts and fresh document-title acknowledgements for each"
    for($sample=1;$sample -le 3;$sample++){
-    if (-not (Test-BenchmarkForeground $app $handle "$label sample=$sample")) { throw "Benchmark foreground lost during sampling: $label" }
+    if (-not (Test-BenchmarkForeground $app $handle "$label sample=$sample" $titles)) { throw "Benchmark foreground lost during sampling: $label" }
     $rootStarted=$app.StartTime
     # Windows retains parent PIDs after parents exit and may reuse them for our browser.
     # Older unrelated processes must not be mistaken for its descendants.
