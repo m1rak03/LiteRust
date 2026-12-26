@@ -31,8 +31,17 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
     $born=@{};$born[[int]$app.Id]=$rootStarted
     do{$changed=$false;foreach($item in $all){if($ids.Contains([int]$item.ParentProcessId) -and $item.CreationDate -ge $born[[int]$item.ParentProcessId].AddMilliseconds(-1) -and $ids.Add([int]$item.ProcessId)){$born[[int]$item.ProcessId]=$item.CreationDate;$changed=$true}}}while($changed)
     [long]$privateBytes=0;[long]$workingBytes=0;$count=0
-    foreach($childId in $ids){$process=Get-Process -Id $childId -ErrorAction SilentlyContinue;if($process -and [math]::Abs(($process.StartTime-$born[[int]$childId]).TotalMilliseconds) -lt 10){$privateBytes+=$process.PrivateMemorySize64;$workingBytes+=$process.WorkingSet64;$count++}}
-    $rows.Add([pscustomobject]@{Version=$version[0];Scenario='5 private internal tabs; default live budget';Repeat=$repeat;Sample=$sample;StartupReadyMs=[math]::Round($startup);FourTabCommandsMs=[math]::Round($openElapsed);PrivateMiB=[math]::Round($privateBytes/1MB,2);SumWorkingSetMiB=[math]::Round($workingBytes/1MB,2);Processes=$count})
+    foreach($childId in $ids){
+     try {
+      $process=Get-Process -Id $childId -ErrorAction Stop
+      if ([math]::Abs(($process.StartTime-$born[[int]$childId]).TotalMilliseconds) -ge 1) { continue }
+      $privateSize=$process.PrivateMemorySize64; $workingSize=$process.WorkingSet64
+      if ($null -eq $privateSize -or $null -eq $workingSize) { continue }
+      $privateBytes+=$privateSize; $workingBytes+=$workingSize; $count++
+     } catch { } # A process may exit or be inaccessible after inventory.
+    }
+    $complete=$count -eq $ids.Count
+    $rows.Add([pscustomobject]@{Version=$version[0];Scenario='5 private internal tabs; default live budget';Repeat=$repeat;Sample=$sample;StartupReadyMs=[math]::Round($startup);FourTabCommandsMs=[math]::Round($openElapsed);PrivateMiB=if($complete){[math]::Round($privateBytes/1MB,2)};SumWorkingSetMiB=if($complete){[math]::Round($workingBytes/1MB,2)};Processes=$count})
     Start-Sleep -Seconds 2
    }
   } finally {if(-not $app.HasExited){[void]$app.CloseMainWindow();if(-not $app.WaitForExit(15000)){Stop-Process -Id $app.Id -Force}}}
@@ -41,4 +50,4 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
 }
 $rows | Export-Csv -NoTypeInformation -Encoding utf8 $OutputPath
 $rows | Format-Table
-Write-Output 'PrivateMiB is committed private memory. Summed working sets double-count shared pages. Startup includes a 200ms polling interval. Tab-command elapsed time includes deliberate waits. This is a CI internal-page scenario, not a general browsing benchmark.'
+Write-Output 'Missing memory totals mean the identified tree could not be fully sampled. PrivateMiB is committed private memory. Summed working sets double-count shared pages. Startup includes a 200ms polling interval. Tab-command elapsed time includes deliberate waits. This is a CI internal-page scenario, not a general browsing benchmark.'

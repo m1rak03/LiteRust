@@ -145,6 +145,56 @@ async function onlineBoundary(page){
   await suggestReply(page,next,row);
   assert(await page.locator('#address-suggestions').isVisible(),'local suggestions remain available');
 }
+async function cleanEditorSync(page){
+  const toggle=page.locator('#home-edit-toggle'),title=page.locator('#home-title');
+  await toggle.click();
+  const peer=await page.evaluate(()=>({...window.homeState,title_text:'Saved in the other tab'}));
+  await title.focus(); // Focusing alone does not create a draft.
+  await page.evaluate(peer=>window.homeSync(peer,true),peer);
+  assert.equal(await title.inputValue(),peer.title_text,'an untouched editor must follow the confirmed dashboard');
+  assert(await page.locator('#home-discard').isDisabled());
+  await page.locator('#home-edit-close').click();
+  assert.equal((await latest(page,'save_home'))?.value.title_text,peer.title_text,'Done must not revert another tab');
+  await toggle.click();
+  await title.fill('Typing, not blurred yet');
+  await page.evaluate(peer=>window.homeSync({...peer,title_text:'Saved again'},true),peer);
+  assert.equal(await title.inputValue(),'Typing, not blurred yet','do not overwrite a pending edit before change/blur');
+  await page.locator('#home-discard').click();
+  assert.equal(await page.locator('#greeting').textContent(),'Saved again');
+}
+async function pendingDiscard(page){
+  await page.locator('#home-edit-toggle').click();
+  const title=page.locator('#home-title'),discard=page.locator('#home-discard');
+  await title.fill('Never sent');
+  assert(await discard.isEnabled(),'first text edit must enable Discard without a detour through another control');
+  await discard.click();
+  assert(await page.locator('#home-editor').isHidden());
+  assert.equal(await count(page,'save_home'),0);
+}
+async function groupTitleValidation(page){
+  const tab=id=>page.locator('[data-tab-id="'+id+'"]');
+  await tab(1).click({modifiers:['Control']});await tab(2).click({modifiers:['Control']});
+  await tab(2).click({button:'right'});await page.locator('#group-create').click();
+  const title=page.locator('#group-title');
+  for(const invalid of ['   ','Work\u0007group']){
+    await title.fill(invalid);await title.press('Enter');
+    assert.equal(await count(page,'tab_group'),0,'an invalid title must not drop the selected tabs or send a doomed operation');
+    assert(await title.isVisible());
+    assert(await title.evaluate(el=>el===document.activeElement&&!el.validity.valid));
+  }
+  await title.fill('My group');await title.press('Enter');
+  assert.deepEqual((await latest(page,'tab_group')).operation,{kind:'create',ids:[1,2],title:'My group',color:'blue'});
+}
+async function bookmarkActionName(page){
+  const button=page.locator('#bookmark');
+  for(const marked of [true,false]){
+    await update(page,{bookmarked:marked});
+    const en=await page.locator('html').getAttribute('lang')==='en';
+    const expected=marked?(en?'Remove bookmark':'Удалить из закладок'):(en?'Add bookmark':'Добавить в закладки');
+    assert.equal(await button.getAttribute('title'),expected);
+    assert.equal(await page.getByRole('button',{name:expected,exact:true}).and(button).count(),1,'spoken bookmark action must agree with its current action');
+  }
+}
 async function warningParity(page){
   const firstUrl='http://example.test/',secondUrl='https://xn--e1afmkfd.example/';
   const en=await page.evaluate(()=>document.documentElement.lang==='en');
@@ -181,18 +231,21 @@ async function warningParity(page){
   const browser=await chromium.launch({headless:true,executablePath:process.env.LITERUST_TEST_BROWSER_EXECUTABLE||undefined});
   let failed=0;
   try {
-    const home=homeFixture(),english=toolbarFixture('en');
+    const home=homeFixture(),english=toolbarFixture('en'),russian=toolbarFixture('ru');
     for(const [name,isHome,run] of [
       ['privateBadge',false,privateBadge],['toolbarCancel',false,toolbarCancel],
       ['homeCancel',true,homeCancel],['homeCompletion',true,homeCompletion],
       ['toolbarComposition',false,page=>compositionStart(page,false)],
       ['homeComposition',true,page=>compositionStart(page,true)],['onlineBoundary',false,onlineBoundary],
+      ['cleanEditorSync',true,cleanEditorSync],['pendingDiscard',true,pendingDiscard],
+      ['groupTitleValidationRU','ru',groupTitleValidation],['groupTitleValidationEN','en',groupTitleValidation],
+      ['bookmarkActionNameRU','ru',bookmarkActionName],['bookmarkActionNameEN','en',bookmarkActionName],
       ['warningParityRU',false,warningParity],['warningParityEN','en',warningParity],
     ]){
       const page=await browser.newPage({viewport:{width:690,height:400},offline:true,reducedMotion:'reduce'});
       const errors=[];page.on('pageerror',err=>errors.push(err.message));
       try {
-        await page.setContent(isHome===true?home:isHome==='en'?english:toolbar);
+        await page.setContent(isHome===true?home:isHome==='en'?english:isHome==='ru'?russian:toolbar);
         if(isHome===true)await page.evaluate(()=>{window.sent=[];window.homeSend=x=>{sent.push(JSON.parse(JSON.stringify(x)));return true;}});
         else await page.evaluate(base=>{window.sent=[];window.ipc={postMessage:s=>sent.push(JSON.parse(s))};window.browserUpdate(base)},base);
         await run(page);
@@ -202,5 +255,5 @@ async function warningParity(page){
       finally{await page.close();}
     }
   }finally{await browser.close();}
-  if(failed)process.exitCode=1;else console.log('PASS: navigation privacy/keyboard contexts, home completion, split security status');
+  if(failed)process.exitCode=1;else console.log('PASS: navigation/keyboard contexts, home drafts, tab group validation and toolbar accessibility');
 })().catch(err=>{console.error(err);process.exitCode=1});

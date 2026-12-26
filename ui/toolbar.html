@@ -836,7 +836,8 @@ body.split-active{--page-start:172px}
   </div>
   <form id="group-editor" hidden>
     <label for="group-title">Имя группы</label>
-    <input id="group-title" maxlength="40" required>
+    <!-- Match the host: trim Unicode whitespace, forbid empty names and internal control characters. -->
+    <input id="group-title" maxlength="40" required pattern="\p{White_Space}*[^\p{White_Space}\p{Cc}][^\p{Cc}]*\p{White_Space}*">
     <label for="group-color">Цвет группы</label>
     <select id="group-color">
       <option value="blue">Синий</option><option value="teal">Бирюзовый</option>
@@ -1324,7 +1325,9 @@ function render(){
   document.getElementById('back').disabled=!state.can_back;
   document.getElementById('forward').disabled=!state.can_forward;
   bookmark.classList.toggle('active',state.bookmarked);
-  bookmark.title=state.bookmarked?'Удалить из закладок':'Добавить в закладки';
+  const bookmarkLabel=state.bookmarked?'Удалить из закладок':'Добавить в закладки';
+  if(bookmark.title!==bookmarkLabel)bookmark.title=bookmarkLabel;
+  if(bookmark.getAttribute('aria-label')!==bookmarkLabel)bookmark.setAttribute('aria-label',bookmarkLabel);
   bookmark.disabled=!(state.url||'').match(/^https?:\/\//);
   document.getElementById('bookmarks').title=`Закладки (${state.bookmarks})`;
   document.getElementById('history').title=`История (${state.history})`;
@@ -2136,12 +2139,16 @@ deleteFolder.onclick=()=>{
 };
 bookmarkEditor.onsubmit=e=>{
   e.preventDefault();
-  if(!editingBookmark||!bookmarkDraftContextValid()||!bookmarkSnapshot.items.some(item=>item.url===editingBookmark)){
+  const entry=bookmarkSnapshot.items.find(item=>item.url===editingBookmark);
+  if(!entry||!bookmarkDraftContextValid()){
     closeBookmarkEditor(true);return;
   }
   showBookmarkDestinationStatus();
   if(!bookmarkDestination.reportValidity())return;
-  send('bookmark_update',{url:editingBookmark,title:bookmarkTitle.value,folder:bookmarkDestination.value||null});
+  const fields=[];
+  if(bookmarkTitle.value!==(entry.title||entry.url))fields.push('title');
+  if(bookmarkDestination.value!==(entry.folder||''))fields.push('folder');
+  send('bookmark_update',{url:editingBookmark,title:bookmarkTitle.value,folder:bookmarkDestination.value||null,fields});
   closeBookmarkEditor(true);
 };
 document.getElementById('bookmark-edit-cancel').onclick=()=>closeBookmarkEditor(true);

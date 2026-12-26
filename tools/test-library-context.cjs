@@ -91,7 +91,7 @@ async function bookmarkDestination(page){
   await page.locator('#bookmark-destination').selectOption('');
   assert(await page.locator('#bookmark-editor-status').isHidden());
   await page.locator('#bookmark-editor button[type=submit]').click();
-  assert.deepEqual(await latest(page,'bookmark_update'),{action:'bookmark_update',url:mark.url,title:'Unsaved rename',folder:null});
+  assert.deepEqual(await latest(page,'bookmark_update'),{action:'bookmark_update',url:mark.url,title:'Unsaved rename',folder:null,fields:['title','folder']});
 }
 async function bookmarkEditorFocus(page){
   await openMarks(page);
@@ -105,7 +105,7 @@ async function bookmarkEditorFocus(page){
   await page.locator('#bookmark-editor button[type=submit]').focus();
   await page.keyboard.press('Enter');
   assert(await edit.evaluate(el=>el===document.activeElement),'Save must restore focus to the edit trigger');
-  assert.deepEqual(await latest(page,'bookmark_update'),{action:'bookmark_update',url:mark.url,title:'Edited',folder:'Work'});
+  assert.deepEqual(await latest(page,'bookmark_update'),{action:'bookmark_update',url:mark.url,title:'Edited',folder:'Work',fields:['title']});
   // Reconciliation may reorder an actual focused row, but unrelated list updates must preserve keyboard focus.
   await messages(page,{folders:marks.folders,items:marks.items.map(item=>item.url===mark.url?{...item,added_at:5}:item)});
   assert(await edit.evaluate(el=>el===document.activeElement));
@@ -125,7 +125,7 @@ async function bookmarkDestinationEnglish(page){
   assert(await status.isHidden());
   assert.equal(await page.locator('#bookmark-destination').getAttribute('aria-invalid'),null);
   await page.locator('#bookmark-editor button[type=submit]').click();
-  assert.deepEqual(await latest(page,'bookmark_update'),{action:'bookmark_update',url:mark.url,title:mark.title,folder:'Work'});
+  assert.deepEqual(await latest(page,'bookmark_update'),{action:'bookmark_update',url:mark.url,title:mark.title,folder:'Work',fields:[]});
   // History template uses the exact same already localized no-match sentence as Settings.
   assert.equal(await page.locator('#settings-empty').textContent(),'No matches. Try another word.');
 }

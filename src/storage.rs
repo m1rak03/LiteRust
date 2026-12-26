@@ -236,6 +236,23 @@ pub struct Bookmark {
     pub folder: Option<String>,
 }
 
+/// Old clients replace both fields. Current editors name only the fields
+/// changed against their last received snapshot, possibly none.
+#[derive(Deserialize)]
+pub struct BookmarkEdit {
+    url: String,
+    title: String,
+    folder: Option<String>,
+    fields: Option<Vec<BookmarkField>>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum BookmarkField {
+    Title,
+    Folder,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub url: String,
@@ -1194,18 +1211,30 @@ impl BrowserData {
         }
     }
 
-    pub fn update_bookmark(&mut self, url: &str, title: &str, folder: Option<String>) -> bool {
-        if folder
-            .as_ref()
-            .is_some_and(|name| !self.bookmark_folders.contains(name))
+    pub fn update_bookmark(&mut self, edit: BookmarkEdit) -> bool {
+        let changed = |field| {
+            edit.fields
+                .as_ref()
+                .is_none_or(|fields| fields.contains(&field))
+        };
+        let move_folder = changed(BookmarkField::Folder);
+        if move_folder
+            && edit
+                .folder
+                .as_ref()
+                .is_some_and(|name| !self.bookmark_folders.contains(name))
         {
             return false;
         }
-        let Some(item) = self.bookmarks.iter_mut().find(|item| item.url == url) else {
+        let Some(item) = self.bookmarks.iter_mut().find(|item| item.url == edit.url) else {
             return false;
         };
-        item.title = compact_title(title.trim());
-        item.folder = folder;
+        if changed(BookmarkField::Title) {
+            item.title = compact_title(edit.title.trim());
+        }
+        if move_folder {
+            item.folder = edit.folder;
+        }
         true
     }
 
@@ -1643,9 +1672,10 @@ mod tests {
         let invalid_name = format!("line{}break", char::from(10));
         assert!(!data.update_bookmark_folder(None, Some(&invalid_name)));
         assert!(data.update_bookmark(
-            "https://example.com/",
-            "Edited",
-            Some("Work & Study".into())
+            serde_json::from_value(serde_json::json!({
+                "url":"https://example.com/","title":"Edited","folder":"Work & Study"
+            }))
+            .unwrap()
         ));
         let html = data.bookmarks_as_html();
         assert!(html.contains("<H3>Work &amp; Study</H3>"));
@@ -1657,6 +1687,63 @@ mod tests {
         assert!(data.update_bookmark_folder(Some("Personal"), None));
         assert_eq!(data.bookmarks[0].folder, None);
         assert_eq!(data.bookmarks[0].title, "Edited");
+    }
+
+    #[test]
+    fn queued_bookmark_saves_preserve_independent_edits_in_either_order() {
+        const URL: &str = "https://bookmark.test/";
+        let rename =
+            serde_json::json!({"url":URL,"title":"Renamed","folder":"Work","fields":["title"]});
+        let moved = serde_json::json!({"url":URL,"title":"Original","folder":"Archive","fields":["folder"]});
+        for order in [[&rename, &moved], [&moved, &rename]] {
+            let mut data = BrowserData::default();
+            assert!(data.update_bookmark_folder(None, Some("Work")));
+            assert!(data.update_bookmark_folder(None, Some("Archive")));
+            data.toggle_bookmark(URL, "Original");
+            data.bookmarks[0].folder = Some("Work".into());
+            for edit in order {
+                assert!(data.update_bookmark(serde_json::from_value(edit.clone()).unwrap()));
+            }
+            assert_eq!(data.bookmarks[0].title, "Renamed");
+            assert_eq!(data.bookmarks[0].folder.as_deref(), Some("Archive"));
+        }
+    }
+
+    #[test]
+    fn bookmark_field_edits_validate_atomically_and_last_explicit_edit_wins() {
+        let mut data = BrowserData::default();
+        let url = "https://bookmark.test/";
+        data.toggle_bookmark(url, "Original");
+        let apply = |data: &mut BrowserData, fields, title: &str, folder: Option<&str>| {
+            data.update_bookmark(
+                serde_json::from_value(serde_json::json!({
+                    "url":url, "fields":fields, "title":title, "folder":folder
+                }))
+                .unwrap(),
+            )
+        };
+        // Missing destination was visible in an older editor. Only an explicit
+        // move there is invalid; a rename/no-op must not change its current folder.
+        data.update_bookmark_folder(None, Some("New"));
+        data.bookmarks[0].folder = Some("New".into());
+        assert!(!apply(
+            &mut data,
+            vec!["title", "folder"],
+            "Invalid",
+            Some("Gone")
+        ));
+        assert_eq!(data.bookmarks[0].title, "Original");
+        assert!(apply(&mut data, vec!["title"], "First", Some("Gone")));
+        assert!(apply(&mut data, vec!["title"], "Second", Some("Gone")));
+        assert!(apply(&mut data, vec![], "Stale", None));
+        assert_eq!(data.bookmarks[0].title, "Second");
+        assert_eq!(data.bookmarks[0].folder.as_deref(), Some("New"));
+        assert!(apply(&mut data, vec!["folder"], "Stale", None));
+        assert_eq!(data.bookmarks[0].title, "Second");
+        assert!(data.bookmarks[0].folder.is_none());
+        data.remove_bookmark(url);
+        assert!(!apply(&mut data, vec!["title"], "Late", None));
+        assert!(data.bookmarks.is_empty());
     }
 
     #[test]

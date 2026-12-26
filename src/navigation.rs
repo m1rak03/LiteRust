@@ -102,7 +102,13 @@ pub(crate) fn bare_address_candidate(input: &str) -> Option<String> {
     }
     let authority = input.split(['/', '?', '#']).next()?;
     let host = authority.split(':').next()?;
-    if !(host.contains('.') || host.eq_ignore_ascii_case("localhost") || authority.starts_with('['))
+    // IDNA maps these to ".". Require an interior separator so that a search
+    // phrase ending in a Japanese full stop is not mistaken for a host.
+    const IDN_DOTS: [char; 3] = ['。', '．', '｡'];
+    if !(host.contains('.')
+        || host.trim_matches(IDN_DOTS).contains(IDN_DOTS)
+        || host.eq_ignore_ascii_case("localhost")
+        || authority.starts_with('['))
     {
         return None;
     }
@@ -199,6 +205,25 @@ mod tests {
             destination_with_theme("duckduckgo.com/?q=rust", SearchEngine::Duckduckgo, true),
             "https://duckduckgo.com/?q=rust"
         );
+    }
+
+    #[test]
+    fn bare_idn_separator_addresses_navigate_instead_of_searching() {
+        for separator in ['。', '．', '｡'] {
+            let input = format!("例え{separator}テスト/hello");
+            let canonical = typed_address(&format!("https://{input}")).unwrap();
+            assert_eq!(
+                checked_destination_with_theme(&input, SearchEngine::Google, false).as_deref(),
+                Some(canonical.as_str())
+            );
+        }
+        // Punctuation in natural-language phrases must not suppress search.
+        for phrase in ["見て。 次のページ", "ありがとう。"] {
+            assert_eq!(
+                checked_destination_with_theme(phrase, SearchEngine::Google, false),
+                Some(SearchEngine::Google.search(phrase, Some(false)))
+            );
+        }
     }
 
     #[test]

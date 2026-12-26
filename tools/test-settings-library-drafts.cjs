@@ -90,7 +90,7 @@ async function bookmarkTitleAcrossWindows(a,b){
   assert.equal(await a.locator('#bookmark-title').inputValue(),'My title');
   assert.equal(await a.locator('#bookmark-destination').inputValue(),'Archive','untouched folder must follow a peer move');
   await a.locator('#bookmark-editor button[type=submit]').click();
-  assert.deepEqual(await last(a,'bookmark_update'),{action:'bookmark_update',url:bm.url,title:'My title',folder:'Archive'});
+  assert.deepEqual(await last(a,'bookmark_update'),{action:'bookmark_update',url:bm.url,title:'My title',folder:'Archive',fields:['title']});
 }
 async function bookmarkFolderAcrossWindows(a,b){
   await editBookmark(a);await editBookmark(b);
@@ -102,13 +102,32 @@ async function bookmarkFolderAcrossWindows(a,b){
   assert.equal(await a.locator('#bookmark-title').inputValue(),'New shared title','untouched title must follow a peer rename');
   assert.equal(await a.locator('#bookmark-destination').inputValue(),'Archive');
   await a.locator('#bookmark-editor button[type=submit]').click();
-  assert.deepEqual(await last(a,'bookmark_update'),{action:'bookmark_update',url:bm.url,title:'New shared title',folder:'Archive'});
+  assert.deepEqual(await last(a,'bookmark_update'),{action:'bookmark_update',url:bm.url,title:'New shared title',folder:'Archive',fields:['folder']});
+}
+async function simultaneousBookmarks(a,b){
+  await editBookmark(a);await editBookmark(b);
+  await a.locator('#bookmark-title').fill('Concurrent rename');
+  await b.locator('#bookmark-destination').selectOption('Archive');
+  // No shared bookmark update reaches either editor before both Save commands.
+  await a.locator('#bookmark-editor button[type=submit]').click();
+  await b.locator('#bookmark-editor button[type=submit]').click();
+  const rename=await last(a,'bookmark_update'),move=await last(b,'bookmark_update');
+  for(const order of [[rename,move],[move,rename]]){
+    const result=order.reduce((current,edit)=>({...current,...Object.fromEntries(
+      (edit.fields||['title','folder']).map(key=>[key,edit[key]]))}),bm);
+    assert.equal(result.title,'Concurrent rename','a stale move must not undo a rename');
+    assert.equal(result.folder,'Archive','a stale rename must not undo a move');
+  }
+  assert.deepEqual(rename.fields,['title']);assert.deepEqual(move.fields,['folder']);
+  await editBookmark(a);
+  await a.locator('#bookmark-editor button[type=submit]').click();
+  assert.deepEqual((await last(a,'bookmark_update')).fields,[],'unchanged Save is not an edit');
 }
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.LITERUST_TEST_BROWSER_EXECUTABLE||undefined});
   let failed=0;
   try{
-    for(const run of [prefsAcrossWindows,simultaneousPrefs,prefsRevertedOrMatched,bookmarkTitleAcrossWindows,bookmarkFolderAcrossWindows]){
+    for(const run of [prefsAcrossWindows,simultaneousPrefs,prefsRevertedOrMatched,bookmarkTitleAcrossWindows,bookmarkFolderAcrossWindows,simultaneousBookmarks]){
       const a=await windowPage(browser),b=await windowPage(browser);
       try{await run(a,b);console.log('PASS:',run.name);}
       catch(e){failed++;console.error('FAIL:',run.name,e.message);}

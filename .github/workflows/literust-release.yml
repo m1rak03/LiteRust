@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: write
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       LITERUST_VERSION: ${{ needs.plan.outputs.version }}
@@ -373,6 +373,18 @@ jobs:
             foreach ($name in @('startup.log','install-close.log','install-helper.log','uninstall-close.log','uninstall-helper.log')) {
               $diagnostic = Join-Path $diag $name
               if (Test-Path -LiteralPath $diagnostic -PathType Leaf) { Copy-Item -LiteralPath $diagnostic -Destination "target/release/stable19-$name" -ErrorAction SilentlyContinue }
+            }
+          }
+      - name: Verify upgrade from immediately preceding alpha.9
+        shell: pwsh
+        run: |
+          try {
+            & ./tools/test-stable-upgrade-windows.ps1 -CandidateInstaller (Resolve-Path "packaging/$env:INSTALLER_NAME") -CandidateExecutable (Resolve-Path target/release/literust-browser.exe) -ExpectedVersion $env:LITERUST_VERSION -Alpha9
+          } finally {
+            $diag = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser/diagnostics'
+            foreach ($name in @('startup.log','install-close.log','install-helper.log','uninstall-close.log','uninstall-helper.log')) {
+              $diagnostic = Join-Path $diag $name
+              if (Test-Path -LiteralPath $diagnostic -PathType Leaf) { Copy-Item -LiteralPath $diagnostic -Destination "target/release/alpha9-$name" -ErrorAction SilentlyContinue }
             }
           }
       - name: Preserve installer under test
