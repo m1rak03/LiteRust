@@ -2519,8 +2519,10 @@ document.getElementById('palette-import').onchange=async e=>{
   chooseAppearance({},{background_color:data.background_color,accent:data.accent,palette:data.palette});
  }catch{window.browserNotice('Некорректный файл палитры');}
 };
-function updatePaletteRows(){
+function updatePaletteRows(preserveDraft=false){
   for(const [index,controls] of paletteInputs.entries()){
+    if(preserveDraft&&controls.draft===document.activeElement)continue;
+    controls.draft=null;
     const value=state.customization?.palette?.[index];
     controls.hex.placeholder='Авто';
     controls.hex.value=value==null?'':'#'+value.toString(16).padStart(8,'0');
@@ -2542,13 +2544,17 @@ for(const [index,[label]] of window.paletteSlots.entries()){
   caption.textContent=label;
   color.type='color';color.setAttribute('aria-label',label);
   hex.maxLength=9;hex.setAttribute('aria-label',label+' HEX');reset.type='button';reset.textContent='Сброс';
-  color.oninput=()=>{hex.value=color.value+'ff';setPaletteSlot(index,parseInt(hex.value.slice(1),16),false);};
+  const controls={color,hex,draft:null};
+  color.oninput=()=>{controls.draft=color;hex.value=color.value+'ff';setPaletteSlot(index,parseInt(hex.value.slice(1),16),false);};
   color.onchange=()=>setPaletteSlot(index,parseInt(color.value.slice(1)+'ff',16),true);
+  hex.oninput=()=>{controls.draft=hex;};
   hex.onchange=()=>{const v=hex.value.trim();if(!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v)){updatePaletteRows();return;}setPaletteSlot(index,parseInt(v.slice(1)+(v.length===7?'ff':''),16),true);};
   reset.onclick=()=>setPaletteSlot(index,null,true);
-  row.append(caption,color,hex,reset);document.getElementById('palette-rows').append(row);paletteInputs.push({color,hex});
+  for(const input of [color,hex])input.onblur=()=>{if(controls.draft===input)controls.draft=null;};
+  row.append(caption,color,hex,reset);document.getElementById('palette-rows').append(row);paletteInputs.push(controls);
 }
-document.getElementById('palette-editor').ontoggle=updatePaletteRows;
+// The native details toggle is queued: fast typing can begin before it fires.
+document.getElementById('palette-editor').ontoggle=()=>updatePaletteRows(true);
 for(const id of ['palette-background','palette-accent']){
   document.getElementById(id).oninput=e=>{
     const key=id==='palette-background'?'background_color':'accent';

@@ -56,6 +56,45 @@ const fixture = require('./rust-fixture.cjs');
     await slot.fill('#123456');
     await slot.press('Tab');
     assert.equal((await last('set_customization')).value.palette[0], 0x123456ff);
+    // Force the browser's queued details/toggle ordering rather than depending
+    // on how quickly Playwright delivers the subsequent input.
+    const closePalette = () => page.evaluate(()=>new Promise(resolve=>{
+      const editor=document.getElementById('palette-editor');
+      editor.addEventListener('toggle',()=>resolve(),{once:true});
+      editor.querySelector('summary').click();
+    }));
+    const queuedPaletteDraft = value => page.evaluate(value=>new Promise(resolve=>{
+      const editor=document.getElementById('palette-editor');
+      const fields=editor.querySelectorAll('input[maxlength="9"]'),input=fields[1];
+      editor.addEventListener('toggle',()=>resolve({after:input.value,before,peer:fields[2].value}),{once:true});
+      editor.querySelector('summary').click();
+      input.focus();input.select();
+      document.execCommand('insertText',false,value);
+      const before=input.value;
+    }),value);
+    await closePalette();
+    await page.evaluate(()=>{
+      const palette=[...state.customization.palette];palette[2]=0xaabbccff;
+      window.browserUpdate({...state,customization:{...state.customization,palette}});
+    });
+    assert.deepEqual(await queuedPaletteDraft('#654321'),{before:'#654321',after:'#654321',peer:'#aabbccff'},
+      'queued toggle must keep the focused draft and refresh other fields from the host');
+    const secondSlot=el('#palette-rows [maxlength="9"]').nth(1);
+    await secondSlot.press('Tab');
+    assert.equal((await last('set_customization')).value.palette[1], 0x654321ff);
+    assert.equal((await last('set_customization')).value.palette[0], 0x123456ff);
+    assert.equal((await last('set_customization')).value.palette[2], 0xaabbccff);
+    await closePalette();
+    const beforeInvalid=await page.evaluate(()=>sent.filter(msg=>msg.action==='set_customization').length);
+    assert.deepEqual(await queuedPaletteDraft('#abcd'),{before:'#abcd',after:'#abcd',peer:'#aabbccff'});
+    await secondSlot.press('Tab');
+    assert.equal(await secondSlot.inputValue(),'#654321ff','invalid drafts restore the saved color on blur');
+    assert.equal(await page.evaluate(()=>sent.filter(msg=>msg.action==='set_customization').length),beforeInvalid);
+    await el('#palette-undo').click();
+    assert.equal((await last('set_customization')).value.palette[1],null);
+    assert.equal(await secondSlot.inputValue(),'');
+    assert.equal((await last('set_customization')).value.palette[2],0xaabbccff);
+    assert.equal(await el('#palette-rows [maxlength="9"]').nth(2).inputValue(),'#aabbccff');
     await el('#appearance details').filter({has:el('#theme-filter')}).locator('summary').click();
     const theme = el('.theme-choice[data-theme="10"]');
     await theme.click();
@@ -65,6 +104,9 @@ const fixture = require('./rust-fixture.cjs');
     await el('#theme-color-choice [value=reset]').click();
     await page.waitForFunction(() => !state.base_palette && state.customization.accent === null);
     assert.equal(await slot.inputValue(), '');
+    assert.equal(await secondSlot.inputValue(), '');
+    assert.equal(await el('#palette-rows [maxlength="9"]').nth(2).inputValue(),'');
+    assert(await page.evaluate(()=>state.customization.palette.every(value=>value===null)));
     assert.equal(await page.evaluate(() => state.customization.font_size), 15);
     assert.equal((await last('set_appearance')).reset_colors, true);
     assert.deepEqual(await displayedColors(), themeColors);
