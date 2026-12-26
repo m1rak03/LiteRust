@@ -3533,7 +3533,9 @@ impl Browser {
                 self.refresh_history_pages();
                 self.persist();
                 self.sync_toolbar();
-                self.notice_localized("История LiteRust удалена. Cookies и кэш не затронуты.");
+                if self.private_mode {
+                    self.notice_localized("История LiteRust удалена. Cookies и кэш не затронуты.");
+                }
             }
             UiCommand::ImportBookmarks { html } => {
                 if self.private_mode {
@@ -4469,6 +4471,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut focused = windows[0].window.id();
     let mut placement_save_at = None;
+    // Keep an explicit history clear pending until both recovery and primary
+    // snapshots are saved, even when a write fails and is retried later.
+    let mut history_recovery_pending = false;
     startup_log("Entering event loop");
 
     event_loop.run(move |event, target, control_flow| {
@@ -4505,7 +4510,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(WindowMessage::Browser { window, event }) => {
                 if let Some(index) = windows.iter().position(|browser| browser.window.id() == window) {
                     history_cleared = matches!(&event, AppEvent::Ui(UiCommand::ClearHistory));
-                    dispatch_browser_event(&mut windows[index], event);
+                    let (before, tail) = windows.split_at_mut(index);
+                    let (sender, after) = tail.split_first_mut().expect("event window");
+                    dispatch_window_browser_event(sender, before.iter().chain(after.iter()), event);
                     handled = Some(index);
                 }
             }
@@ -4690,6 +4697,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if placement_due { placement_save_at = None; }
         let note_save_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let notes_due = note_save_at.is_some_and(|deadline| deadline <= now);
+        history_recovery_pending |= history_cleared && !private_mode;
         let save = !private_mode && (dirty || placement_due || notes_due || restart);
         let backup = windows.iter().position(|browser| browser.backup_requested);
         let mut persisted = false;
@@ -4697,8 +4705,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = window_snapshot(&windows, first, &pending_sessions);
             if save {
                 if let Some(path) = &data_file {
-                    match snapshot.save(path) {
-                        Ok(()) => { persisted = true; placement_save_at = None; }
+                    let result = if history_recovery_pending {
+                        snapshot.save_after_history_clear(path)
+                    } else {
+                        snapshot.save(path)
+                    };
+                    match result {
+                        Ok(()) => {
+                            persisted = true;
+                            placement_save_at = None;
+                            if history_recovery_pending {
+                                windows[first].notice_localized("История LiteRust удалена. Cookies и кэш не затронуты.");
+                                history_recovery_pending = false;
+                            }
+                        }
                         Err(error) => {
                             eprintln!("Failed to persist browser state: {error}");
                             note_diagnostic(diagnostics::Event::ProfileSaveFailed);
@@ -4996,6 +5016,27 @@ fn create_browser(
     startup_log("Browser interface WebViews created");
 
     Ok(browser)
+}
+
+fn dispatch_window_browser_event<'a>(
+    browser: &mut Browser,
+    mut peers: impl Iterator<Item = &'a Browser>,
+    event: AppEvent,
+) {
+    // A VPN change saves the shared vault and restarts the entire process.
+    // Refuse before mutation if a download or print is busy in ANY window.
+    if matches!(&event, AppEvent::Ui(UiCommand::VpnApply { .. }))
+        && (browser.pages.values().any(LivePage::busy)
+            || peers.any(|peer| peer.pages.values().any(LivePage::busy)))
+    {
+        browser.notice(browser.ui_language.pick(
+            "Завершите загрузки и печать во всех окнах перед изменением VPN.",
+            "Finish downloads and printing in all windows before changing the VPN.",
+        ));
+        browser.sync_toolbar();
+        return;
+    }
+    dispatch_browser_event(browser, event);
 }
 
 fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {

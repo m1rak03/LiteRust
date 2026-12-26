@@ -1073,6 +1073,19 @@ impl BrowserData {
         Ok(())
     }
 
+    /// Explicit history deletion must not be undone by automatic recovery.
+    /// Replace the recovery snapshot before committing the new primary; if
+    /// writing the sanitized backup fails, report failure and leave the old
+    /// primary intact. Explicit exports and migration archives are untouched.
+    pub fn save_after_history_clear(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let encoded = self.protected_snapshot()?;
+        crate::profile::atomic_write(&path.with_extension("json.bak"), &encoded)?;
+        crate::profile::atomic_write(path, &encoded)
+    }
+
     fn protected_snapshot(&self) -> io::Result<Vec<u8>> {
         let encoded = serde_json::to_vec(self).map_err(io::Error::other)?;
         if encoded.len() as u64 > MAX_BROWSER_DATA_BYTES {
@@ -2143,6 +2156,78 @@ mod expanded_settings_tests {
         assert_eq!(shared_before.history.len(), 1);
         data.record_visit("https://new.example.test/", "New");
         assert_eq!(data.history.len(), 1);
+    }
+
+    #[test]
+    fn history_clear_never_resurrects_deleted_visits_from_automatic_recovery() {
+        for recent_backup in [false, true] {
+            let root = std::env::temp_dir().join(format!(
+                "literust-history-clear-{}",
+                crate::profile::unique_id().unwrap()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let path = root.join("browser-data.json");
+            let manual_backup = root.join("explicit-backup.json");
+            let migration_archive = root.join("browser-data.pre-v09.json");
+            let mut data = BrowserData::default();
+            data.tabs[0].navigate("https://deleted.example.test/");
+            data.tabs[0].navigate("https://current.example.test/");
+            data.record_visit("https://deleted.example.test/", "Deleted visit");
+            data.toggle_bookmark("https://kept.example.test/", "Keep this bookmark");
+            data.save(&path).unwrap();
+            if recent_backup {
+                data.save(&path).unwrap();
+            }
+            assert_eq!(path.with_extension("json.bak").exists(), recent_backup);
+            data.backup_metadata(&manual_backup).unwrap();
+            fs::copy(&path, &migration_archive).unwrap();
+            let explicit_bytes = fs::read(&manual_backup).unwrap();
+            let migration_bytes = fs::read(&migration_archive).unwrap();
+            data.clear_history();
+            data.save_after_history_clear(&path).unwrap();
+            fs::write(&path, b"corrupt primary fixture").unwrap();
+            let recovered = BrowserData::recover(&path).unwrap();
+            // Deliberate user exports and the historical migration archive are
+            // not automatic recovery targets and must remain byte-exact.
+            let explicit_unchanged = fs::read(&manual_backup).unwrap() == explicit_bytes;
+            let archive_unchanged = fs::read(&migration_archive).unwrap() == migration_bytes;
+            fs::remove_dir_all(&root).unwrap();
+            assert!(recovered.history.is_empty(), "deleted history resurrected from automatic recovery with recent_backup={recent_backup}");
+            assert!(recovered.tabs[0].back.is_empty());
+            assert!(recovered.tabs[0].forward.is_empty());
+            assert_eq!(recovered.tabs[0].url, "https://current.example.test/");
+            assert_eq!(recovered.bookmarks.len(), 1);
+            assert!(explicit_unchanged && archive_unchanged);
+        }
+    }
+
+    #[test]
+    fn history_clear_reports_automatic_backup_write_failure_before_primary_replacement() {
+        let root = std::env::temp_dir().join(format!(
+            "literust-history-clear-failure-{}",
+            crate::profile::unique_id().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("browser-data.json");
+        let mut data = BrowserData::default();
+        data.record_visit("https://deleted.example.test/", "Deleted visit");
+        data.save(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        // Directory in place of recovery file makes atomic replacement fail.
+        let backup = path.with_extension("json.bak");
+        fs::create_dir(&backup).unwrap();
+        data.clear_history();
+        assert!(data.save_after_history_clear(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_dir(&backup).unwrap();
+        data.record_visit("https://new.example.test/", "New visit");
+        data.save_after_history_clear(&path).unwrap();
+        assert_eq!(BrowserData::read_data(&backup).unwrap().0.history.len(), 1);
+        assert_eq!(
+            BrowserData::read_data(&backup).unwrap().0.history[0].url,
+            "https://new.example.test/"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

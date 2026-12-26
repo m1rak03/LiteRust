@@ -21,6 +21,8 @@ pub mod icons;
 
 #[cfg(windows)]
 pub mod system_vpn;
+#[cfg(any(windows, test))]
+mod vpn_readiness;
 
 pub mod protected_data;
 

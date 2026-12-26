@@ -1275,12 +1275,17 @@ function renderTabStrip(){
   }
   showSelectedTabs();
 }
+// Both the UI indicator and the probe button must use the effective route.
+function vpnRouteRunning(){
+  return Boolean(state.vpn_enabled&&state.vpn_running&&(!state.vpn_system_scope||state.vpn_system_running));
+}
 function render(){
   document.getElementById('password-autosave').checked=!!state.password_autosave;
   document.getElementById('password-autosave').disabled=!!state.private_mode;
   const vpnButton=document.getElementById('vpn-toolbar');
-  vpnButton.classList.toggle('active',!!state.vpn_running);
-  vpnButton.title=state.vpn_running?'VPN включён':state.vpn_enabled?'VPN остановлен':'VPN выключен';
+  const vpnRunning=vpnRouteRunning();
+  vpnButton.classList.toggle('active',vpnRunning);
+  vpnButton.title=vpnRunning?'VPN включён':state.vpn_enabled?'VPN остановлен':'VPN выключен';
   const prefs={...window.customizationDefaults,...state.customization};
   const activeSpace=workspaceFor(state.current_workspace);
   const profile={...prefs,...resolvedColors(prefs)};
@@ -2187,7 +2192,9 @@ function filterVpnServers(){
 }
 document.getElementById('vpn-search').oninput=filterVpnServers;
 document.getElementById('vpn-server').onchange=renderServerSelection;
+function canImportVpn(){return !state.private_mode&&!state.vpn_importing&&!state.vpn_enabled;}
 function setVpnImport(open,restoreFocus=true){
+  if(open&&!canImportVpn())return;
   const dialog=document.getElementById('vpn-import-dialog');
   const field=document.getElementById('vpn-key');
   dialog.hidden=!open;
@@ -2269,7 +2276,7 @@ function updateHub(){
   const dock=state.dock_position||'left';
   for(const side of ['left','right','top','bottom']){const style=document.documentElement.style,key='--dock-'+side,value=dock===side?'54px':'0px';if(style.getPropertyValue(key)!==value)style.setProperty(key,value);}
   document.querySelectorAll('[data-position]').forEach(b=>{const pressed=String(b.dataset.position===dock);if(b.getAttribute('aria-pressed')!==pressed)b.setAttribute('aria-pressed',pressed);});
-  const enabled=Boolean(state.vpn_enabled),running=Boolean(state.vpn_running)&&(!state.vpn_system_scope||state.vpn_system_running),busy=Boolean(state.vpn_importing);
+  const enabled=Boolean(state.vpn_enabled),running=vpnRouteRunning(),busy=Boolean(state.vpn_importing);
   setText(document.getElementById('vpn-status'),enabled?(running?'Туннель запущен':'VPN остановился'):'VPN выключен');
   setText(document.getElementById('vpn-description'),enabled?(running?'Движок работает. Доступность сервера зависит от вашего ключа.':'Сайты не переключаются на прямое соединение.'):'Обычное подключение к сети');
   const dot=document.getElementById('vpn-dot');dot.classList.toggle('on',running);dot.classList.toggle('failed',enabled&&!running);
@@ -2323,16 +2330,31 @@ function updateHub(){
   renderServerSelection();
   document.getElementById('vpn-power').disabled=(!nodes.length&&!enabled)||busy||state.private_mode;
   document.getElementById('vpn-power').classList.toggle('running',running);
-  document.getElementById('vpn-probe').disabled=!running||Boolean(state.vpn_probing);
-  setText(document.getElementById('vpn-probe-result'),state.vpn_probe||'Тест HTTPS через активный VPN');
-  setText(document.getElementById('vpn-probe'),state.vpn_probing?'Проверяем…':'Проверить соединение');
-  document.getElementById('vpn-key').disabled=enabled||busy||state.private_mode;
-  document.getElementById('vpn-import').disabled=enabled||busy||state.private_mode;
+  const probing=running&&Boolean(state.vpn_probing);
+  document.getElementById('vpn-probe').disabled=!running||probing;
+  setText(document.getElementById('vpn-probe-result'),running
+    ?state.vpn_probe||'Тест HTTPS через активный VPN'
+    :enabled?'VPN остановился':'Тест HTTPS через активный VPN');
+  setText(document.getElementById('vpn-probe'),probing?'Проверяем…':'Проверить соединение');
+  const importBlocked=!canImportVpn();
+  const opener=document.getElementById('vpn-open-import');
+  opener.disabled=importBlocked;
+  document.getElementById('vpn-key').disabled=importBlocked;
+  document.getElementById('vpn-import').disabled=importBlocked;
   setText(document.getElementById('vpn-import'),busy?'Импортируем…':'Импортировать');
-  setText(document.getElementById('vpn-import-note'),enabled?'Для замены списка серверов сначала отключите VPN.':state.private_mode?'Изменяйте ключи в обычном окне.':'Ключи защищены учётной записью Windows. После импорта поле очищается.');
+  const importReason=state.private_mode?'Изменяйте ключи в обычном окне.'
+    :enabled?'Для замены списка серверов сначала отключите VPN.':busy?'Импортируем…':'';
+  opener.title=importReason||'Добавить ключ или подписку';
+  setText(document.getElementById('vpn-import-note'),importReason||'Ключи защищены учётной записью Windows. После импорта поле очищается.');
+  // A peer may enable VPN or start importing while a local secret is pasted.
+  // Never leave the now-invalid draft visible or reopen it when the peer finishes.
+  if(importBlocked&&!document.getElementById('vpn-import-dialog').hidden){
+    setVpnImport(false,false);
+    if(panelName==='vpn')document.getElementById('vpn-search').focus({preventScroll:true});
+  }
   document.getElementById('profile-account').title=state.private_mode?'Приватное окно':'Локальный профиль: '+currentLocalProfile().name;
 }
-document.getElementById('vpn-import').onclick=()=>{const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value});setVpnImport(false);};
+document.getElementById('vpn-import').onclick=()=>{if(!canImportVpn())return;const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value});setVpnImport(false);};
 function applyVpn(enabled){
   if(!confirm('Перезапустить LiteRust для изменения VPN? Несохранённые формы будут потеряны. Завершите загрузки и закройте другие окна LiteRust.'))return false;
   send('vpn_apply',{enabled,system:document.getElementById('vpn-scope').value==='system',selected:Number(document.getElementById('vpn-server').value)||0});

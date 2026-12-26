@@ -376,7 +376,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         })
     };
 
-    events.run_return(|event, _, flow| {
+    events.run_return(|event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
         if started.elapsed() >= Duration::from_secs(40) {
             *flow = ControlFlow::Exit;
@@ -983,6 +983,11 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         return Err("Unpinning did not release only the background controller while preserving its tab");
                     }
                 }
+                39 => {
+                    if !private_mode {
+                        check_peer_vpn_restart(&browser, target)?;
+                    }
+                }
                 _ => return Ok(false),
             }
             Ok(true)
@@ -992,7 +997,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = writeln!(log, "phase {stage}: true");
                 stage += 1;
                 since = Instant::now();
-                if stage == 39 {
+                if stage == 40 {
                     result = Ok(());
                     *flow = ControlFlow::Exit;
                 }
@@ -1046,6 +1051,66 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         log,
         "PASS: diagnostic report, private log isolation and exact preview export"
     )?;
+    if !private_mode {
+        writeln!(log, "PASS: VPN route changes are refused before vault write or restart while another window downloads or prints")?;
+    }
+    Ok(())
+}
+
+/// A second native window requests a process-wide VPN restart while the first
+/// has synthetic download/print activity. No tunnel starts and no vault changes.
+fn check_peer_vpn_restart(
+    owner: &super::Browser,
+    target: &tao::event_loop::EventLoopWindowTarget<super::WindowMessage>,
+) -> Result<(), &'static str> {
+    use super::{
+        create_browser, dispatch_window_browser_event, AppEvent, UiCommand, WindowOptions,
+    };
+    let page = owner
+        .pages
+        .get(&owner.active_id())
+        .ok_or("VPN restart fixture requires a live page")?;
+    let options = WindowOptions {
+        private_mode: false,
+        downloads: owner.downloads.clone(),
+        local_profiles: owner.local_profiles.clone(),
+        vpn_vault: owner.vpn_vault.clone(),
+        vpn_port: None,
+        vpn_running: false,
+        system_vpn_active: false,
+    };
+    let mut sender = create_browser(
+        target,
+        &owner.proxy.event_loop,
+        literust_browser::storage::BrowserData::default().clean(),
+        options,
+        Some(owner),
+    )
+    .map_err(|_| "Create second window for VPN restart fixture")?;
+    let before = sender.vpn_vault.clone();
+    let path = super::profile_root().join("vpn.dpapi");
+    let bytes = std::fs::read(&path).ok();
+    for printing in [false, true] {
+        page.downloads.set(usize::from(!printing));
+        page.printing.set(printing);
+        dispatch_window_browser_event(
+            &mut sender,
+            std::iter::once(owner),
+            AppEvent::Ui(UiCommand::VpnApply {
+                enabled: false,
+                selected: 0,
+                system: !before.system_scope,
+            }),
+        );
+        page.downloads.set(0);
+        page.printing.set(false);
+        if sender.restart_requested
+            || !std::rc::Rc::ptr_eq(&before, &sender.vpn_vault)
+            || std::fs::read(&path).ok() != bytes
+        {
+            return Err("Busy peer did not block a process-wide VPN restart and vault write");
+        }
+    }
     Ok(())
 }
 
