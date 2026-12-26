@@ -1,6 +1,48 @@
 param([Parameter(Mandatory=$true)][string]$OldExe,[Parameter(Mandatory=$true)][string]$NewExe,[string]$OldVersion='reference',[string]$NewVersion='candidate',[string]$OutputPath='packaging/modernization-benchmark.csv')
 $ErrorActionPreference='Stop'
 $rows=[System.Collections.Generic.List[object]]::new()
+if (-not ('LiteRustBenchmarkWindow' -as [type])) {
+ Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LiteRustBenchmarkWindow {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    public static uint OwnerOf(IntPtr window) {
+        uint id; return GetWindowThreadProcessId(window, out id) == 0 ? 0 : id;
+    }
+}
+'@
+}
+function Test-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label) {
+ $App.Refresh()
+ if ($App.HasExited) { throw "Benchmark process exited: $Label" }
+ $owner=[LiteRustBenchmarkWindow]::OwnerOf($Target)
+ if ($Target -eq [IntPtr]::Zero -or [IntPtr]$App.MainWindowHandle -ne $Target -or $owner -ne $App.Id) {
+  throw "Benchmark window owner changed: $Label hwnd=$Target owner=$owner"
+ }
+ return [LiteRustBenchmarkWindow]::GetForegroundWindow() -eq $Target
+}
+function Wait-BenchmarkForeground($App, [IntPtr]$Target, [string]$Label, $Shell) {
+ # Activation requests can be refused or complete asynchronously. Observe the actual
+ # foreground window, not an activation API's return value. Never activate by title.
+ for ($i=0;$i -lt 50;$i++) {
+  if (Test-BenchmarkForeground $App $Target $Label) { return }
+  if ($i -eq 5) {
+   # Keep the original PID-specific mechanism as a bounded alternate request;
+   # a true/false return is never treated as evidence of current focus.
+   [void]$Shell.AppActivate([int]$App.Id)
+  } else {
+   [void][LiteRustBenchmarkWindow]::SetForegroundWindow($Target)
+  }
+  Start-Sleep -Milliseconds 100
+ }
+ if (-not (Test-BenchmarkForeground $App $Target $Label)) {
+  $fg=[LiteRustBenchmarkWindow]::GetForegroundWindow()
+  throw "Benchmark foreground timeout: $Label hwnd=$Target foreground=$fg"
+ }
+}
 $keys=New-Object -ComObject WScript.Shell
 foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe,'private-startup.log'))){
  for($repeat=1;$repeat -le 3;$repeat++){
@@ -14,12 +56,34 @@ foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe
    for($i=0;$i -lt 150;$i++){Start-Sleep -Milliseconds 200;$app.Refresh();if($app.HasExited){throw 'Benchmark browser exited'};if($app.MainWindowHandle -ne 0 -and (Test-Path $log) -and (Get-Content $log -Raw) -match 'Main toolbar IPC ready'){$ready=$true;break}}
    if(-not $ready){throw 'Benchmark startup timed out'}
    $startup=$clock.Elapsed.TotalMilliseconds
-   if(-not $keys.AppActivate($app.Id)){throw 'Cannot focus benchmark window'}
+   $handle=[IntPtr]$app.MainWindowHandle
+   $label="version=$($version[0]) repeat=$repeat pid=$($app.Id)"
+   Write-Host "Benchmark ready: $label hwnd=$handle"
+   Wait-BenchmarkForeground $app $handle $label $keys
    Start-Sleep -Seconds 1
+   Wait-BenchmarkForeground $app $handle $label $keys
+   $pattern='(?m)^Shortcut dispatched: new_tab\r?$'
+   $before=[regex]::Matches((Get-Content -LiteralPath $log -Raw),$pattern).Count
    $tabsClock=[Diagnostics.Stopwatch]::StartNew()
-   1..4 | ForEach-Object {$keys.SendKeys('^t');Start-Sleep -Milliseconds 750}
+   for ($command=1;$command -le 4;$command++){
+    # Do not reacquire focus or repeat keys inside a timed sample.
+    if (-not (Test-BenchmarkForeground $app $handle $label)) {
+     throw "Benchmark foreground lost: $label command=$command hwnd=$handle"
+    }
+    $keys.SendKeys('^t');Start-Sleep -Milliseconds 750
+   }
    $openElapsed=$tabsClock.Elapsed.TotalMilliseconds
    Start-Sleep -Seconds 3
+   # Both supported benchmark binaries log one fixed line per dispatched shortcut.
+   # Wait outside the timed interval; never resend a key or claim a partial sample.
+   for ($poll=0;;$poll++) {
+    $after=[regex]::Matches((Get-Content -LiteralPath $log -Raw),$pattern).Count
+    if ($after-$before -ge 4 -or $poll -ge 20) { break }
+    if ($app.HasExited) { throw "Benchmark process exited before dispatch confirmation: $label" }
+    Start-Sleep -Milliseconds 100
+   }
+   if ($after-$before -ne 4) { throw "Benchmark shortcut dispatch mismatch: $label expected=4 observed=$($after-$before)" }
+   Write-Host "Benchmark verified: $label four new-tab shortcuts dispatched; extra acknowledgement polls=$poll"
    for($sample=1;$sample -le 3;$sample++){
     $app.Refresh()
     if($app.HasExited){throw 'Benchmark browser exited before sampling'}

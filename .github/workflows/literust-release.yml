@@ -30,6 +30,8 @@ jobs:
       - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
       - run: python -B tools/test-benchmark.py
       - run: python -B tools/test-session-fixture.py
+      - name: Verify release benchmark target and sample integrity (synthetic)
+        run: pwsh -NoLogo -NoProfile -File tools/test-memory-sampling.ps1
       - id: meta
         name: Resolve release metadata and check tag
         env:
