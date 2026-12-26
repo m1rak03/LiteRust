@@ -219,7 +219,7 @@ VPN остановлен	VPN stopped
 Проверить соединение	Test connection
 Тест HTTPS через выбранный	Test HTTPS through the selected
 Отключить	Disconnect
-Подключение и отключение перезапускают LiteRust. Cookies сохраняются, несохранённые формы теряются. TUN запрашивает права администратора. При закрытии LiteRust системный VPN отключается; Windows возвращается к обычной сети. UDP зависит от сервера и протокола.	Connecting or disconnecting restarts LiteRust. Cookies are saved and unsaved forms are lost. TUN requires administrator permission. The system VPN stops when LiteRust closes. UDP support depends on the server and protocol.
+В режиме «Только браузер» смена сервера не перезапускает LiteRust. Сетевые соединения вкладок будут открыты заново. Включение, отключение VPN и смена режима требуют перезапуска. Cookies сохраняются, несохранённые формы при перезапуске теряются. TUN запрашивает права администратора. При закрытии LiteRust системный VPN отключается; Windows возвращается к обычной сети. UDP зависит от сервера и протокола.	Changing servers in browser-only mode does not restart LiteRust. Tabs open new network connections. Connecting, disconnecting, or changing VPN scope requires a restart. Cookies are saved; unsaved forms are lost on restart. TUN requires administrator permission. The system VPN stops when LiteRust closes. UDP support depends on the server and protocol.
 Добавить VPN-серверы	Add VPN servers
 Закрыть импорт	Close import
 Тип импорта	Import type
@@ -1010,3 +1010,9 @@ Google Password Manager открывается во вкладке LiteRust на
 Достигнут лимит в 24 быстрых сайта.	The limit of 24 quick sites has been reached.
 Подписка должна быть HTTPS-ссылкой без встроенного логина и пароля	Subscription must be an HTTPS URL without embedded username or password
 Для пароля прокси укажите логин	A proxy password requires a username
+Импорт недоступен в этом режиме VPN	Import is unavailable in this VPN mode
+Список VPN заполнен. Отключите VPN, чтобы заменить список	VPN list is full. Disconnect VPN to replace the list
+Дождитесь окончания проверки VPN.	Wait for the VPN check to finish.
+Список VPN обновлён. Выберите сервер для переключения без перезапуска.	VPN list updated. Select a server to switch without restarting.
+VPN-сервер изменён без перезапуска. Доступность можно проверить в VPN-хабе.	VPN server changed without restarting. Check reachability in the VPN hub.
+Не удалось применить новый VPN-сервер. Маршрут не изменён.	Could not apply the new VPN server. The previous route is unchanged.

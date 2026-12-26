@@ -47,6 +47,17 @@ jobs:
           Copy-Item vendor/xray/xray.exe target/release/xray.exe
           Copy-Item vendor/xray/LICENSE target/release/XRAY-LICENSE.txt
           Copy-Item vendor/xray/SOURCE.txt target/release/XRAY-SOURCE.txt
+      - name: Native browser-only VPN switch with loopback fixtures
+        shell: pwsh
+        run: |
+          $loader = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0.39.1.*[\\/]x64[\\/]' } | Select-Object -First 1
+          if (-not $loader) { throw 'Pinned WebView2 loader is missing' }
+          Copy-Item $loader.FullName target/release/WebView2Loader.dll
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $runtime = Start-Process $exe -ArgumentList '--check-runtime' -Wait -PassThru
+          if ($runtime.ExitCode -ne 0) { throw 'The native VPN test requires WebView2; not a passing smoke test' }
+          node tools/test-vpn-switch-windows.cjs $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: LiteRust-Windows-unverified-runtime

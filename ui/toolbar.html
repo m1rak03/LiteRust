@@ -618,7 +618,7 @@ body.split-active{--page-start:172px}
   <small id="vpn-scope-status"></small>
   <button id="vpn-probe">Проверить соединение</button>
   <div id="vpn-probe-result" role="status"></div>
-  <details class="connection-footnote"><summary>О перезапуске и правах Windows</summary><p>Подключение и отключение перезапускают LiteRust. Cookies сохраняются, несохранённые формы теряются. TUN запрашивает права администратора. При закрытии LiteRust системный VPN отключается; Windows возвращается к обычной сети. UDP зависит от сервера и протокола.</p></details>
+  <details class="connection-footnote"><summary>О перезапуске и правах Windows</summary><p>В режиме «Только браузер» смена сервера не перезапускает LiteRust. Сетевые соединения вкладок будут открыты заново. Включение, отключение VPN и смена режима требуют перезапуска. Cookies сохраняются, несохранённые формы при перезапуске теряются. TUN запрашивает права администратора. При закрытии LiteRust системный VPN отключается; Windows возвращается к обычной сети. UDP зависит от сервера и протокола.</p></details>
 </div>
 <div id="vpn-import-dialog" hidden role="dialog" aria-modal="true" aria-label="Добавить VPN-серверы">
   <div class="import-sheet"><div class="panel-heading"><h3>Добавить серверы</h3><button id="vpn-close-import" aria-label="Закрыть импорт"><span data-icon="close"></span></button></div>
@@ -1351,6 +1351,7 @@ function render(){
 }
 window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');setText(b,maximized?'❐':'□');const label=maximized?'Восстановить окно':'Развернуть окно';if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);};
 window.browserUpdate=value=>{const previous=state;state=value;
+  if((Boolean(previous.vpn_enabled)!==Boolean(state.vpn_enabled)||(state.vpn_enabled&&previous.vpn_selected!==state.vpn_selected))&&!document.getElementById('vpn-import-dialog').hidden)setVpnImport(false,false);
   if((previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile){
     closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
   }
@@ -2199,7 +2200,7 @@ function filterVpnServers(){
 }
 document.getElementById('vpn-search').oninput=filterVpnServers;
 document.getElementById('vpn-server').onchange=renderServerSelection;
-function canImportVpn(){return !state.private_mode&&!state.vpn_importing&&!state.vpn_enabled;}
+function canImportVpn(){return !state.private_mode&&!state.vpn_importing&&(!state.vpn_enabled||(state.vpn_running&&!state.vpn_system_scope));}
 function setVpnImport(open,restoreFocus=true){
   if(open&&!canImportVpn())return;
   const dialog=document.getElementById('vpn-import-dialog');
@@ -2350,7 +2351,7 @@ function updateHub(){
   document.getElementById('vpn-import').disabled=importBlocked;
   setText(document.getElementById('vpn-import'),busy?'Импортируем…':'Импортировать');
   const importReason=state.private_mode?'Изменяйте ключи в обычном окне.'
-    :enabled?'Для замены списка серверов сначала отключите VPN.':busy?'Импортируем…':'';
+    :busy?'Импортируем…':enabled&&importBlocked?'Импорт недоступен в этом режиме VPN':'';
   opener.title=importReason||'Добавить ключ или подписку';
   setText(document.getElementById('vpn-import-note'),importReason||'Ключи защищены учётной записью Windows. После импорта поле очищается.');
   // A peer may enable VPN or start importing while a local secret is pasted.
@@ -2361,9 +2362,10 @@ function updateHub(){
   }
   document.getElementById('profile-account').title=state.private_mode?'Приватное окно':'Локальный профиль: '+currentLocalProfile().name;
 }
-document.getElementById('vpn-import').onclick=()=>{if(!canImportVpn())return;const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value});setVpnImport(false);};
+document.getElementById('vpn-import').onclick=()=>{if(!canImportVpn())return;const field=document.getElementById('vpn-key');const value=field.value.trim();if(!value)return;if(new TextEncoder().encode(value).length>1048576){window.browserNotice('Слишком большой список');return;}send('vpn_import',{value,kind:document.getElementById('vpn-input-kind').value,...(state.vpn_enabled?{active_server:state.vpn_selected||0}:{})});setVpnImport(false);};
 function applyVpn(enabled){
-  if(!confirm('Перезапустить LiteRust для изменения VPN? Несохранённые формы будут потеряны. Завершите загрузки и закройте другие окна LiteRust.'))return false;
+  const hot=enabled&&state.vpn_enabled&&!state.vpn_system_scope&&document.getElementById('vpn-scope').value==='browser';
+  if(!hot&&!confirm('Перезапустить LiteRust для изменения VPN? Несохранённые формы будут потеряны. Завершите загрузки и закройте другие окна LiteRust.'))return false;
   send('vpn_apply',{enabled,system:document.getElementById('vpn-scope').value==='system',selected:Number(document.getElementById('vpn-server').value)||0});
   return true;
 }

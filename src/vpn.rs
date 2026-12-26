@@ -129,12 +129,18 @@ fn stream(u: &Url) -> Result<Value> {
     }
     Ok(s)
 }
+// Schemes and the Happ authority are ASCII case-insensitive; opaque payloads are not.
+fn strip_ascii_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, tail) = input.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
 pub fn parse_link(input: &str) -> Result<Node> {
     if input.len() > 16384 {
         return Err("Ключ слишком длинный");
     }
     let input = input.trim();
-    if let Some(encoded) = input.strip_prefix("vmess://") {
+    if let Some(encoded) = strip_ascii_prefix(input, "vmess://") {
         let v: Value =
             serde_json::from_str(&decode(encoded)?).map_err(|_| "Некорректный VMess JSON")?;
         let text = |k: &str| v[k].as_str().unwrap_or("");
@@ -227,7 +233,7 @@ pub fn parse_link(input: &str) -> Result<Node> {
     }
     // SIP002 plus legacy ss://base64(method:password@server:port).
     let expanded;
-    let input = if let Some(rest) = input.strip_prefix("ss://") {
+    let input = if let Some(rest) = strip_ascii_prefix(input, "ss://") {
         let (payload, tag) = rest.split_at(rest.find('#').unwrap_or(rest.len()));
         if !payload.contains('@') {
             // Legacy userinfo is literal text, not URL-escaped. Re-encode just
@@ -284,14 +290,24 @@ pub fn parse_link(input: &str) -> Result<Node> {
     }
     Ok(Node { name, outbound })
 }
-pub fn parse_list(text: &str) -> Result<Vec<Node>> {
+// A UTF-8 signature is optional at the start of each text document. Never
+// strip it from individual URLs, credentials or labels within the document.
+fn document_text(text: &str) -> Result<&str> {
     if text.len() > MAX_IMPORT {
         return Err("Подписка превышает 1 MiB");
     }
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+pub fn parse_list(text: &str) -> Result<Vec<Node>> {
+    parse_list_body(document_text(text)?)
+}
+
+fn parse_list_body(text: &str) -> Result<Vec<Node>> {
     let decoded;
     let text = if !text.contains("://") {
         decoded = decode(text)?;
-        decoded.as_str()
+        document_text(&decoded)?
     } else {
         text
     };
@@ -344,9 +360,9 @@ pub fn import(text: &str, proxy: Option<u16>) -> Result<Vec<Node>> {
     import_with_kind(text, proxy, ImportKind::Auto)
 }
 pub fn import_with_kind(text: &str, proxy: Option<u16>, kind: ImportKind) -> Result<Vec<Node>> {
-    let text = text.trim();
+    let text = document_text(text)?.trim();
     let unwrapped;
-    let text = if let Some(inner) = text.strip_prefix("happ://add/") {
+    let text = if let Some(inner) = strip_ascii_prefix(text, "happ://add/") {
         unwrapped = if inner.contains("://") {
             inner.to_owned()
         } else {
@@ -357,7 +373,7 @@ pub fn import_with_kind(text: &str, proxy: Option<u16>, kind: ImportKind) -> Res
         text
     };
     if kind == ImportKind::Keys {
-        return parse_list(text);
+        return parse_list_body(text);
     }
     let subscription = subscription_url(text, kind);
     if kind == ImportKind::Subscription && subscription.is_none() {
@@ -399,7 +415,7 @@ pub fn import_with_kind(text: &str, proxy: Option<u16>, kind: ImportKind) -> Res
         }
         return Err("Слишком много перенаправлений подписки");
     }
-    parse_list(text)
+    parse_list_body(text)
 }
 /// Pin only the dial address; preserve TLS SNI and transport host names.
 pub fn pin_address(node: &Node, ip: std::net::IpAddr) -> Node {
@@ -549,6 +565,125 @@ mod tests {
     }
 
     const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn assert_equivalent_fixture(input: &str, canonical: &str) {
+        let expected = import_with_kind(canonical, None, ImportKind::Keys).unwrap();
+        let actual = import_with_kind(input, None, ImportKind::Keys).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(&expected) {
+            assert_eq!(a.name, e.name);
+            assert_eq!(a.outbound, e.outbound);
+        }
+    }
+
+    #[test]
+    fn import_format_mixed_case_vmess_scheme_preserves_payload_and_tls() {
+        let mut value = json!({"add":"127.0.0.1","port":443,"id":ID,"tls":"tls","ps":"MiXeD"});
+        let payload = STANDARD.encode(value.to_string());
+        assert_equivalent_fixture(&format!("VmEsS://{payload}"), &format!("vmess://{payload}"));
+        value["tls"] = json!("TLS-typo");
+        let invalid = format!("VMESS://{}", STANDARD.encode(value.to_string()));
+        assert!(import_with_kind(&invalid, None, ImportKind::Keys).is_err());
+    }
+
+    #[test]
+    fn import_format_mixed_case_shadowsocks_legacy_scheme_preserves_credentials() {
+        let payload = STANDARD.encode("aes-128-gcm:Mixed:Pass@127.0.0.1:8388");
+        assert_equivalent_fixture(
+            &format!("sS://{payload}#Case"),
+            &format!("ss://{payload}#Case"),
+        );
+    }
+
+    #[test]
+    fn import_format_mixed_case_clear_happ_wrapper_preserves_escapes() {
+        let encoded = "trojan%3A%2F%2FMiXeD%2540Case%40127.0.0.1%3A443%23Label";
+        assert_equivalent_fixture(
+            &format!("HaPp://AdD/{encoded}"),
+            &format!("happ://add/{encoded}"),
+        );
+        assert!(import_with_kind(
+            "HAPP://crypt/not-a-supported-wrapper",
+            None,
+            ImportKind::Keys
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn import_format_local_protocol_matrix_and_atomic_failure() {
+        let vmess = json!({"add":"127.0.0.1","port":443,"id":ID,"net":"ws","tls":"tls"});
+        let sip002 = URL_SAFE_NO_PAD.encode("aes-128-gcm:MiXeD");
+        let legacy = STANDARD.encode("aes-128-gcm:MiXeD@127.0.0.1:8388");
+        let fixtures = [
+            (
+                format!("vless://{ID}@[::1]:443?type=grpc&security=tls"),
+                "vless",
+            ),
+            (
+                format!("vmess://{}", STANDARD.encode(vmess.to_string())),
+                "vmess",
+            ),
+            ("trojan://MiXeD@127.0.0.1:443".into(), "trojan"),
+            (format!("ss://{sip002}@127.0.0.1:8388"), "shadowsocks"),
+            (
+                "ss://aes-128-gcm:MiXeD@127.0.0.1:8388".into(),
+                "shadowsocks",
+            ),
+            (format!("ss://{legacy}"), "shadowsocks"),
+            ("socks://[::1]:1080".into(), "socks"),
+            ("socks5://User:MiXeD@127.0.0.1:1080".into(), "socks"),
+            ("http://127.0.0.1:8080".into(), "http"),
+            ("https://[::1]:8443".into(), "http"),
+        ];
+        let keys = fixtures
+            .iter()
+            .map(|(link, _)| &**link)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        for document in [
+            keys.clone(),
+            STANDARD.encode(&keys),
+            URL_SAFE_NO_PAD.encode(&keys),
+        ] {
+            let nodes = import_with_kind(&document, None, ImportKind::Keys).unwrap();
+            assert_eq!(nodes.len(), fixtures.len());
+            for (n, (_, protocol)) in nodes.iter().zip(&fixtures) {
+                assert_eq!(n.outbound["protocol"], *protocol);
+            }
+        }
+        for unknown in ["wireguard", "tuic", "hysteria2"] {
+            let partial = format!("{keys}\n{unknown}://127.0.0.1:443");
+            assert!(import_with_kind(&partial, None, ImportKind::Keys).is_err());
+        }
+    }
+
+    #[test]
+    fn import_format_utf8_signatures_at_document_boundaries_only() {
+        let normal = "trojan://MiXeD%EF%BB%BFCase@127.0.0.1:443#Label\r\nsocks5://[::1]:1080";
+        let signed = format!("\u{feff}{normal}");
+        for text in [
+            signed.clone(),
+            STANDARD.encode(&signed),
+            format!("\u{feff}{}", STANDARD.encode(normal)),
+            format!("\u{feff}{}", URL_SAFE_NO_PAD.encode(&signed)),
+        ] {
+            assert_equivalent_fixture(&text, normal);
+            assert_eq!(parse_list(&text).unwrap().len(), 2);
+        }
+        let wrapped = "\u{feff}happ://add/socks5%3A%2F%2F127.0.0.1%3A1080";
+        assert_equivalent_fixture(wrapped, "socks5://127.0.0.1:1080");
+        assert!(parse_list(&format!("\u{feff}{signed}")).is_err());
+        assert!(import_with_kind(&format!("\u{feff}{signed}"), None, ImportKind::Keys).is_err());
+        let later = "http://127.0.0.1:8080\n\u{feff}socks5://[::1]:1080";
+        assert!(parse_list(later).is_err());
+        let over_limit = format!("\u{feff}{}", "a".repeat(MAX_IMPORT));
+        assert_eq!(
+            import_with_kind(&over_limit, None, ImportKind::Keys).unwrap_err(),
+            "Подписка превышает 1 MiB"
+        );
+    }
+
     #[test]
     fn vmess_explicit_tls_setting_never_defaults_to_plaintext() {
         let import = |tls: Option<Value>| {

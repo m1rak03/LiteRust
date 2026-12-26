@@ -6,8 +6,11 @@ use crate::{
 use std::{
     fs,
     io::{self, Write},
-    net::{TcpListener, TcpStream},
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    net::TcpListener,
+    os::windows::{
+        io::{AsHandle, AsRawHandle},
+        process::CommandExt,
+    },
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -15,11 +18,11 @@ use std::{
 use windows::{
     core::PCWSTR,
     Win32::{
-        Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL},
+        Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, WAIT_TIMEOUT},
         Security::Cryptography::{
             CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
         },
-        System::JobObjects::*,
+        System::{JobObjects::*, Threading::WaitForSingleObject},
     },
 };
 fn fail(message: &str) -> io::Error {
@@ -193,19 +196,185 @@ impl Tunnel {
             if tunnel.child.try_wait()?.is_some() {
                 return Err(fail("Движок VPN отклонил ключ или не смог запуститься"));
             }
-            if TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                Duration::from_millis(100),
-            )
-            .is_ok()
-            {
+            if owns_loopback_listeners(tunnel.child.id(), [port, socks_port])? && tunnel.alive() {
                 return Ok(tunnel);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         Err(fail("Движок VPN не открыл локальный порт за 5 секунд"))
     }
+    /// Monitor this particular owned child, not a PID that could be reused.
+    pub fn backend(&self) -> io::Result<crate::vpn_hot::Backend> {
+        let child = self.child.as_handle().try_clone_to_owned()?;
+        Ok(crate::vpn_hot::Backend::new(self.port, move || unsafe {
+            WaitForSingleObject(HANDLE(child.as_raw_handle()), 0) == WAIT_TIMEOUT
+        }))
+    }
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+/// Start and verify the candidate's local listener before committing either disk or
+/// traffic. A failed startup/DPAPI save leaves the old route untouched, never DIRECT.
+pub fn switch_browser_route(
+    root: &Path,
+    next: &Vault,
+    relay: &mut crate::vpn_hot::Relay,
+    current: &mut Option<Tunnel>,
+) -> io::Result<()> {
+    if !next.enabled || next.system_scope {
+        return Err(fail("Недопустимый режим для смены VPN-сервера"));
+    }
+    let mut candidate = Tunnel::start(next)?;
+    let backend = candidate.backend()?;
+    if !candidate.alive() {
+        return Err(fail("Новый движок VPN остановился"));
+    }
+    save(root, next)?;
+    relay.replace(Some(backend));
+    *current = Some(candidate);
+    Ok(())
+}
+
+/// Exclusive binding prevents another listener from sharing the address pinned by WebView2.
+pub(crate) fn exclusive_relay_listener() -> io::Result<TcpListener> {
+    use std::os::windows::io::{FromRawSocket, OwnedSocket, RawSocket};
+    use windows::Win32::Networking::WinSock::*;
+    // Initialize Winsock through the standard library before calling Winsock directly.
+    let _init = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    unsafe {
+        let socket = WSASocketW(
+            AF_INET.0.into(),
+            SOCK_STREAM.0,
+            IPPROTO_TCP.0,
+            None,
+            0,
+            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+        .map_err(|_| io::Error::from_raw_os_error(WSAGetLastError().0))?;
+        let owned = OwnedSocket::from_raw_socket(socket.0 as RawSocket);
+        if setsockopt(
+            socket,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            Some(&1_i32.to_ne_bytes()),
+        ) == SOCKET_ERROR
+        {
+            return Err(io::Error::from_raw_os_error(WSAGetLastError().0));
+        }
+        let addr = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: 0,
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        if bind(
+            socket,
+            (&addr as *const SOCKADDR_IN).cast(),
+            std::mem::size_of_val(&addr) as i32,
+        ) == SOCKET_ERROR
+            || listen(socket, 64) == SOCKET_ERROR
+        {
+            return Err(io::Error::from_raw_os_error(WSAGetLastError().0));
+        }
+        Ok(TcpListener::from(owned))
+    }
+}
+/// Validate both listeners against the real candidate PID, not merely TCP connect success.
+fn owns_loopback_listeners(pid: u32, ports: [u16; 2]) -> io::Result<bool> {
+    use windows::Win32::{
+        Foundation::ERROR_INSUFFICIENT_BUFFER,
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+            TCP_TABLE_OWNER_PID_LISTENER,
+        },
+        Networking::WinSock::AF_INET,
+    };
+    let mut size = 0;
+    let mut words = Vec::<u32>::new();
+    for _ in 0..4 {
+        let ptr = if words.is_empty() {
+            None
+        } else {
+            Some(words.as_mut_ptr().cast())
+        };
+        let status = unsafe {
+            GetExtendedTcpTable(
+                ptr,
+                &mut size,
+                false,
+                AF_INET.0.into(),
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if status == ERROR_INSUFFICIENT_BUFFER.0 {
+            if !(4..=4 * 1024 * 1024).contains(&size) {
+                return Err(fail("Не удалось проверить локальные порты VPN"));
+            }
+            words.resize((size as usize).div_ceil(4), 0);
+            continue;
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let Some(&count) = words.first() else {
+            return Ok(false);
+        };
+        let row_start = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+        let bytes = (size as usize).min(words.len() * 4);
+        let row_size = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+        if row_start > bytes || count as usize > (bytes - row_start) / row_size {
+            return Err(fail("Некорректная таблица локальных портов VPN"));
+        }
+        let mut owned = [false; 2];
+        for index in 0..count as usize {
+            // POD row, extent checked against the allocated storage above.
+            let row = unsafe {
+                words
+                    .as_ptr()
+                    .byte_add(row_start + index * row_size)
+                    .cast::<MIB_TCPROW_OWNER_PID>()
+                    .read_unaligned()
+            };
+            let address = row.dwLocalAddr.to_ne_bytes();
+            if address != [127, 0, 0, 1] && address != [0; 4] {
+                continue;
+            }
+            let port = u16::from_be(row.dwLocalPort as u16);
+            if let Some(i) = ports.iter().position(|p| *p == port) {
+                if row.dwOwningPid != pid || address != [127, 0, 0, 1] {
+                    return Ok(false);
+                }
+                owned[i] = true;
+            }
+        }
+        return Ok(owned == [true; 2]);
+    }
+    Err(fail(
+        "Не удалось подтвердить владельца локальных портов VPN",
+    ))
+}
+#[cfg(test)]
+mod listener_owner_tests {
+    use super::*;
+    #[test]
+    fn readiness_requires_both_exact_loopback_listeners_in_the_expected_process() {
+        let a = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let b = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ports = [
+            a.local_addr().unwrap().port(),
+            b.local_addr().unwrap().port(),
+        ];
+        let pid = std::process::id();
+        assert!(owns_loopback_listeners(pid, ports).unwrap());
+        assert!(!owns_loopback_listeners(pid.wrapping_add(1), ports).unwrap());
+        drop(b);
+        assert!(!owns_loopback_listeners(pid, ports).unwrap());
     }
 }

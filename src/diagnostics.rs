@@ -100,12 +100,18 @@ pub struct Entry {
 
 impl Entry {
     fn new(event: Event) -> Self {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        Self { at, event }
+        Self {
+            at: timestamp(),
+            event,
+        }
     }
+}
+
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl Serialize for Entry {
@@ -182,25 +188,31 @@ fn archived(path: &Path) -> PathBuf {
     path.with_extension("jsonl.previous")
 }
 
+// Both the report loader and the on-disk archive use the fixed event schema.
+fn stored_entry(line: &[u8], now: u64) -> Option<Entry> {
+    if line.is_empty() || line.len() > 512 {
+        return None;
+    }
+    let mut entry: Entry = serde_json::from_slice(line).ok()?;
+    entry.at = entry.at.min(now);
+    Some(entry)
+}
+
 fn read_recent(path: &Path) -> VecDeque<Entry> {
     let mut entries = VecDeque::new();
     for file in [archived(path), path.to_path_buf()] {
         let Ok(bytes) = crate::profile::read_limited(&file, JOURNAL_BYTES) else {
             continue;
         };
-        for line in bytes.split(|&byte| byte == b'\n') {
-            if line.len() > 512 {
-                continue;
+        let now = timestamp();
+        for entry in bytes
+            .split(|&b| b == b'\n')
+            .filter_map(|line| stored_entry(line, now))
+        {
+            if entries.len() == MAX_RECENT {
+                entries.pop_front();
             }
-            if let Ok(mut entry) = serde_json::from_slice::<Entry>(line) {
-                // Keep fields under a fixed schema even when an old log has extra data.
-                if entries.len() == MAX_RECENT {
-                    entries.pop_front();
-                }
-                let now = Entry::new(entry.event).at;
-                entry.at = entry.at.min(now);
-                entries.push_back(entry);
-            }
+            entries.push_back(entry);
         }
     }
     entries
@@ -236,7 +248,25 @@ fn append(path: &Path, entry: Entry, limit: u64) -> io::Result<()> {
     if size > limit.saturating_sub(line.len() as u64) {
         if size <= limit {
             let bytes = crate::profile::read_limited(path, limit)?;
-            crate::profile::atomic_write(&archived(path), &bytes)?;
+            // The input may contain unknown legacy fields. Serialize only known
+            // events and keep the newest whole records that fit the archive.
+            let mut records = VecDeque::new();
+            let mut total = 0;
+            let now = timestamp();
+            for entry in bytes
+                .rsplit(|&b| b == b'\n')
+                .filter_map(|line| stored_entry(line, now))
+            {
+                let mut record = serde_json::to_vec(&entry).map_err(io::Error::other)?;
+                record.push(b'\n');
+                if total + record.len() > limit as usize {
+                    break;
+                }
+                total += record.len();
+                records.push_front(record);
+            }
+            let archived_bytes: Vec<u8> = records.into_iter().flatten().collect();
+            crate::profile::atomic_write(&archived(path), &archived_bytes)?;
         }
         crate::profile::atomic_write(path, &line)?;
     } else {
@@ -277,6 +307,42 @@ mod tests {
         fs::remove_file(archived(&path)).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn journal_rotation_retains_only_schema_fields_on_disk() {
+        let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir(&root).unwrap();
+        let path = root.join("events.jsonl");
+        let mut old =
+            br#"{"at":25,"event":"window_opened","obsolete":"dummy-fixture-value"}"#.to_vec();
+        old.push(b'\n');
+        // A legacy file at its size limit rotates when the next event is recorded.
+        // Blank lines fill the fixture without adding any real browsing data.
+        old.resize(JOURNAL_BYTES as usize, b'\n');
+        fs::write(&path, old).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Entry::new(Event::TabOpened)).unwrap();
+        drop(tx);
+        run_writer(&path, &History::default(), rx);
+
+        let archive = fs::read_to_string(archived(&path)).unwrap();
+        assert!(
+            !archive.contains("dummy-fixture-value"),
+            "obsolete value was copied into a new archive"
+        );
+        let records: Vec<_> = archive
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect();
+        assert_eq!(
+            records,
+            vec![
+                serde_json::json!({"timestamp":25, "component":"windows", "event":"window_opened", "error":false})
+            ]
+        );
+        assert_eq!(read_recent(&path).back().unwrap().event, Event::TabOpened);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
