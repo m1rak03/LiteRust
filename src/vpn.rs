@@ -64,6 +64,16 @@ fn uuid(s: &str) -> Result<String> {
     }
     Ok(s.to_owned())
 }
+// URL serialization brackets an IPv6 literal. Dialers and TLS settings take a host,
+// not an authority; keep the brackets for HTTP Host headers only.
+fn dial_host(u: &Url) -> Option<&str> {
+    let host = u.host_str()?;
+    Some(
+        host.strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host),
+    )
+}
 fn stream(u: &Url) -> Result<Value> {
     let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
     let get = |k: &str, default: &str| q.get(k).cloned().unwrap_or_else(|| default.to_owned());
@@ -103,7 +113,7 @@ fn stream(u: &Url) -> Result<Value> {
     match security.as_str() {
         "none" => (),
         "tls" => {
-            s["tlsSettings"] = json!({"serverName":get("sni",u.host_str().unwrap_or("")),"allowInsecure":false,"fingerprint":get("fp","chrome")});
+            s["tlsSettings"] = json!({"serverName":get("sni",dial_host(u).unwrap_or("")),"allowInsecure":false,"fingerprint":get("fp","chrome")});
             if let Some(alpn) = q.get("alpn") {
                 s["tlsSettings"]["alpn"] = json!(alpn.split(',').collect::<Vec<_>>());
             }
@@ -197,9 +207,18 @@ pub fn parse_link(input: &str) -> Result<Node> {
     // SIP002 plus legacy ss://base64(method:password@server:port).
     let expanded;
     let input = if let Some(rest) = input.strip_prefix("ss://") {
-        let payload = rest.split('#').next().unwrap_or("");
+        let (payload, tag) = rest.split_at(rest.find('#').unwrap_or(rest.len()));
         if !payload.contains('@') {
-            expanded = format!("ss://{}", decode(payload)?);
+            // Legacy userinfo is literal text, not URL-escaped. Re-encode just
+            // the credentials into SIP002 form so normal delimiters remain data.
+            let decoded = decode(payload)?;
+            let (credentials, endpoint) = decoded
+                .rsplit_once('@')
+                .ok_or("Неверный ключ Shadowsocks")?;
+            expanded = format!(
+                "ss://{}@{endpoint}{tag}",
+                URL_SAFE_NO_PAD.encode(credentials)
+            );
             expanded.as_str()
         } else {
             input
@@ -208,7 +227,7 @@ pub fn parse_link(input: &str) -> Result<Node> {
         input
     };
     let u = Url::parse(input).map_err(|_| "Некорректная ссылка сервера")?;
-    let host = u.host_str().ok_or("Не задан адрес сервера")?;
+    let host = dial_host(&u).ok_or("Не задан адрес сервера")?;
     let port = u
         .port_or_known_default()
         .filter(|n| *n > 0)
@@ -477,6 +496,68 @@ mod tests {
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         );
         assert!(!c.to_string().contains("freedom"));
+    }
+    fn legacy_ss_source(password: &str, suffix: &str) -> String {
+        let endpoint = format!("aes-128-gcm:{password}@example.test:8388");
+        format!("ss://{}{suffix}", STANDARD.encode(endpoint))
+    }
+    #[test]
+    fn legacy_ss_import_preserves_display_label() {
+        let labeled = import_with_kind(
+            &legacy_ss_source("demo", "#Test%20Profile"),
+            None,
+            ImportKind::Keys,
+        )
+        .unwrap();
+        assert_eq!(labeled[0].name, "Test Profile");
+    }
+    #[test]
+    fn legacy_ss_import_preserves_literal_password() {
+        for password in [
+            "token/part",
+            "token#part",
+            "token?part",
+            "literal%20value",
+            "u@v:p",
+        ] {
+            let nodes =
+                import_with_kind(&legacy_ss_source(password, ""), None, ImportKind::Keys).unwrap();
+            let server = &nodes[0].outbound["settings"]["servers"][0];
+            assert_eq!(server["password"], password);
+            assert_eq!(server["address"], "example.test");
+            assert_eq!(server["port"], 8388);
+            assert_eq!(nodes[0].name, "ss · example.test");
+        }
+    }
+    #[test]
+    fn ipv6_proxy_import_produces_a_dialable_ip_not_a_url_authority() {
+        let expected = "::1".parse::<std::net::IpAddr>().unwrap();
+        for scheme in ["http", "https", "socks5"] {
+            let nodes = import_with_kind(
+                &format!("{scheme}://[::1]:8080#IPv6"),
+                None,
+                ImportKind::Keys,
+            )
+            .unwrap();
+            let server = &nodes[0].outbound["settings"]["servers"][0];
+            // Same numeric-IP check used by the system tunnel before DNS resolution.
+            assert_eq!(
+                server["address"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<std::net::IpAddr>()
+                    .ok(),
+                Some(expected)
+            );
+            assert_eq!(server["port"], 8080);
+            assert_eq!(nodes[0].name, "IPv6");
+            if scheme == "https" {
+                assert_eq!(
+                    nodes[0].outbound["streamSettings"]["tlsSettings"]["serverName"],
+                    "::1"
+                );
+            }
+        }
     }
     #[test]
     fn protocols_and_transports() {

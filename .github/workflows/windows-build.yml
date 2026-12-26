@@ -79,6 +79,7 @@ jobs:
       - run: node tools/test-window-tabs.cjs
       - run: node tools/test-tab-context.cjs
       - run: node tools/test-settings.cjs
+      - run: node tools/test-settings-library-drafts.cjs
       - run: node tools/test-home-editor.cjs
       - run: node tools/test-visual-regressions.cjs
       - run: node tools/test-home-visual.cjs

@@ -1,6 +1,6 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict');
 const fixture=require('./rust-fixture.cjs');
-(async()=>{const browser=await chromium.launch({headless:true});try{
+(async()=>{const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});try{
 const page=await browser.newPage({viewport:{width:1280,height:800}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
 await page.setContent(fixture('security_controls'));await page.evaluate(()=>{window.sent=[];window.ipc={postMessage:m=>sent.push(JSON.parse(m))};window.browserUpdate({...state,settings_tab:false});window.openPanel('settings');});
 assert.equal(await page.evaluate(()=>sent.at(-1).action),'show_settings');
@@ -10,6 +10,29 @@ await page.evaluate(()=>window.browserUpdate({...state,settings_tab:false}));
 assert(await page.locator('#settings').isHidden());
 await page.evaluate(()=>window.browserUpdate({...state,settings_tab:true}));
 await page.locator('[data-settings-category=all]').click();
+// Keyboard zoom is in ten-point steps and stored profiles may contain any
+// integer in 50..200. Saving an unrelated field must not silently change it.
+for (const locale of ['ru', 'en']) {
+  const ui=await browser.newPage();
+  try {
+    await ui.setContent(fixture('security_controls', locale));
+    for (const zoom of [120, 133, 125]) {
+      await ui.evaluate(zoom=>{
+        window.sent=[];window.ipc={postMessage:m=>sent.push(JSON.parse(m))};
+        window.browserUpdate({...state,settings_tab:true,browser_settings:{...state.browser_settings,zoom_percent:zoom}});
+      },zoom);
+      await ui.locator('[data-settings-category=browser]').click();
+      const zoomField=ui.locator('#browser-zoom_percent');
+      assert.equal(await zoomField.inputValue(),String(zoom),locale+' must display saved zoom '+zoom);
+      await ui.locator('#browser-home_url').fill('https://home.example/'+zoom);
+      await ui.locator('#save-browser-settings').click();
+      const savedZoom=await ui.evaluate(()=>sent.filter(x=>x.action==='set_browser_settings').at(-1)?.value.zoom_percent);
+      assert.equal(savedZoom,zoom,locale+' must not change zoom when saving a different field');
+    }
+    assert.equal(await ui.locator('#browser-zoom_percent option').count(),9,'do not accumulate temporary choices');
+  } finally { await ui.close(); }
+}
+console.log('PASS: RU/EN preserve 120%, 133% and preset 125% zoom through unrelated saves; temporary options do not accumulate');
 await page.locator('#pref-custom_accent').check();await page.locator('#pref-accent').fill('#22aaff');await page.locator('#pref-accent').dispatchEvent('change');
 assert.equal(await page.evaluate(()=>sent.at(-1).value.accent),0x22aaff);assert.equal((await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--accent'))).trim(),'#22aaff');
 await page.locator('#pref-font_size').selectOption('16');assert.equal(await page.evaluate(()=>sent.at(-1).value.font_size),16);

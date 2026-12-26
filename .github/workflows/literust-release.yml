@@ -356,8 +356,6 @@ jobs:
           $uninstall = Start-Process "$env:TEMP/LiteRustUninstall.exe" -ArgumentList "/S _?=$folder" -Wait -PassThru
           if (Test-Path "$desktop/LiteRust.lnk") { throw 'Desktop shortcut not removed' }
           if (Test-Path "$folder/literust-browser.exe") { Get-ChildItem $folder; throw "Installed browser not removed, uninstall exit: $($uninstall.ExitCode)" }
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  $env:INSTALLER_NAME" | Set-Content packaging/SHA256SUMS.txt
       - name: Preserve installer under test
         if: always()
         uses: actions/upload-artifact@v4
@@ -385,6 +383,8 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw 'Could not verify tag absence; refusing to publish' }
           $exe = Join-Path packaging $env:INSTALLER_NAME
           $zip = Join-Path "$env:RUNNER_TEMP/literust-source" $env:SOURCE_ARCHIVE
+          python -B tools/release_checksums.py $exe $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Checksum generation failed; refusing to publish' }
           if ($env:RELEASE_PRERELEASE -ceq 'true') {
             $releaseMode = @('--prerelease')
           } elseif ($env:RELEASE_PRERELEASE -ceq 'false') {

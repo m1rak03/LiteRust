@@ -434,6 +434,23 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                             return Err("A pane left the InPrivate profile");
                         }
                     }
+                    // The profile zoom is global: shortcuts must affect both live
+                    // split controllers without scaling the LiteRust toolbar.
+                    for (shortcut, expected) in [("zoom_in", 1.1), ("zoom_in", 1.2), ("zoom_reset", 1.0)] {
+                        browser.run_shortcut(shortcut);
+                        for (view, factor) in [
+                            (&browser.pages[&ids[0]].view, expected),
+                            (&browser.pages[&ids[1]].view, expected),
+                            (&browser.toolbar, 1.0),
+                        ] {
+                            let mut actual = 0.0;
+                            unsafe { view.controller().ZoomFactor(&mut actual) }
+                                .map_err(|_| "Read controller zoom")?;
+                            if (actual - factor).abs() > 0.0001 {
+                                return Err("Zoom shortcut did not update both panes or changed the toolbar");
+                            }
+                        }
+                    }
                     browser.run_split(Operation::Axis {
                         axis: Axis::Vertical,
                     });
