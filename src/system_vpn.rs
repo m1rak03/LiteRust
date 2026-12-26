@@ -61,40 +61,12 @@ impl SystemTunnel {
                 "Запуск системного VPN не подтверждён в Windows",
             ));
         }
-        let deadline = Instant::now() + Duration::from_secs(35);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    // Winsock inherits FIONBIO from the listening socket. Wait for
-                    // the helper's authenticated readiness line before switching back.
-                    stream.set_nonblocking(false)?;
-                    stream.set_read_timeout(Some(Duration::from_secs(35)))?;
-                    let mut line = Vec::new();
-                    let mut byte = [0];
-                    while line.len() < 128 {
-                        match stream.read(&mut byte) {
-                            Ok(1) if byte[0] != b'\n' => line.push(byte[0]),
-                            _ => break,
-                        }
-                    }
-                    if String::from_utf8_lossy(&line).trim() == format!("{token} READY") {
-                        stream.set_nonblocking(true)?;
-                        return Ok(Self { stream });
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(100))
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::other("Системный VPN не подтвердил запуск"))
+        let stream =
+            crate::vpn_readiness::wait_for_ready(&listener, &token, Duration::from_secs(35))?;
+        Ok(Self { stream })
     }
     pub fn alive(&self) -> bool {
-        match self.stream.peek(&mut [0]) {
-            Err(e) => e.kind() == io::ErrorKind::WouldBlock,
-            Ok(n) => n > 0,
-        }
+        crate::vpn_readiness::control_alive(&self.stream)
     }
 }
 impl Drop for SystemTunnel {

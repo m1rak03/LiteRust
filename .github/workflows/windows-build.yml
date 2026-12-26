@@ -28,6 +28,19 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: Install pinned Playwright for local proxy regression
+        shell: pwsh
+        run: |
+          $uiDeps = Join-Path $env:RUNNER_TEMP 'literust-vpn-ui'
+          npm install --prefix $uiDeps --save-exact --no-audit --no-fund playwright@1.62.1
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright installation failed' }
+          "NODE_PATH=$(Join-Path $uiDeps 'node_modules')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Push-Location $uiDeps
+          try {
+            npx --no-install playwright install chromium
+            if ($LASTEXITCODE -ne 0) { throw 'Chromium installation failed' }
+          } finally { Pop-Location }
+      - run: node tools/test-vpn-routing.cjs
       - run: |
           Copy-Item vendor/xray/xray.exe target/release/xray.exe
           Copy-Item vendor/xray/LICENSE target/release/XRAY-LICENSE.txt
@@ -70,6 +83,9 @@ jobs:
           npx --no-install playwright install --with-deps chromium
       - run: node tools/test-omnibox.cjs
       - run: node tools/test-security.cjs
+      - run: node tools/test-diagnostics.cjs
+      - run: node tools/test-vpn-ui-state.cjs
+      - run: node tools/test-hubs.cjs
       - run: node tools/test-newtab.cjs
       - run: node tools/test-navigation-context.cjs
       - run: node tools/test-library-manager.cjs

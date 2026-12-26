@@ -253,7 +253,8 @@ pub fn parse_link(input: &str) -> Result<Node> {
             if password.is_empty(){return Err("Пустой пароль Shadowsocks");}
             outbound["protocol"]=json!("shadowsocks");outbound["settings"]=json!({"servers":[{"address":host,"port":port,"method":method,"password":password}]});
         },
-        "socks"|"socks5"|"http"|"https"=>{outbound["protocol"]=json!(if u.scheme().starts_with("http"){"http"}else{"socks"});let mut server=json!({"address":host,"port":port});
+        "socks"|"socks5"|"http"|"https"=>{if u.username().is_empty() && u.password().is_some(){return Err("Для пароля прокси укажите логин");}
+            outbound["protocol"]=json!(if u.scheme().starts_with("http"){"http"}else{"socks"});let mut server=json!({"address":host,"port":port});
             if !u.username().is_empty(){server["users"]=json!([{"user":unescape(u.username())?,"pass":unescape(u.password().unwrap_or(""))?}]);}
             outbound["settings"]=json!({"servers":[server]});
             if u.scheme()=="https"{outbound["streamSettings"]=json!({"security":"tls","tlsSettings":{"serverName":host,"allowInsecure":false}});}
@@ -291,6 +292,28 @@ pub enum ImportKind {
     Keys,
     Subscription,
 }
+// Keep subscription target classification independently testable without a request.
+fn safe_subscription_target(url: &Url) -> bool {
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+}
+
+fn subscription_url(text: &str, kind: ImportKind) -> Option<Url> {
+    Url::parse(text).ok().filter(|u| {
+        safe_subscription_target(u)
+            && (kind == ImportKind::Subscription || u.port().is_none() || u.path() != "/")
+    })
+}
+
+fn subscription_redirect(base: &Url, location: &str) -> Result<Url> {
+    let url = base
+        .join(location)
+        .map_err(|_| "Некорректное перенаправление")?;
+    if !safe_subscription_target(&url) {
+        return Err("Подписка перенаправляет на небезопасный адрес");
+    }
+    Ok(url)
+}
+
 pub fn import(text: &str, proxy: Option<u16>) -> Result<Vec<Node>> {
     import_with_kind(text, proxy, ImportKind::Auto)
 }
@@ -310,13 +333,9 @@ pub fn import_with_kind(text: &str, proxy: Option<u16>, kind: ImportKind) -> Res
     if kind == ImportKind::Keys {
         return parse_list(text);
     }
-    let subscription = Url::parse(text).ok().filter(|u| {
-        u.scheme() == "https"
-            && u.username().is_empty()
-            && (kind == ImportKind::Subscription || u.port().is_none() || u.path() != "/")
-    });
+    let subscription = subscription_url(text, kind);
     if kind == ImportKind::Subscription && subscription.is_none() {
-        return Err("Подписка должна быть HTTPS-ссылкой без встроенного логина");
+        return Err("Подписка должна быть HTTPS-ссылкой без встроенного логина и пароля");
     }
     if let Some(mut url) = subscription {
         let mut builder = ureq::AgentBuilder::new()
@@ -335,16 +354,12 @@ pub fn import_with_kind(text: &str, proxy: Option<u16>, kind: ImportKind) -> Res
                 .call()
                 .map_err(|_| "Не удалось загрузить подписку по HTTPS")?;
             if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
-                url = url
-                    .join(
-                        response
-                            .header("Location")
-                            .ok_or("Некорректное перенаправление подписки")?,
-                    )
-                    .map_err(|_| "Некорректное перенаправление")?;
-                if url.scheme() != "https" || !url.username().is_empty() {
-                    return Err("Подписка перенаправляет на небезопасный адрес");
-                }
+                url = subscription_redirect(
+                    &url,
+                    response
+                        .header("Location")
+                        .ok_or("Некорректное перенаправление подписки")?,
+                )?;
                 continue;
             }
             use std::io::Read;
@@ -443,6 +458,70 @@ pub fn probe(port: u16) -> Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_targets_never_accept_userinfo_including_password_only() {
+        let language = crate::storage::Language::En;
+        assert_eq!(
+            crate::i18n::template(
+                "Подписка должна быть HTTPS-ссылкой без встроенного логина и пароля",
+                language
+            ),
+            "Subscription must be an HTTPS URL without embedded username or password"
+        );
+        assert_eq!(
+            crate::i18n::template("Для пароля прокси укажите логин", language),
+            "A proxy password requires a username"
+        );
+        let base = Url::parse("https://example.test/subscription").unwrap();
+        let targets = [
+            "https://user:synthetic@example.test/list",
+            "https://:synthetic@example.test/list",
+            "http://example.test/list",
+        ];
+        let invalid = targets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, target)| {
+                (subscription_url(target, ImportKind::Subscription).is_some()
+                    || subscription_url(target, ImportKind::Auto).is_some()
+                    || subscription_redirect(&base, target).is_ok())
+                .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            invalid.is_empty(),
+            "unsafe subscription cases accepted (indexes): {invalid:?}"
+        );
+        assert!(subscription_redirect(&base, "//:synthetic@example.test/list").is_err());
+        assert_eq!(
+            subscription_redirect(&base, "/new-list").unwrap().as_str(),
+            "https://example.test/new-list"
+        );
+        assert!(subscription_url(
+            "https://example.test/list?token=synthetic",
+            ImportKind::Subscription
+        )
+        .is_some());
+        assert!(subscription_url("https://example.test:8443/", ImportKind::Auto).is_none());
+    }
+
+    #[test]
+    fn proxy_with_password_only_must_not_silently_discard_password() {
+        for scheme in ["http", "https", "socks5"] {
+            let proxy = format!("{scheme}://:synthetic@example.test:8443");
+            assert!(
+                parse_link(&proxy).is_err(),
+                "password-only {scheme} accepted, then dropped"
+            );
+        }
+        let authenticated = parse_link("http://user:synthetic@example.test:8080").unwrap();
+        assert_eq!(
+            authenticated.outbound["settings"]["servers"][0]["users"][0]["pass"],
+            "synthetic"
+        );
+    }
+
     const ID: &str = "11111111-2222-4333-8444-555555555555";
     #[test]
     fn pinning_preserves_transport_hosts() {

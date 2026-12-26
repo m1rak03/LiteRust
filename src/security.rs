@@ -44,13 +44,46 @@ pub fn reject_address_input(input: &str) -> bool {
     if input.len() > MAX_URL_LEN || input.chars().any(char::is_control) {
         return true;
     }
-    // Reject forbidden schemes even when a malformed address does not parse.
-    if input.split_once(':').is_some_and(|(scheme, _)| {
-        ["javascript", "data", "file", "vbscript"]
-            .iter()
-            .any(|forbidden| scheme.eq_ignore_ascii_case(forbidden))
-    }) {
-        return true;
+    if let Some((scheme, tail)) = input.split_once(':') {
+        // Both valid and malformed proxy-share links may embed credentials in
+        // opaque/Base64 payloads, with no URL username/password whatsoever.
+        if [
+            "javascript",
+            "data",
+            "file",
+            "vbscript",
+            "vmess",
+            "vless",
+            "ss",
+            "trojan",
+            "socks",
+            "socks5",
+            "happ",
+            "hysteria2",
+            "hy2",
+            "tuic",
+            "wireguard",
+        ]
+        .iter()
+        .any(|forbidden| scheme.eq_ignore_ascii_case(forbidden))
+        {
+            return true;
+        }
+        // An explicitly written URI is not an ordinary search phrase. Never
+        // downgrade an unsupported scheme to search (including future opaque
+        // authentication/share links). Keep host:port and ordinary questions.
+        let mut bytes = scheme.bytes();
+        let explicit = bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+        if tail.starts_with("//")
+            && explicit
+            && !scheme.eq_ignore_ascii_case("http")
+            && !scheme.eq_ignore_ascii_case("https")
+        {
+            return true;
+        }
     }
     let parsed = Url::parse(input);
     if let Ok(url) = &parsed {
@@ -61,23 +94,25 @@ pub fn reject_address_input(input: &str) -> bool {
         if matches!(url.scheme(), "http" | "https") && !safe_top_level_navigation(input) {
             return true;
         }
-    } else if let Some((scheme, tail)) = input.split_once("://") {
-        // A lexical absolute URI at the start is not an ordinary search phrase.
-        // A broken HTTP(S) URL or a broken authority with userinfo must not be
-        // forwarded to a search provider simply because URL parsing failed.
-        let mut bytes = scheme.bytes();
-        let explicit = bytes
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic())
-            && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
-        let authority = tail.split(['/', '?', '#', '\\']).next().unwrap_or_default();
-        if explicit
-            && (scheme.eq_ignore_ascii_case("http")
-                || scheme.eq_ignore_ascii_case("https")
-                || authority.contains('@'))
-        {
-            return true;
-        }
+    } else if input.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    }) {
+        // Broken HTTP(S) addresses (including omitted slashes) must not leave
+        // the browser as search text just because URL parsing failed.
+        return true;
+    }
+    // Recognize a bare user:password@authority even when a broken host makes
+    // both URL parsers fail, without treating a normal phrase or path as one.
+    let authority = input
+        .strip_prefix("//")
+        .unwrap_or(input)
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or_default();
+    if authority.rsplit_once('@').is_some_and(|(userinfo, _)| {
+        userinfo.contains(':') && !userinfo.chars().any(char::is_whitespace)
+    }) {
+        return true;
     }
     if !input.chars().any(char::is_whitespace)
         && input.contains('@')
@@ -138,6 +173,67 @@ mod tests {
         );
         for query in ["what is https://example.test", "rust docs", "обычный поиск"] {
             assert!(checked_destination_with_theme(query, SearchEngine::Google, false).is_some());
+        }
+    }
+
+    #[test]
+    fn proxy_share_links_never_become_search_queries() {
+        use crate::navigation::{checked_destination_with_theme, SearchEngine};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let vmess = format!("vmess://{}", STANDARD.encode(r#"{"v":"2","ps":"Fixture","add":"example.test","port":"443","id":"12345678-1234-1234-1234-123456789abc","net":"tcp","tls":"tls"}"#));
+        let shadowsocks = format!(
+            "ss://{}",
+            STANDARD.encode("aes-128-gcm:synthetic@proxy.example.test:8388")
+        );
+        assert!(crate::vpn::parse_link(&vmess).is_ok());
+        assert!(crate::vpn::parse_link(&shadowsocks).is_ok());
+        let escaped_happ = format!(
+            "happ://add/{}",
+            url::form_urlencoded::byte_serialize(vmess.as_bytes()).collect::<String>()
+        );
+        assert!(
+            crate::vpn::import_with_kind(&escaped_happ, None, crate::vpn::ImportKind::Keys).is_ok()
+        );
+        let samples = [
+            ("VMess", vmess),
+            ("legacy Shadowsocks", shadowsocks),
+            ("Happ wrapper", escaped_happ),
+            (
+                "unsupported scheme",
+                "custom://opaque-synthetic-token".into(),
+            ),
+            ("malformed proxy", "VMESS:incomplete-synthetic-token".into()),
+            ("malformed HTTPS", "https:/user:synthetic@bad host".into()),
+            ("malformed bare login", "user:synthetic@bad host".into()),
+        ];
+        let mut leaked = Vec::new();
+        let data = crate::storage::BrowserData::default();
+        for (case, input) in &samples {
+            if !reject_address_input(input)
+                || checked_destination_with_theme(input, SearchEngine::Google, false).is_some()
+                || !crate::omnibox::suggestions(&data, input, crate::storage::Language::Ru, false)
+                    .is_empty()
+                || crate::search_hints::eligible(input)
+            {
+                leaked.push(case);
+            }
+        }
+        assert!(
+            leaked.is_empty(),
+            "credentials forwarded into search: {leaked:?}"
+        );
+        for query in [
+            "what is vmess://",
+            "what is custom://",
+            "vmess protocol",
+            "обычный поиск",
+            "localhost:8080",
+            "example.test:8443",
+        ] {
+            assert!(
+                checked_destination_with_theme(query, SearchEngine::Google, false).is_some(),
+                "ordinary query/address rejected: {query}"
+            );
         }
     }
 
