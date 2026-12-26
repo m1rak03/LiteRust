@@ -83,6 +83,109 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('git ls-remote --exit-code origin "refs/tags/$env:RELEASE_TAG"', workflow)
         self.assertNotIn("gh release edit ", workflow)
 
+    def test_release_build_and_write_token_have_separate_runners(self):
+        text = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        self.assertIn("\n  publish:\n", text, "verified build and publisher must be separate jobs")
+        build, publish = text.split("\n  publish:\n", 1)
+        self.assertNotIn("contents: write", build)
+        self.assertIn("contents: read", build)
+        self.assertIn("cargo test --locked", build)
+        self.assertIn("tools/test-stable-upgrade-windows.ps1", build)
+        self.assertIn("artifact-id: ${{ steps.candidate.outputs.artifact-id }}", build)
+        self.assertIn("needs: [plan, build]", publish)
+        self.assertIn("artifact-ids: ${{ needs.build.outputs.artifact-id }}", publish)
+        self.assertIn("contents: write", publish)
+        self.assertIn("persist-credentials: false", publish)
+        self.assertIn("gh release create ", publish)
+        self.assertNotIn("Start-Process", publish)
+        self.assertNotIn("cargo build", publish)
+        self.assertNotIn("if: always()", publish)
+        self.assertIn("Verified build manifest does not match the transferred files", publish)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 required")
+    def test_publisher_checks_payloads_without_executing_or_publishing_them(self):
+        import textwrap
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        publish = textwrap.dedent(workflow.split("      - name: Publish verified release\n", 1)[1]
+                                  .split("        run: |\n", 1)[1])
+        # Replace only external side effects; byte verification and both Python
+        # programs below are the real ones from the actual publication step.
+        wrapper = ('''$ErrorActionPreference = 'Stop'
+function git {
+  if ($args[0] -ne 'ls-remote') { throw 'Unexpected git command' }
+  $global:LASTEXITCODE = 2
+}
+function gh {
+  if ($args[0] -ne 'release' -or $args[1] -ne 'create') { throw 'Unexpected gh command' }
+  'intercepted' | Set-Content -LiteralPath $env:PUBLISH_MARKER
+  $global:LASTEXITCODE = 0
+}
+''' + publish)
+        for script in ["release_metadata.py", "release_checksums.py", "package-source.py"]:
+            (self.root / "tools").mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / "tools" / script, self.root / "tools" / script)
+        self.commit()
+        run = Path(self.temp.name).parent
+        extra = tempfile.TemporaryDirectory(dir=run)
+        self.addCleanup(extra.cleanup)
+        runner = Path(extra.name)
+        stage = runner / "literust-candidate"
+        stage.mkdir()
+        meta = metadata(self.root)
+        subprocess.run([sys.executable, "-B", str(self.root / "tools/package-source.py"),
+                        "--output-dir", str(stage)], check=True, capture_output=True)
+        (self.root / "packaging").mkdir()
+        exe, src = stage / meta["installer"], stage / meta["source"]
+        exe.write_bytes(b"harmless inert fixture")
+        good_exe, good_src = exe.read_bytes(), src.read_bytes()
+        def seal():
+            subprocess.run([sys.executable, "-B", str(self.root / "tools/release_checksums.py"),
+                            str(exe), str(src)], check=True, capture_output=True)
+        seal()
+        script = runner / "publish-test.ps1"
+        script.write_text(wrapper, encoding="utf-8")
+        marker = runner / "called"
+        env = dict(os.environ, RUNNER_TEMP=str(runner), INSTALLER_NAME=exe.name,
+                   SOURCE_ARCHIVE=src.name, LITERUST_VERSION=self.version, RELEASE_TAG=meta["tag"],
+                   RELEASE_PRERELEASE="true", RELEASE_NOTES=meta["notes"], PUBLISH_MARKER=str(marker),
+                   GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="a" * 40, CANDIDATE_ARTIFACT_ID="987")
+        env["VERIFIED_MANIFEST_SHA256"] = hashlib.sha256((stage / "SHA256SUMS.txt").read_bytes()).hexdigest()
+        for case in ("unchanged", "changed exe", "changed exe and manifest", "changed source",
+                     "independently changed source", "wrong run attempt"):
+            with self.subTest(case=case):
+                marker.unlink(missing_ok=True)
+                exe.write_bytes(good_exe)
+                src.write_bytes(good_src)
+                seal()
+                env["VERIFIED_RUN_IDENTITY"] = "123/1/" + "a" * 40
+                if case == "wrong run attempt":
+                    env["VERIFIED_RUN_IDENTITY"] = "123/2/" + "a" * 40
+                if case in ("changed exe", "changed exe and manifest"):
+                    exe.write_bytes(b"changed inert bytes")
+                    if case == "changed exe and manifest":
+                        seal()
+                elif case in ("changed source", "independently changed source"):
+                    src.write_bytes(b"changed source bytes")
+                    if case == "independently changed source":
+                        src.with_suffix(".zip.sha256").write_text(
+                            f"{hashlib.sha256(src.read_bytes()).hexdigest()}  {src.name}\n", encoding="ascii")
+                        seal()
+                result = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-File", str(script)],
+                                        cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode == 0, case == "unchanged", result.stderr[-1200:])
+                self.assertEqual(marker.exists(), case == "unchanged")
+
+    def test_external_workflow_actions_are_pinned_to_full_commits(self):
+        import re
+        violations = []
+        for workflow in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+            for line_no, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1):
+                match = re.match(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", line)
+                if match and not match[1].startswith("./"):
+                    if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", match[1]):
+                        violations.append(f"{workflow.name}:{line_no} {match[1]}")
+        self.assertEqual([], violations, "pin external action implementations to an upstream commit")
+
     def test_published_checksum_manifest_covers_both_uploaded_files(self):
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         publish = workflow.split("      - name: Publish verified release", 1)[1]

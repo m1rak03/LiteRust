@@ -19,12 +19,12 @@ jobs:
       notes: ${{ steps.meta.outputs.notes }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0 # Both the push base and existing release tags are required.
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
@@ -37,14 +37,18 @@ jobs:
           args=(--plan --github-output "$GITHUB_OUTPUT")
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--before "$BEFORE"); fi
           python -B tools/release_metadata.py "${args[@]}"
-  release:
+  build:
     needs: plan
     if: needs.plan.outputs.requested == 'true'
     concurrency:
-      group: literust-release-${{ needs.plan.outputs.tag }}
+      group: literust-verify-${{ needs.plan.outputs.tag }}
       cancel-in-progress: false
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.candidate.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.seal.outputs.manifest-sha256 }}
+      run-identity: ${{ steps.seal.outputs.run-identity }}
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -57,20 +61,21 @@ jobs:
       RELEASE_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
       UPGRADE_BASELINE: 0.16.0-alpha.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - run: node tools/test-home-save-bridge.cjs
       - name: Archive clean source
         run: python tools/package-source.py --output-dir "${{ runner.temp }}/literust-source"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       - name: Extract sources and build
@@ -389,7 +394,7 @@ jobs:
           }
       - name: Preserve installer under test
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: installer-under-test
           path: packaging/*Setup-x64.exe
@@ -397,7 +402,7 @@ jobs:
           compression-level: 0
       - name: Preserve Windows diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-diagnostics
           path: |
@@ -405,20 +410,98 @@ jobs:
             packaging/modernization-benchmark.csv
             target/release/literust-browser.exe
             target/release/WebView2Loader.dll
-      - name: Publish verified release
+      - name: Stage only the successful release candidate
+        id: seal
         shell: pwsh
         run: |
+          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-candidate"
+          $exe = Join-Path packaging $env:INSTALLER_NAME
+          $zip = Join-Path "$env:RUNNER_TEMP/literust-source" $env:SOURCE_ARCHIVE
+          $archiveManifest = (Get-Content -LiteralPath "${zip}.sha256" -Raw).TrimEnd([char]10,[char]13)
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($archiveManifest -cne "$zipHash  $env:SOURCE_ARCHIVE") { throw 'Source archive changed during Windows checks' }
+          python -B tools/release_checksums.py $exe $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not seal the checked release files' }
+          $digest = (Get-FileHash -LiteralPath 'packaging/SHA256SUMS.txt' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "manifest-sha256=$digest" >> $env:GITHUB_OUTPUT
+          "run-identity=$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:GITHUB_SHA" >> $env:GITHUB_OUTPUT
+          Copy-Item -LiteralPath $exe,$zip,"${zip}.sha256",'packaging/SHA256SUMS.txt' -Destination $stage.FullName
+      - name: Transfer verified inputs to publisher
+        id: candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lite-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/literust-candidate/*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.requested == 'true' && needs.build.result == 'success' && needs.build.outputs.artifact-id != ''
+    concurrency:
+      group: literust-publish-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      LITERUST_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      INSTALLER_NAME: ${{ needs.plan.outputs.installer }}
+      SOURCE_ARCHIVE: ${{ needs.plan.outputs.source }}
+      RELEASE_NOTES: ${{ needs.plan.outputs.notes }}
+      RELEASE_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/literust-candidate
+          merge-multiple: true
+      - name: Publish verified release
+        env:
+          CANDIDATE_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+          VERIFIED_MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          VERIFIED_RUN_IDENTITY: ${{ needs.build.outputs.run-identity }}
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          if ($env:CANDIDATE_ARTIFACT_ID -cnotmatch '^[1-9][0-9]*$' -or
+              $env:VERIFIED_MANIFEST_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $env:VERIFIED_RUN_IDENTITY -cne "$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:GITHUB_SHA") {
+            throw 'Candidate is not from this exact workflow run, attempt and commit; rerun all jobs'
+          }
           # Another run or a maintainer may have created the tag during Windows checks.
           git ls-remote --exit-code origin "refs/tags/$env:RELEASE_TAG"
           if ($LASTEXITCODE -eq 0) { Write-Output "Tag exists; leaving $env:RELEASE_TAG unchanged."; exit 0 }
           if ($LASTEXITCODE -ne 2) { throw 'Could not verify tag absence; refusing to publish' }
+          $stage = Join-Path $env:RUNNER_TEMP 'literust-candidate'
           $exe = Join-Path packaging $env:INSTALLER_NAME
-          $zip = Join-Path "$env:RUNNER_TEMP/literust-source" $env:SOURCE_ARCHIVE
+          Copy-Item -LiteralPath (Join-Path $stage $env:INSTALLER_NAME) -Destination $exe
+          $zip = Join-Path $stage $env:SOURCE_ARCHIVE
           $originalManifest = (Get-Content -LiteralPath "${zip}.sha256" -Raw).TrimEnd([char]10,[char]13)
           $actualArchiveHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($originalManifest -cne "$actualArchiveHash  $env:SOURCE_ARCHIVE") { throw 'Source archive changed after its verified packaging' }
+          # Derive the expected source from the clean, independently checked-out Git tree,
+          # not from a manifest supplied by the build that produced the executable.
+          $fresh = Join-Path $env:RUNNER_TEMP 'literust-independent-source'
+          python -B tools/package-source.py --output-dir $fresh
+          if ($LASTEXITCODE -ne 0) { throw 'Could not recreate source from the release commit' }
+          $trustedZipHash = (Get-FileHash -LiteralPath (Join-Path $fresh $env:SOURCE_ARCHIVE) -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($trustedZipHash -cne $actualArchiveHash) { throw 'Transferred source does not match the release commit' }
           python -B tools/release_checksums.py $exe $zip
           if ($LASTEXITCODE -ne 0) { throw 'Checksum generation failed; refusing to publish' }
+          $expectedManifest = (Get-FileHash -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Algorithm SHA256).Hash
+          if ($expectedManifest.ToLowerInvariant() -cne $env:VERIFIED_MANIFEST_SHA256 -or
+              (Get-FileHash -LiteralPath 'packaging/SHA256SUMS.txt' -Algorithm SHA256).Hash -cne $expectedManifest) { throw 'Verified build manifest does not match the transferred files' }
           if ($env:RELEASE_PRERELEASE -ceq 'true') {
             $releaseMode = @('--prerelease')
           } elseif ($env:RELEASE_PRERELEASE -ceq 'false') {
