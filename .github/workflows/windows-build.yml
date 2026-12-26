@@ -21,6 +21,7 @@ jobs:
           python-version: '3.12'
       - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
       - run: python -B tools/test-benchmark.py
+      - run: python -B tools/test-session-fixture.py
       - run: node tools/check-source.mjs
       - run: node tools/test-home-save-bridge.cjs
       - run: python -B tools/test-standalone-launchers.py

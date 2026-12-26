@@ -15,6 +15,33 @@ enum TestEvent {
     Loaded,
     Result(String),
 }
+// The old manual self-test can retain its fixed origin when neither dynamic
+// fixture variable is present. CI always supplies both values and a disposable root.
+fn storage_origin(
+    port: Option<&str>,
+    nonce: Option<&str>,
+) -> Result<(String, String), &'static str> {
+    match (port, nonce) {
+        (None, None) => Ok(("http://127.0.0.1:37643/".into(), String::new())),
+        (Some(port), Some(nonce))
+            if !port.is_empty()
+                && port.bytes().all(|c| c.is_ascii_digit())
+                && nonce.len() == 32
+                && nonce
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) =>
+        {
+            let port = port
+                .parse::<u16>()
+                .map_err(|_| "Invalid storage fixture port")?;
+            if port == 0 {
+                return Err("Invalid storage fixture port");
+            }
+            Ok((format!("http://127.0.0.1:{port}/"), nonce.to_owned()))
+        }
+        _ => Err("Invalid storage fixture port or nonce"),
+    }
+}
 pub fn run(phase: &str) -> Result<(), Box<dyn std::error::Error>> {
     let (id, private, write, expected) = match phase {
         "write-a" => ("a", false, true, "alpha"),
@@ -32,7 +59,42 @@ pub fn run(phase: &str) -> Result<(), Box<dyn std::error::Error>> {
         std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?)
             .join("LiteRustSessionTest")
     };
+    let port = std::env::var_os("LITERUST_SESSION_TEST_PORT")
+        .map(|s| s.into_string())
+        .transpose()
+        .map_err(|_| "Invalid storage fixture port")?;
+    let nonce = std::env::var_os("LITERUST_SESSION_TEST_NONCE")
+        .map(|s| s.into_string())
+        .transpose()
+        .map_err(|_| "Invalid storage fixture nonce")?;
+    let (url, nonce) = storage_origin(port.as_deref(), nonce.as_deref())?;
+    if !nonce.is_empty() {
+        // Only use the disposable directory created by the CI harness. Reject a
+        // redirect through symlinks/junctions before writing any browser data.
+        let runner = std::path::PathBuf::from(
+            std::env::var_os("RUNNER_TEMP").ok_or("Fixture parent missing")?,
+        )
+        .canonicalize()?;
+        let parent = root.parent().ok_or("Fixture parent missing")?;
+        if root.file_name().and_then(|n| n.to_str()) != Some("storage")
+            || !parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("literust-session-fixture-"))
+            || parent.canonicalize()?.parent() != Some(runner.as_path())
+        {
+            return Err("Expected a disposable storage fixture root".into());
+        }
+        if root.exists() && root.canonicalize()? != parent.canonicalize()?.join("storage") {
+            return Err("Storage fixture path resolves outside its root".into());
+        }
+    }
     std::fs::create_dir_all(&root)?;
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("results.log"))?;
+    writeln!(log, "{phase}: starting")?;
     let mut events = EventLoopBuilder::<TestEvent>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("LiteRust storage self-test")
@@ -57,10 +119,11 @@ pub fn run(phase: &str) -> Result<(), Box<dyn std::error::Error>> {
             .with_environment(anchor.environment()),
         None => WebViewBuilder::new_with_web_context(&mut context),
     };
+    let origin = url.clone();
     let view = builder
-        .with_url("http://127.0.0.1:37643/")
-        .with_on_page_load_handler(move |event, _| {
-            if matches!(event, PageLoadEvent::Finished) {
+        .with_url(url)
+        .with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) && url == origin {
                 let _ = proxy.send_event(TestEvent::Loaded);
             }
         })
@@ -74,25 +137,40 @@ pub fn run(phase: &str) -> Result<(), Box<dyn std::error::Error>> {
         super::windows_platform::verify_private(&view)?;
     }
     let expected = serde_json::to_string(expected)?;
+    let guard = if nonce.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"if(document.querySelector('meta[name="literust-session-fixture"]')?.content!=='{nonce}'){{document.title='TEST:FAIL-fixture';return;}}"#
+        )
+    };
     let script = format!(
-        r#"(()=>{{const writing={write},expected={expected};if(writing){{localStorage.setItem('fixture',expected);document.cookie='fixture='+expected+'; Max-Age=86400; Path=/; SameSite=Lax';}}const req=indexedDB.open('fixture',1);req.onupgradeneeded=()=>req.result.createObjectStore('values');req.onerror=()=>document.title='TEST:FAIL';req.onsuccess=()=>{{const db=req.result,tx=db.transaction('values',writing?'readwrite':'readonly'),store=tx.objectStore('values');if(writing)store.put(expected,'fixture');const read=store.get('fixture');let value='';read.onsuccess=()=>value=read.result||'';tx.oncomplete=()=>{{const cookie=document.cookie.split('; ').find(c=>c.startsWith('fixture='))?.slice(8)||'';const ok=(localStorage.getItem('fixture')||'')===expected&&cookie===expected&&value===expected;db.close();document.title='TEST:'+(ok?'PASS':'FAIL');}};tx.onerror=()=>document.title='TEST:FAIL';}};}})();"#
+        r#"(()=>{{try{{{guard}const writing={write},expected={expected};if(writing){{localStorage.setItem('fixture',expected);document.cookie='fixture='+expected+'; Max-Age=86400; Path=/; SameSite=Lax';}}const req=indexedDB.open('fixture',1);req.onupgradeneeded=()=>req.result.createObjectStore('values');req.onerror=()=>document.title='TEST:FAIL';req.onsuccess=()=>{{const db=req.result,tx=db.transaction('values',writing?'readwrite':'readonly'),store=tx.objectStore('values');if(writing)store.put(expected,'fixture');const read=store.get('fixture');let value='';read.onsuccess=()=>value=read.result||'';tx.oncomplete=()=>{{const cookie=document.cookie.split('; ').find(c=>c.startsWith('fixture='))?.slice(8)||'';const ok=(localStorage.getItem('fixture')||'')===expected&&cookie===expected&&value===expected;db.close();document.title='TEST:'+(ok?'PASS':'FAIL');}};tx.onerror=()=>document.title='TEST:FAIL';}};}}catch{{document.title='TEST:FAIL-script';}}}})();"#
     );
     let started = Instant::now();
     let mut sent = false;
     let mut result = None;
+    let mut failure = "Timed out before the fixture document finished loading";
     let mut settled = None;
     events.run_return(|event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
         match event {
             Event::UserEvent(TestEvent::Loaded) if !sent => {
                 sent = true;
+                failure = "Timed out waiting for the storage assertions";
                 if view.evaluate_script(&script).is_err() {
+                    failure = "Could not run the storage assertions";
                     result = Some(false);
                     *flow = ControlFlow::Exit;
                 }
             }
             Event::UserEvent(TestEvent::Result(value)) => {
                 result = Some(value == "PASS");
+                failure = match value.as_str() {
+                    "FAIL-fixture" => "Unexpected fixture document",
+                    "FAIL-script" => "Storage fixture script failed",
+                    _ => "Cookie/localStorage/IndexedDB assertion failed",
+                };
                 settled = Some(Instant::now());
             }
             _ => {}
@@ -107,16 +185,40 @@ pub fn run(phase: &str) -> Result<(), Box<dyn std::error::Error>> {
     drop(anchor);
     drop(context);
     let pass = result == Some(true);
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("results.log"))?;
+    if !pass {
+        writeln!(log, "{phase}: {failure}")?;
+    }
     writeln!(log, "{phase}: {}", if pass { "PASS" } else { "FAIL" })?;
     if pass {
         Ok(())
     } else {
-        Err("WebView2 cookie/localStorage/IndexedDB check failed".into())
+        Err(failure.into())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn storage_fixture_origin_is_numeric_and_loopback_only() {
+    let nonce = "0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        storage_origin(Some("49221"), Some(nonce)).unwrap().0,
+        "http://127.0.0.1:49221/"
+    );
+    assert!(storage_origin(None, None).is_ok());
+    for port in [
+        "",
+        "0",
+        "65536",
+        "127.0.0.1:42",
+        "+42",
+        "42/path",
+        "https://example.test",
+    ] {
+        assert!(storage_origin(Some(port), Some(nonce)).is_err(), "{port}");
+    }
+    assert!(storage_origin(Some("42"), None).is_err());
+    assert!(storage_origin(None, Some(nonce)).is_err());
+    assert!(storage_origin(Some("42"), Some("wrong nonce")).is_err());
 }
 
 pub fn downloads() -> Result<(), Box<dyn std::error::Error>> {
