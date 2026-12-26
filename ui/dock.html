@@ -32,8 +32,42 @@ function hoverDrawer(open){
 }
 nav.onmouseenter=()=>hoverDrawer(true);
 nav.onmouseleave=()=>hoverDrawer(false);
+const dockButtons=new Map(Array.from(nav.querySelectorAll('[data-action]'),button=>[button.dataset.action,button]));
+const dockSpacer=nav.querySelector('.spacer');
+let dockOrderKey=null;
 window.dockUpdate=s=>{
- sidebarState=s.sidebar||sidebarState;expanded=!!s.expanded;manual=!!s.manual;position=s.position||"left";document.body.dataset.side=position;document.body.classList.toggle('expanded',expanded);const toggle=document.getElementById('drawer-toggle');toggle.setAttribute('aria-expanded',String(expanded));toggle.title=manual||sidebarState.mode==='pinned'?'Свернуть панель':'Развернуть панель';toggle.setAttribute('aria-label',toggle.title);toggle.querySelector('.dock-label').textContent=toggle.title;for(const id of sidebarState.order){const b=nav.querySelector('[data-action="'+id+'"]');if(b){b.hidden=sidebarState.hidden.includes(id);nav.append(b);}}nav.append(nav.querySelector('.spacer'));
-document.body.classList.toggle("motion-off",s.animations===false);window.applyAppearance(s.appearance);window.applyCustomization(s.customization);document.querySelector('nav').classList.toggle('horizontal',['top','bottom'].includes(s.position));};
+  sidebarState=s.sidebar||sidebarState;expanded=!!s.expanded;manual=!!s.manual;position=s.position||"left";
+  if(document.body.dataset.side!==position)document.body.dataset.side=position;
+  document.body.classList.toggle('expanded',expanded);
+  const toggle=document.getElementById('drawer-toggle');
+  if(toggle.getAttribute('aria-expanded')!==String(expanded))toggle.setAttribute('aria-expanded',String(expanded));
+  const title=manual||sidebarState.mode==='pinned'?'Свернуть панель':'Развернуть панель';
+  if(toggle.title!==title)toggle.title=title;
+  if(toggle.getAttribute('aria-label')!==title)toggle.setAttribute('aria-label',title);
+  const label=toggle.querySelector('.dock-label');if(label.textContent!==title)label.textContent=title;
+  const orderKey=JSON.stringify(sidebarState.order);
+  // Hover, theme and connection updates carry the whole sidebar snapshot.
+  // Don't detach focused buttons merely to reapply an unchanged order.
+  for(const id of sidebarState.order){
+    const button=dockButtons.get(id);
+    if(button){const hidden=sidebarState.hidden.includes(id);if(button.hidden!==hidden)button.hidden=hidden;}
+  }
+  if(orderKey!==dockOrderKey){
+    dockOrderKey=orderKey;
+    // Keep unspecified buttons in their current relative order (same behavior
+    // as append), then reconcile the ordered buttons and trailing spacer.
+    const ordered=Array.from(new Set(sidebarState.order.map(id=>dockButtons.get(id)).filter(Boolean)));
+    const moved=new Set([...ordered,dockSpacer]);
+    const children=[...Array.from(nav.children).filter(node=>!moved.has(node)),...ordered,dockSpacer];
+    let cursor=nav.firstElementChild;
+    for(const node of children){
+      if(node!==cursor)nav.insertBefore(node,cursor);
+      cursor=node.nextElementSibling;
+    }
+  }
+  document.body.classList.toggle("motion-off",s.animations===false);
+  window.applyAppearance(s.appearance);window.applyCustomization(s.customization);
+  nav.classList.toggle('horizontal',['top','bottom'].includes(s.position));
+};
 window.applyAppearance();window.refreshLiteIcons();send('dock_ready');
 </script></body></html>

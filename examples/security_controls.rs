@@ -1,5 +1,10 @@
 fn main() {
-    let template = include_str!("../ui/toolbar.html").replace(
+    let source = if std::env::args().nth(2).as_deref() == Some("dock") {
+        include_str!("../ui/dock.html")
+    } else {
+        include_str!("../ui/toolbar.html")
+    };
+    let template = source.replace(
         "/* APPEARANCE_SCRIPT */",
         include_str!("../ui/appearance.js"),
     );

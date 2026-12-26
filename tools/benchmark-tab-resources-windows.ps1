@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Baseline,
     [Parameter(Mandatory=$true)][string]$Candidate,
     [string[]]$Additional = @(),
-    [ValidateRange(1,10)][int]$Repeats = 2,
+    [ValidateRange(1,10)][int]$Repeats = 3,
     [int[]]$Tabs = @(4,12),
     [switch]$CompareHomeCache
 )
@@ -51,8 +51,14 @@ foreach ($tabCount in $Tabs) {
                 if ($CompareHomeCache -and $version.Role -eq 'candidate') {
                     $expected = [Math]::Min(2, $tabCount)
                 }
-                if ($CompareHomeCache -and (!$result.sample.working_set_bytes -or $result.sample.partial_inventory -or
-                    $result.sample.memory_coverage -ne $result.sample.process_count)) {
+                # A partial inventory is not a process-tree total. Keep missing
+                # measurements null instead of rounding them to a measured zero.
+                $complete = !$result.sample.partial_inventory -and $null -ne $result.sample.process_count
+                $memoryComplete = $complete -and $result.sample.memory_coverage -eq $result.sample.process_count -and
+                    $null -ne $result.sample.private_bytes -and $null -ne $result.sample.working_set_bytes
+                $cpuComplete = $complete -and $result.sample.cpu_coverage -eq $result.sample.process_count -and
+                    $null -ne $result.sample.cpu_percent
+                if ($CompareHomeCache -and !$memoryComplete) {
                     throw "Incomplete process inventory in $($version.Role): $(Get-Content -Raw $file)"
                 }
                 if ($result.tabs -ne $tabCount -or $result.live_tabs -ne $expected -or !$result.sample.memory_coverage) {
@@ -64,12 +70,12 @@ foreach ($tabCount in $Tabs) {
                     Runtime = $result.runtime
                     Tabs = $tabCount
                     LiveViews = $result.live_tabs
-                    SumWorkingSetMiB = if ($result.sample.working_set_bytes) { [Math]::Round($result.sample.working_set_bytes / 1MB, 1) }
+                    SumWorkingSetMiB = if ($memoryComplete) { [Math]::Round($result.sample.working_set_bytes / 1MB, 1) }
                     Run = $run
-                    PrivateMiB = [Math]::Round($result.sample.private_bytes / 1MB, 1)
+                    PrivateMiB = if ($memoryComplete) { [Math]::Round($result.sample.private_bytes / 1MB, 1) }
                     Processes = $result.sample.process_count
                     MemorySampled = $result.sample.memory_coverage
-                    CpuPercent = [Math]::Round($result.sample.cpu_percent, 3)
+                    CpuPercent = if ($cpuComplete) { [Math]::Round($result.sample.cpu_percent, 3) }
                     CpuSampled = $result.sample.cpu_coverage
                 }
             } finally {

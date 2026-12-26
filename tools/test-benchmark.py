@@ -64,6 +64,19 @@ class BenchmarkSummaryTests(unittest.TestCase):
         self.assertIn("ignored non-numeric or non-finite samples: "
                       "PrivateMiB=1, SumWorkingSetMiB=2, CpuPercent=1", result.stderr)
 
+    def test_finite_but_impossible_values_do_not_count_as_measurements(self):
+        rows = [("test", "LiteRust", 1, -8, -16, -0.5),
+                ("test", "LiteRust", 2, 0, 0, 0),
+                ("test", "LiteRust", 3, 10, 20, 100),
+                ("test", "LiteRust", 4, 12, 22, 100.1)]
+        result = self.cli(self.write_csv("ranges.csv", rows))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("test | LiteRust | 4 | 10.00 | 20.00 | 50.00 | "
+                      "PrivateMiB=3, SumWorkingSetMiB=3, CpuPercent=2 | "
+                      "INSUFFICIENT REPEATS: CpuPercent", result.stdout)
+        self.assertIn("ignored out-of-range samples: "
+                      "PrivateMiB=1, SumWorkingSetMiB=1, CpuPercent=2", result.stderr)
+
     def test_split_files_do_not_inflate_repeat_count(self):
         part_a = self.write_csv("a.csv", [("test", "LiteRust", 1, 2, "", "")])
         part_b = self.write_csv("b.csv", [("test", "LiteRust", 1, 6, 8, 2)])

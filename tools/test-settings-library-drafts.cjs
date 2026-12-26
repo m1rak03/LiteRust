@@ -41,6 +41,32 @@ async function prefsAcrossWindows(a,b){
   await a.locator('#save-browser-settings').click();
   assert.deepEqual((await last(a,'set_browser_settings')).value,{...updated,home_url:'https://draft.test/'},'saving only one field must not undo the other window’s history choice');
 }
+// Save both windows before delivering *either* native browserUpdate. The
+// masks below are checked separately by the native BrowserSettingsEdit tests.
+async function simultaneousPrefs(a,b){
+  await browserSettings(a);await browserSettings(b);
+  await a.locator('#browser-home_url').fill('https://new.test/');
+  await b.locator('#browser-history_enabled').uncheck();
+  await a.locator('#save-browser-settings').click();
+  await b.locator('#save-browser-settings').click();
+  const first=await last(a,'set_browser_settings'),second=await last(b,'set_browser_settings');
+  // Legacy/native replacement vs a merge into the latest shared profile.
+  for(const order of [[first,second],[second,first]]){
+    const result=order.reduce((current,{value,fields})=>!fields?value:{...current,...Object.fromEntries(fields.map(key=>[key,value[key]]))},prefs);
+    assert.equal(result.home_url,'https://new.test/','stale history save must not restore the old home URL');
+    assert.equal(result.history_enabled,false,'stale home save must not re-enable history');
+  }
+  assert.deepEqual(first.fields,['home_url'],'only expressly edited home URL may be overwritten');
+  assert.deepEqual(second.fields,['history_enabled'],'only expressly edited history flag may be overwritten');
+  assert.equal(first.value.home_url,'https://new.test/');assert.equal(second.value.history_enabled,false);
+  assert.equal(second.value.home_url,prefs.home_url,'second sender genuinely has a stale snapshot');
+  await b.locator('#save-browser-settings').click();
+  assert.deepEqual((await last(b,'set_browser_settings')).fields,[],'untouched save must be a no-op, not reset');
+  await b.locator('#reset-browser-settings').click();
+  const reset=await last(b,'set_browser_settings');
+  assert(!Object.hasOwn(reset,'fields'),'Reset deliberately replaces the complete settings set');
+  assert.equal(reset.value.history_enabled,true);assert.equal(reset.value.home_url,'');
+}
 async function prefsRevertedOrMatched(a){
   await browserSettings(a);
   await a.locator('#browser-home_url').fill('https://draft.test/');
@@ -82,7 +108,7 @@ async function bookmarkFolderAcrossWindows(a,b){
   const browser=await chromium.launch({headless:true,executablePath:process.env.LITERUST_TEST_BROWSER_EXECUTABLE||undefined});
   let failed=0;
   try{
-    for(const run of [prefsAcrossWindows,prefsRevertedOrMatched,bookmarkTitleAcrossWindows,bookmarkFolderAcrossWindows]){
+    for(const run of [prefsAcrossWindows,simultaneousPrefs,prefsRevertedOrMatched,bookmarkTitleAcrossWindows,bookmarkFolderAcrossWindows]){
       const a=await windowPage(browser),b=await windowPage(browser);
       try{await run(a,b);console.log('PASS:',run.name);}
       catch(e){failed++;console.error('FAIL:',run.name,e.message);}

@@ -140,6 +140,38 @@ impl Browser {
         ))
     }
 
+    pub(super) fn pinned_page_ids(&self) -> HashSet<u64> {
+        self.pages
+            .iter()
+            .filter_map(|(&id, page)| {
+                (page.workspace == self.workspace_id()
+                    && self
+                        .pinned_and_external(id, page)
+                        .is_some_and(|(pinned, _)| pinned))
+                .then_some(id)
+            })
+            .collect()
+    }
+
+    pub(super) fn tab_group_resources_changed(&mut self, formerly_pinned: HashSet<u64>) {
+        let mut unpinned = false;
+        for id in formerly_pinned {
+            if self.pages.get(&id).is_some_and(|page| {
+                self.pinned_and_external(id, page)
+                    .is_some_and(|(pinned, _)| !pinned)
+            }) {
+                // A page may have been checked before it became pinned. Retry
+                // only the now-unprotected pages, not other rejected documents.
+                self.resources.checked.remove(&id);
+                unpinned = true;
+            }
+        }
+        if unpinned {
+            self.enforce_page_budget();
+        }
+        self.update_background_hints(Instant::now());
+    }
+
     fn eligible(&self, id: u64, page: &LivePage) -> Option<bool> {
         if self.is_visible_tab(id) || page.foreground || page.busy() || page.loading {
             return None;

@@ -50,6 +50,7 @@ jobs:
           components: clippy
       - run: cargo test --locked --no-default-features --lib
       - run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
+      - run: python3 -B tools/test-tab-benchmark.py
   ui:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -84,3 +85,4 @@ jobs:
       - run: node tools/test-visual-regressions.cjs
       - run: node tools/test-home-visual.cjs
       - run: node tools/test-visual-ux.cjs
+      - run: node tools/test-ui-churn.cjs
