@@ -26,8 +26,8 @@ jobs:
       BASELINE: ${{ matrix.baseline }}
       INSTALLER_SHA256: ${{ matrix.sha256 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Check windowless and fresh-install handoffs on temporary files
         shell: pwsh
         run: |
@@ -100,7 +100,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force diagnostics | Out-Null
           Copy-Item "$env:LOCALAPPDATA/LiteRustBrowser/diagnostics/*.log" diagnostics/ -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: shutdown-diagnostics-${{ matrix.baseline }}
