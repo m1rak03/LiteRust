@@ -55,6 +55,9 @@ impl ProfileLock {
             if needs_archive {
                 let bytes = read_limited(&original, MAX_BROWSER_DATA_BYTES)?;
                 atomic_write(&archive, &crate::protected_data::protect_backup(&bytes)?)?;
+                // This name was reserved by the old migration writer inside
+                // the locked profile. Only discard it once the archive exists.
+                let _ = fs::remove_file(archive.with_extension("pending"));
             }
         }
         // Encrypt historical backup copies as well; leave unrelated files alone.
@@ -121,28 +124,52 @@ pub(crate) fn preserve_damaged(path: &Path) -> io::Result<()> {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temp = path.with_extension("pending");
-    let result = (|| {
-        let mut file = File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)?;
-        #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            File::open(parent)?.sync_all()?;
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+    // Reports can be exported beside arbitrary user documents. Never open
+    // or unlink a pre-existing neighbor as our staging file.
+    let temp = path.with_file_name(format!(".literust-{}.pending", unique_id()?));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    result
+    let mut file = options.open(&temp)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|()| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_report_preserves_adjacent_user_file() {
+        let root = std::env::temp_dir().join(format!("literust-report-{}", unique_id().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let report = root.join("report.json");
+        let neighbor = root.join("report.pending");
+        fs::write(&report, b"previous report").unwrap();
+        fs::write(&neighbor, b"separate document").unwrap();
+
+        atomic_write(&report, b"new report").unwrap();
+        assert_eq!(fs::read(&report).unwrap(), b"new report");
+        assert_eq!(
+            fs::read(&neighbor).ok().as_deref(),
+            Some(&b"separate document"[..])
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn oversized_profile_is_not_copied_or_overwritten() {
         let root = std::env::temp_dir().join(format!("literust-large-{}", std::process::id()));

@@ -95,10 +95,24 @@ fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
     protected_data::seal(&bytes)
 }
 
-fn read_record(path: &Path, id: &str) -> Option<Profile> {
-    let bytes = profile::read_limited(&path.join(PROFILE_RECORD), RECORD_LIMIT).ok()?;
-    let record: Profile = serde_json::from_slice(&protected_data::open(&bytes).ok()?).ok()?;
-    (record.id == id && valid_profile(&record)).then_some(record)
+fn read_record(dir: &Path, id: &str) -> io::Result<(Profile, Vec<u8>)> {
+    let path = dir.join(PROFILE_RECORD);
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || linked(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid profile record file",
+        ));
+    }
+    let bytes = profile::read_limited(&path, RECORD_LIMIT)?;
+    let record: Profile = profile::decode_snapshot(&bytes)?;
+    if record.id != id || !valid_profile(&record) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid profile record",
+        ));
+    }
+    Ok((record, bytes))
 }
 
 fn valid_profile(profile: &Profile) -> bool {
@@ -258,7 +272,7 @@ impl Catalog {
                     && real_directory(&entry.path()).unwrap_or(false)
                     && !real_directory(&trash.join(&id)).unwrap_or(false)
                 {
-                    if let Some(record) = read_record(&entry.path(), &id) {
+                    if let Ok((record, _)) = read_record(&entry.path(), &id) {
                         catalog.profiles.push(record);
                     }
                 }
@@ -439,12 +453,36 @@ impl Catalog {
                 "Active profile directory already exists",
             ));
         }
-        let record = read_record(&archived, id).unwrap_or_else(|| Profile {
-            id: id.into(),
-            name: format!("Profile {}", &id[..8]),
-            avatar: String::new(),
-        });
-        profile::atomic_write(&archived.join(PROFILE_RECORD), &encode(&record)?)?;
+        // A missing marker is supported for older archives. A present marker
+        // belongs to the profile: keep valid bytes intact, and refuse to replace
+        // unreadable metadata with a synthetic name.
+        let record = match read_record(&archived, id) {
+            Ok((record, bytes)) => {
+                // On Windows, migrate legacy plaintext, not a reserialized
+                // subset of it. Existing account-bound envelopes stay identical.
+                if !protected_data::is_current_format(&bytes) {
+                    let sealed = protected_data::seal(&bytes)?;
+                    if sealed.len() as u64 > RECORD_LIMIT {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Protected record exceeds size limit",
+                        ));
+                    }
+                    profile::atomic_write(&archived.join(PROFILE_RECORD), &sealed)?;
+                }
+                record
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let record = Profile {
+                    id: id.into(),
+                    name: format!("Profile {}", &id[..8]),
+                    avatar: String::new(),
+                };
+                profile::atomic_write(&archived.join(PROFILE_RECORD), &encode(&record)?)?;
+                record
+            }
+            Err(error) => return Err(error),
+        };
         let mut next = previous.clone();
         next.profiles.push(record);
         move_profile(&archived, &path, || {
@@ -503,7 +541,9 @@ impl Catalog {
                     continue;
                 }
                 archived.push(ArchivedProfile {
-                    name: read_record(&entry.path(), &id).map_or_else(String::new, |p| p.name),
+                    name: read_record(&entry.path(), &id)
+                        .map(|(record, _)| record.name)
+                        .unwrap_or_default(),
                     bytes: directory_bytes(&entry.path(), false).ok(),
                     id,
                 });
@@ -733,6 +773,83 @@ mod tests {
             .profiles
             .iter()
             .any(|p| &p.id == id));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn restore_preserves_unreadable_record_and_allows_retry() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "Original name").unwrap();
+        let id = &created.profiles[1].id;
+        Catalog::delete(&base, id, "main").unwrap();
+        let archive = archived_root(&base, id).unwrap();
+        let marker = archive.join(PROFILE_RECORD);
+        let valid = fs::read(&marker).unwrap();
+        let torn = b"interrupted profile entry";
+        fs::write(&marker, torn).unwrap();
+        let before = fs::read(base.join("profiles.json")).unwrap();
+
+        assert!(
+            Catalog::restore(&base, id).is_err(),
+            "a damaged record must not be replaced by a generated name"
+        );
+        assert_eq!(fs::read(&marker).unwrap(), torn);
+        assert_eq!(fs::read(base.join("profiles.json")).unwrap(), before);
+        assert!(!root(&base, id).unwrap().exists());
+        fs::write(&marker, valid).unwrap();
+        assert_eq!(
+            Catalog::restore(&base, id).unwrap().profiles[1].name,
+            "Original name"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn restore_keeps_valid_record_bytes_with_unrecognized_fields() {
+        for already_protected in [true, false] {
+            let base = fixture();
+            let created = Catalog::create_profile(&base, "Archive").unwrap();
+            let id = &created.profiles[1].id;
+            Catalog::delete(&base, id, "main").unwrap();
+            let archive = archived_root(&base, id).unwrap();
+            let json = serde_json::json!({"id": id, "name": "Archive", "avatar": "", "future": "preserve"});
+            let plain = serde_json::to_vec_pretty(&json).unwrap();
+            let bytes = if already_protected {
+                protected_data::seal(&plain).unwrap()
+            } else {
+                plain.clone()
+            };
+            fs::write(archive.join(PROFILE_RECORD), &bytes).unwrap();
+
+            assert_eq!(
+                Catalog::restore(&base, id).unwrap().profiles[1].name,
+                "Archive"
+            );
+            let restored = fs::read(root(&base, id).unwrap().join(PROFILE_RECORD)).unwrap();
+            assert!(protected_data::is_current_format(&restored));
+            assert_eq!(protected_data::open(&restored).unwrap(), plain);
+            if already_protected {
+                assert_eq!(restored, bytes);
+            }
+            fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn restore_accepts_legacy_archive_without_record() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "Legacy").unwrap();
+        let id = &created.profiles[1].id;
+        Catalog::delete(&base, id, "main").unwrap();
+        let archive = archived_root(&base, id).unwrap();
+        fs::remove_file(archive.join(PROFILE_RECORD)).unwrap();
+        fs::write(archive.join("payload"), b"legacy data").unwrap();
+        let restored = Catalog::restore(&base, id).unwrap();
+        assert_eq!(restored.profiles[1].id, *id);
+        assert_eq!(
+            fs::read(root(&base, id).unwrap().join("payload")).unwrap(),
+            b"legacy data"
+        );
         fs::remove_dir_all(base).unwrap();
     }
 
