@@ -16,5 +16,17 @@ assert.equal(await p.locator('[id="vpn"]').count(),1);
 assert.equal(await p.locator('.vpn-connection').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
 await p.locator('#vpn-toolbar').click();
 await p.locator('#vpn-toolbar').click();await p.keyboard.press('Control+t');assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:'shortcut',name:'new_tab'});
-await p.setContent(fs.readFileSync('ui/dock.html','utf8').replace('/* APPEARANCE_SCRIPT */',fs.readFileSync('ui/appearance.js','utf8')));await p.evaluate(()=>{window.sent=[];window.ipc={postMessage:x=>sent.push(JSON.parse(x))};});for(const action of ['new_tab','duplicate_tab','print_page','new_private_window']){await p.locator(`[data-action=${action}]`).click();assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action});}
+await p.setContent(fs.readFileSync('ui/dock.html','utf8').replace('/* APPEARANCE_SCRIPT */',fs.readFileSync('ui/appearance.js','utf8')));await p.evaluate(()=>{window.sent=[];window.ipc={postMessage:x=>sent.push(JSON.parse(x))};});
+// A delayed dock peek can arrive immediately after a real click. Verify every emitted
+// command in order (including duplicates), not just the last item in the IPC log.
+const expectedCommands=[];
+for(const action of ['new_tab','duplicate_tab','print_page','new_private_window']){
+ await p.locator(`[data-action=${action}]`).click();
+ expectedCommands.push({action});
+ const events=await p.evaluate(()=>sent.slice());
+ for(const e of events.filter(e=>e.action==='dock_expanded')){
+  assert.deepEqual(e,{action:'dock_expanded',open:true,peek:true,animate:false});
+ }
+ assert.deepEqual(events.filter(e=>e.action!=='dock_expanded'),expectedCommands);
+}
 assert.deepEqual(errors,[]);console.log('PASS: compact account, window controls and drag, settings categories/search, isolated tools, Ctrl+T from VPN, dock actions');}finally{await b.close();}})().catch(e=>{console.error(e);process.exit(1)});
