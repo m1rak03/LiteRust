@@ -85,7 +85,7 @@ fn identity(value: usize) -> Option<Identity> {
         }
         let mut class = [0u16; 64];
         let len = GetClassNameW(hwnd, &mut class);
-        if len != 6 || &class[..6] != [35, 51, 50, 55, 55, 48] {
+        if len != 6 || class[..6] != [35, 51, 50, 55, 55, 48] {
             return None;
         } // "#32770"
         let owner = GetWindow(hwnd, GW_OWNER).ok()?.0 as usize;

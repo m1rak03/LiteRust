@@ -2,14 +2,14 @@ name: LiteRust Office installer candidate (artifact only)
 on:
   workflow_dispatch:
   # A new dispatch workflow is not registered until on default. The existing
-  # Windows Build may call this local workflow after its manually dispatched
-  # draft's windows/core/ui jobs pass, without changing Main.
+  # Windows Build calls this local workflow after the exact draft's
+  # push or manual-run windows/core/ui jobs pass, without changing Main.
   workflow_call:
 permissions:
   contents: read
 jobs:
   candidate-installer:
-    if: github.repository == 'm1rak03/LiteRust' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dot/0.21.0-office-center'
+    if: github.repository == 'm1rak03/LiteRust' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/dot/0.21.0-office-center'
     runs-on: windows-latest
     timeout-minutes: 55
     permissions:
@@ -28,13 +28,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - name: Verify exact manually dispatched draft and fresh hosted runner
+      - name: Verify exact checked draft and fresh hosted runner
         shell: pwsh
         run: |
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or
               $env:GITHUB_REF -cne 'refs/heads/dot/0.21.0-office-center' -or
-              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_EVENT_NAME -cnotin @('workflow_dispatch', 'push') -or
               $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
               $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Unexpected candidate checkout or runner' }
           git diff --quiet --cached HEAD --

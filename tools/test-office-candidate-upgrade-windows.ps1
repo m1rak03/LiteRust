@@ -10,12 +10,12 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
-    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+    $env:GITHUB_EVENT_NAME -cnotin @('workflow_dispatch', 'push') -or
     $env:GITHUB_REF -cne 'refs/heads/dot/0.21.0-office-center' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     -not $env:RUNNER_TEMP -or -not $env:LOCALAPPDATA -or
     $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') {
-    throw 'Candidate installer test requires the manually dispatched disposable LiteRust GitHub Windows job'
+    throw 'Candidate installer test requires the checked draft disposable LiteRust GitHub Windows job'
 }
 $installer = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 $candidate = (Resolve-Path -LiteralPath $CandidateExecutable).Path

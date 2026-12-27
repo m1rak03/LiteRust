@@ -469,7 +469,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         // Dispatch the actual UI event below; native state must
                         // block closing while the clean copy preview is open.
-                        clean_preview_signal=*open;
+                        clean_preview_signal = *open;
                     }
                     AppEvent::Ui(UiCommand::OfficePrepare{request,document,layout,..}) => {
                         let expected=match stage{Stage::PrepareA4=>A4,Stage::PrepareLetter=>LETTER,_=>return Err("Unexpected preview command".into())};

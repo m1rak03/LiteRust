@@ -1,6 +1,8 @@
 """Local tests for isolated native storage fixture startup and readiness."""
 from contextlib import contextmanager
+import errno
 import http.client
+import importlib.util
 import json
 from pathlib import Path
 import socket
@@ -8,9 +10,34 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 
 SCRIPT = Path(__file__).with_name("session-fixture.py")
+SPEC = importlib.util.spec_from_file_location("session_fixture", SCRIPT)
+FIXTURE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(FIXTURE)
+
+
+class TestClock:
+    """Time advances only when the readiness poll sleeps, never wall time."""
+    def __init__(self):
+        self.now = 0
+        self.sleeps = []
+        self.polls = 0
+
+    def monotonic(self):
+        self.polls += 1
+        if self.polls > 250:
+            raise AssertionError("Readiness poll failed to terminate or sleep")
+        return self.now
+
+    def sleep(self, seconds):
+        if seconds <= 0:
+            raise AssertionError("Readiness poll must use a positive sleep")
+        self.sleeps.append(seconds)
+        self.now += seconds
+
 
 class FixtureTests(unittest.TestCase):
     def setUp(self):
@@ -96,6 +123,96 @@ class FixtureTests(unittest.TestCase):
                 result=self.wait_ready(self.root,self.nonce)
                 self.assertNotEqual(result.returncode,0)
                 self.assertEqual(result.stdout.strip(),"")
+
+
+    def test_transient_read_permission_error_recovers_only_after_owned_http_check(self):
+        self.start(self.root, self.nonce)
+        result = self.wait_ready(self.root, self.nonce)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected_port = int(result.stdout)
+        clock = TestClock()
+        original_read = Path.read_text
+        calls = []
+        def read(path, *args, **kwargs):
+            self.assertEqual(path, self.root / "ready.json")
+            calls.append(path)
+            if len(calls) == 1:
+                raise PermissionError(errno.EACCES, "Transient fixture file sharing")
+            return original_read(path, *args, **kwargs)
+        with mock.patch.object(FIXTURE, "time", clock), mock.patch.object(Path, "read_text", autospec=True, side_effect=read):
+            self.assertEqual(FIXTURE.wait_ready(self.root, self.nonce), expected_port)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(clock.sleeps, [.1])
+
+    def test_persistent_read_permission_failure_times_out_with_no_http_request(self):
+        ready = self.root / "ready.json"
+        ready.write_text(json.dumps({"nonce": self.nonce, "port": 12345}))
+        clock = TestClock()
+        failure = PermissionError(errno.EACCES, "Persistent fixture file sharing")
+        with mock.patch.object(FIXTURE, "time", clock), mock.patch.object(Path, "read_text", autospec=True, side_effect=failure) as reads, mock.patch.object(FIXTURE.client, "HTTPConnection") as connection:
+            with self.assertRaisesRegex(RuntimeError, "Timed out waiting for owned loopback storage fixture") as raised:
+                FIXTURE.wait_ready(self.root, self.nonce)
+            self.assertIsInstance(raised.exception.__cause__, PermissionError)
+        self.assertGreaterEqual(clock.now, 10)
+        self.assertLess(clock.now, 10.2)
+        self.assertGreater(reads.call_count, 1)
+        self.assertEqual(reads.call_count, len(clock.sleeps))
+        connection.assert_not_called()
+
+    def test_missing_readiness_file_at_read_time_retries_until_published(self):
+        self.start(self.root, self.nonce)
+        result = self.wait_ready(self.root, self.nonce)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected_port = int(result.stdout)
+        data = (self.root / "ready.json").read_text(encoding="utf-8")
+        clock = TestClock()
+        with mock.patch.object(FIXTURE, "time", clock), mock.patch.object(Path, "read_text", autospec=True, side_effect=[FileNotFoundError(errno.ENOENT, "Not yet published"), data]) as reads:
+            self.assertEqual(FIXTURE.wait_ready(self.root, self.nonce), expected_port)
+        self.assertEqual(reads.call_count, 2)
+        self.assertEqual(clock.sleeps, [.1])
+
+    def test_invalid_metadata_after_transient_read_error_still_refuses_immediately(self):
+        (self.root / "ready.json").write_text("placeholder")
+        for content, reason in [
+            (json.dumps({"nonce": uuid.uuid4().hex, "port": 12345}), "nonce mismatch"),
+            (json.dumps({"nonce": self.nonce, "port": True}), "Invalid storage fixture loopback port"),
+            ("{", "Expecting property name"),
+        ]:
+            with self.subTest(reason=reason):
+                clock = TestClock()
+                failure = PermissionError(errno.EACCES, "Transient sharing")
+                with mock.patch.object(FIXTURE, "time", clock), mock.patch.object(Path, "read_text", autospec=True, side_effect=[failure, content]) as reads, mock.patch.object(FIXTURE.client, "HTTPConnection") as connection:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        FIXTURE.wait_ready(self.root, self.nonce)
+                    self.assertEqual(reads.call_count, 2)
+                    connection.assert_not_called()
+                self.assertEqual(clock.sleeps, [.1])
+
+    def test_wrong_http_identity_after_transient_read_error_is_not_retried(self):
+        self.start(self.root, self.nonce)
+        result = self.wait_ready(self.root, self.nonce)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wrong_nonce = uuid.uuid4().hex
+        wrong_metadata = json.dumps({"nonce": wrong_nonce, "port": int(result.stdout)})
+        clock = TestClock()
+        failure = PermissionError(errno.EACCES, "Transient sharing")
+        with mock.patch.object(FIXTURE, "time", clock), mock.patch.object(Path, "read_text", autospec=True, side_effect=[failure, wrong_metadata]) as reads:
+            with self.assertRaisesRegex(ValueError, "HTTP identity mismatch"):
+                FIXTURE.wait_ready(self.root, wrong_nonce)
+        self.assertEqual(reads.call_count, 2)
+        self.assertEqual(clock.sleeps, [.1])
+
+    def test_unrelated_read_errors_are_not_retried(self):
+        (self.root / "ready.json").write_text("placeholder")
+        for error in [PermissionError(errno.EPERM, "Operation not permitted"), OSError(errno.EIO, "Read failed")]:
+            with self.subTest(error=error):
+                clock = TestClock()
+                with mock.patch.object(FIXTURE, "time", clock), mock.patch.object(Path, "read_text", autospec=True, side_effect=error) as reads:
+                    with self.assertRaises(type(error)) as raised:
+                        FIXTURE.wait_ready(self.root, self.nonce)
+                    self.assertIs(raised.exception, error)
+                    self.assertEqual(reads.call_count, 1)
+                self.assertEqual(clock.sleeps, [])
 
     def test_wrong_root_is_refused(self):
         other=self.root/"not-the-fixture"

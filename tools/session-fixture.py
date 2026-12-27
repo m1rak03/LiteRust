@@ -1,5 +1,6 @@
 """Disposable storage-test origin. Never binds externally or serves arbitrary files."""
 import argparse
+import errno
 from http import client, server
 import json
 import os
@@ -51,9 +52,23 @@ def serve(root, nonce):
 def wait_ready(root, nonce):
     deadline = time.monotonic() + 10
     ready = root/"ready.json"
+    last_read_error = None
     while time.monotonic() < deadline:
-        if ready.exists():
-            info = json.loads(ready.read_text(encoding="utf-8"))
+        try:
+            contents = ready.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            # The fixture publishes the file atomically; it may not exist yet.
+            last_read_error = None
+        except PermissionError as error:
+            if error.errno != errno.EACCES:
+                raise
+            # Windows can briefly deny opening the just-published readiness
+            # file (observed errno 13). Retry only this read, within the
+            # existing deadline, without accepting unverified metadata.
+            last_read_error = error
+        else:
+            last_read_error = None
+            info = json.loads(contents)
             if info.get("nonce") != nonce:
                 raise ValueError("Storage fixture readiness nonce mismatch")
             port = info.get("port")
@@ -72,7 +87,7 @@ def wait_ready(root, nonce):
             finally:
                 conn.close()
         time.sleep(.1)
-    raise RuntimeError("Timed out waiting for owned loopback storage fixture")
+    raise RuntimeError("Timed out waiting for owned loopback storage fixture") from last_read_error
 
 def main():
     cli=argparse.ArgumentParser(description=__doc__)
