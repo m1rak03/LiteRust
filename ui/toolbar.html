@@ -2802,7 +2802,11 @@ function cancelShortcutRecording(){if(shortcutRecording){shortcutRecording=null;
 function saveShortcuts(value){state.shortcuts=value;send('set_shortcuts',{value});renderShortcuts();shortcutStatus('Сочетания отправлены на сохранение.');}
 function renderShortcuts(){
  const root=document.getElementById('shortcut-list');if(!root)return;
- const query=document.getElementById('shortcut-search').value.toLocaleLowerCase(),bindings=shortcutBindings();root.replaceChildren();
+ const search=document.getElementById('shortcut-search'),focused=document.activeElement;
+ const focusedRow=root.contains(focused)&&focused.matches('button:focus-visible')?focused.closest('[data-shortcut]'):null;
+ const actionIndex=focusedRow?[...focusedRow.querySelectorAll('.shortcut-actions button')].indexOf(focused):-1;
+ let replacement=null;
+ const query=search.value.toLocaleLowerCase(),bindings=shortcutBindings();root.replaceChildren();
  for(const [id,title] of shortcutCatalog()){
   const keys=bindings[id]||[];if(!(title+' '+keys.join(' ')).toLocaleLowerCase().includes(query))continue;
   const row=document.createElement('div');row.className='shortcut-row';row.dataset.shortcut=id;
@@ -2814,8 +2818,11 @@ function renderShortcuts(){
   add('Убрать',()=>{cancelShortcutRecording();saveShortcuts({...shortcutBindings(),[id]:[]});});
   add('Сброс',()=>{cancelShortcutRecording();const defaults=shortcutDefaults()[id];const conflict=shortcutCatalog().find(([other])=>other!==id&&(shortcutBindings()[other]||[]).some(k=>defaults.includes(k)));if(conflict){shortcutStatus('Стандартное сочетание уже использует «'+conflict[1]+'». Сначала измените его.');return;}saveShortcuts({...shortcutBindings(),[id]:defaults});});
   row.append(label,value,actions);root.append(row);
+  if(focusedRow?.dataset.shortcut===id)replacement=actions.children[actionIndex];
  }
  if(!root.children.length){const empty=document.createElement('p');empty.textContent='Команды не найдены';root.append(empty);}
+ // Keep keyboard navigation on its command; a filter can remove that row.
+ if(actionIndex>=0)(replacement||search).focus();
 }
 function shortcutChord(e){let key=e.code.startsWith('Key')?e.code.slice(3):e.code.startsWith('Arrow')?e.code.slice(5):e.code;if(key==='NumpadAdd')key='Equal';if(key==='NumpadSubtract')key='Minus';return (e.ctrlKey?'Ctrl+':'')+(e.altKey?'Alt+':'')+(e.shiftKey?'Shift+':'')+key;}
 function validShortcut(e,chord){return !e.metaKey&&!e.getModifierState('AltGraph')&&!(e.ctrlKey&&e.altKey)&&(e.ctrlKey||e.altKey||/^F([1-9]|1[0-2])$/.test(e.code))&&/^(Ctrl\+)?(Alt\+)?(Shift\+)?([A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Tab|PageUp|PageDown|Left|Right|Up|Down|Home|End|Equal|Minus|Comma|Period)$/.test(chord)&&!['Alt+F4','Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+Y','Ctrl+Shift+V','Ctrl+Shift+Z'].includes(chord);}
