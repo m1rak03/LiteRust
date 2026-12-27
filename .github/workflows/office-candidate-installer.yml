@@ -111,8 +111,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
           $builtHash = (Get-FileHash target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "BUILT_BROWSER_SHA256=$builtHash" >> $env:GITHUB_ENV
-          $loader = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0.39.1.*[\/]x64[\/]' } | Select-Object -First 1
-          if (-not $loader) { throw 'Pinned x64 WebView2 loader missing' }
+          # Resolve the locked crate's exact member, independent of path separators.
+          $registryRoot = Join-Path $env:CARGO_HOME 'registry/src'
+          $loaders = @(Get-ChildItem -LiteralPath $registryRoot -Directory | ForEach-Object {
+            Join-Path $_.FullName 'webview2-com-sys-0.39.1/x64/WebView2Loader.dll'
+          } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+          if ($loaders.Count -ne 1) { throw 'Expected exactly one pinned x64 WebView2 loader' }
+          $loader = Get-Item -LiteralPath $loaders[0]
+          if ((Get-FileHash -LiteralPath $loader.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne '86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5') {
+            throw 'WebView2 loader differs from locked crate member'
+          }
+          Write-Output 'Verified pinned x64 WebView2 loader'
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile runtime-installer.exe
           $signature = Get-AuthenticodeSignature ./runtime-installer.exe
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Runtime installer signature invalid' }

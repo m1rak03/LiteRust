@@ -88,6 +88,15 @@ class ReleaseTests(unittest.TestCase):
                         installer.index("name: Standard source and metadata fixtures"),
                         "Standalone launcher fixtures require the selected compiler")
 
+    def test_office_candidate_resolves_exact_x64_loader(self):
+        installer = (ROOT / ".github/workflows/office-candidate-installer.yml").read_text(encoding="utf-8")
+        self.assertIn("Join-Path $env:CARGO_HOME 'registry/src'", installer)
+        self.assertIn("webview2-com-sys-0.39.1/x64/WebView2Loader.dll", installer)
+        self.assertIn("$loaders.Count -ne 1", installer)
+        self.assertIn("86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5", installer)
+        self.assertNotIn("FullName -match 'webview2-com-sys-", installer,
+                         "Do not select the native dependency using a path separator regex")
+
     def test_release_publish_arguments_are_separated(self):
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         self.assertIn("prerelease: ${{ steps.meta.outputs.prerelease }}", workflow)
