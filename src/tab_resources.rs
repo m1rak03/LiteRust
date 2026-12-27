@@ -79,6 +79,27 @@ pub fn redundant_home(
         .map(|(_, id)| id)
 }
 
+/// Pick the oldest eligible unchecked page, breaking ties by tab id.
+pub fn release_candidate<P: Copy>(
+    candidates: impl Iterator<Item = (u64, u64, P)> + Clone,
+    mut eligible: impl FnMut(u64, P) -> Option<bool>,
+) -> Option<(u64, P, bool)> {
+    // A guard can enter WebView2 to read audio state. Rank the cheap snapshot
+    // first: the common clean-oldest case needs one guard and no allocation.
+    let (_, first_id, first_page) = candidates.clone().min_by_key(|&(used, id, _)| (used, id))?;
+    if let Some(external) = eligible(first_id, first_page) {
+        return Some((first_id, first_page, external));
+    }
+
+    // If the oldest controller is protected, examine the remaining live
+    // controllers in LRU order. None means ineligible, including unknown audio.
+    let mut remaining: Vec<_> = candidates.filter(|&(_, id, _)| id != first_id).collect();
+    remaining.sort_unstable_by_key(|&(used, id, _)| (used, id));
+    remaining
+        .into_iter()
+        .find_map(|(_, id, page)| eligible(id, page).map(|external| (id, page, external)))
+}
+
 /// Script results contain only coordinates. Unknown, incomplete and modified
 /// documents do not return a coordinate pair.
 pub fn release_position(json: &str) -> Option<[i32; 2]> {
@@ -129,6 +150,65 @@ mod tests {
         assert!(tab.go_forward());
         tab.navigate(NEW_TAB);
         assert!(!cacheable_home(&tab));
+    }
+
+    #[test]
+    fn bulk_release_checks_only_the_lru_prefix() {
+        // 24 clean external pages, one visible. Releasing 23 hidden controllers
+        // takes one candidate audio read per page, plus the existing final
+        // validation outside this selection helper. No elapsed-time threshold.
+        let mut pages: Vec<_> = (1..=24_u64).rev().map(|id| (id, id, ())).collect();
+        let mut audio_reads = 0;
+        for expected in 1..24 {
+            let result = release_candidate(pages.iter().copied(), |id, ()| {
+                if id == 24 {
+                    return None; // visible: eligibility stops before querying audio
+                }
+                audio_reads += 1;
+                Some(true)
+            });
+            assert_eq!(result, Some((expected, (), true)));
+            pages.retain(|&(_, id, _)| id != expected);
+        }
+        assert_eq!(
+            audio_reads, 23,
+            "redundant eligibility/audio reads across 23 selections"
+        );
+    }
+
+    #[test]
+    fn lru_order_and_protections_survive_lazy_assessment() {
+        // id 7 represents a rejected document probe (dirty form), omitted by
+        // the controller's existing checked set. Older blocked pages may be
+        // audible, unknown, pinned, loading, printing or downloading.
+        let pages = [(9, 6), (2, 5), (2, 4), (1, 3), (0, 7), (1, 2), (1, 1)];
+        let mut reads = Vec::new();
+        let result = release_candidate(
+            pages
+                .iter()
+                .filter(|(_, id)| *id != 7)
+                .map(|&(rank, id)| (rank, id, id)),
+            |id, page| {
+                reads.push(id);
+                assert_eq!(id, page);
+                match id {
+                    1..=3 => None,
+                    4 => Some(false), // releasable internal page
+                    _ => Some(true),
+                }
+            },
+        );
+        assert_eq!(result, Some((4, 4, false)));
+        assert_eq!(reads, [1, 2, 3, 4]);
+        let mut blocked = Vec::new();
+        assert_eq!(
+            release_candidate([(0, 1, ()), (1, 2, ())].into_iter(), |id, ()| {
+                blocked.push(id);
+                None
+            }),
+            None
+        );
+        assert_eq!(blocked, [1, 2]);
     }
 
     #[test]
