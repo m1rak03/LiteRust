@@ -23,6 +23,34 @@ pub fn hidden_tools(keys: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Only a presentation label; never use this to choose an on-disk path.
+pub fn download_label(path: &str) -> String {
+    fn visible(c: char) -> char {
+        if c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            c
+        }
+    }
+
+    let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+    if name.chars().nth(240).is_none() {
+        return name.chars().map(visible).collect();
+    }
+    // Keep both recognizable leading text and the actual filename suffix.
+    let mut label: String = name.chars().take(159).map(visible).collect();
+    label.push('…');
+    let (tail, _) = name
+        .char_indices()
+        .rev()
+        .nth(79)
+        .expect("name exceeds 240 characters");
+    label.extend(name[tail..].chars().map(visible));
+    label
+}
+
 pub fn selected_text(json: &str) -> Option<String> {
     if json.len() > 6000 {
         return None;
@@ -54,6 +82,27 @@ pub fn translation_address(text: &str, language: crate::storage::Language) -> Op
 mod tests {
     use super::*;
     use crate::storage::Language;
+
+    #[test]
+    fn download_label_retains_the_end_of_a_long_filename() {
+        let original = format!("C:\\private\\{}.txt", "x".repeat(248));
+        let label = download_label(&original);
+        assert!(label.ends_with(".txt"));
+        assert!(label.chars().count() <= 240);
+        assert!(!label.contains("private"));
+        assert_eq!(download_label("reports/отчёт.txt"), "отчёт.txt");
+    }
+
+    #[test]
+    fn download_label_marks_directional_controls_but_preserves_language() {
+        assert_eq!(download_label("/local/ملف.txt"), "ملف.txt");
+        for control in [
+            '\u{061c}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\n',
+        ] {
+            let file = format!("A{control}B.txt");
+            assert_eq!(download_label(&file), "A�B.txt");
+        }
+    }
 
     #[test]
     fn selection_is_bounded_at_utf8_boundary() {
