@@ -115,6 +115,48 @@ fn read_record(dir: &Path, id: &str) -> io::Result<(Profile, Vec<u8>)> {
     Ok((record, bytes))
 }
 
+/// The catalogue owns current name/avatar; a valid per-profile record may
+/// additionally carry fields written by another release.
+fn prepare_archive_record(dir: &Path, current: &Profile) -> io::Result<()> {
+    let path = dir.join(PROFILE_RECORD);
+    let encoded = match read_record(dir, &current.id) {
+        Ok((old, bytes)) if old == *current => {
+            if protected_data::is_current_format(&bytes) {
+                return Ok(());
+            }
+            // Preserve the original document when sealing legacy plaintext.
+            protected_data::seal(&bytes)?
+        }
+        Ok((_, bytes)) => {
+            // Keep unknown JSON values opaque, including precise numbers.
+            let mut fields: BTreeMap<String, Box<serde_json::value::RawValue>> =
+                profile::decode_snapshot(&bytes)?;
+            for (key, value) in [("name", &current.name), ("avatar", &current.avatar)] {
+                fields.insert(
+                    key.into(),
+                    serde_json::value::to_raw_value(value).map_err(io::Error::other)?,
+                );
+            }
+            encode(&fields)?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => encode(current)?,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Не удалось прочитать метаданные профиля. Профиль не перемещён в архив.",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    if encoded.len() as u64 > RECORD_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Protected record exceeds size limit",
+        ));
+    }
+    profile::atomic_write(&path, &encoded)
+}
+
 fn valid_profile(profile: &Profile) -> bool {
     valid_id(&profile.id)
         && !profile.name.trim().is_empty()
@@ -423,7 +465,7 @@ impl Catalog {
                 "Archived profile already exists",
             ));
         }
-        profile::atomic_write(&path.join(PROFILE_RECORD), &encode(record)?)?;
+        prepare_archive_record(&path, record)?;
         let mut next = previous.clone();
         next.profiles.retain(|p| p.id != id);
         if next.selected == id {
@@ -801,6 +843,130 @@ mod tests {
             Catalog::restore(&base, id).unwrap().profiles[1].name,
             "Original name"
         );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn rearchiving_an_unchanged_restored_profile_keeps_the_full_record() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "Archive").unwrap();
+        let id = &created.profiles[1].id;
+        Catalog::delete(&base, id, "main").unwrap();
+        let marker = archived_root(&base, id).unwrap().join(PROFILE_RECORD);
+        let plain = serde_json::to_vec_pretty(&serde_json::json!({
+            "id": id, "name": "Archive", "avatar": "", "future": {"labels":["work", "чтение"]}
+        }))
+        .unwrap();
+        let original = protected_data::seal(&plain).unwrap();
+        fs::write(&marker, &original).unwrap();
+
+        Catalog::restore(&base, id).unwrap();
+        Catalog::delete(&base, id, "main").unwrap();
+        let archived = fs::read(&marker).unwrap();
+        assert_eq!(
+            archived, original,
+            "rearchiving rewrote an unchanged profile record"
+        );
+        Catalog::restore(&base, id).unwrap();
+        assert_eq!(
+            fs::read(root(&base, id).unwrap().join(PROFILE_RECORD)).unwrap(),
+            original
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn archiving_merges_renamed_profile_fields_without_dropping_extensions() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "Before").unwrap();
+        let id = &created.profiles[1].id;
+        let marker = root(&base, id).unwrap().join(PROFILE_RECORD);
+        let future = serde_json::json!({"groups":[5,6],"alias":"Дом"});
+        let precise = "12345678901234567890.000000000001";
+        let plain = format!(
+            r#"{{"id":"{id}","name":"Before","avatar":"","future":{future},"precise":{precise}}}"#
+        );
+        fs::write(&marker, protected_data::seal(plain.as_bytes()).unwrap()).unwrap();
+
+        Catalog::edit(&base, |catalog| catalog.update(id, "After", "")).unwrap();
+        Catalog::delete(&base, id, "main").unwrap();
+        let bytes = fs::read(archived_root(&base, id).unwrap().join(PROFILE_RECORD)).unwrap();
+        let full: serde_json::Value = profile::decode_snapshot(&bytes).unwrap();
+        assert_eq!(full["name"], "After");
+        assert_eq!(full["future"], future);
+        assert!(String::from_utf8(protected_data::open(&bytes).unwrap())
+            .unwrap()
+            .contains(precise));
+        assert_eq!(
+            Catalog::restore(&base, id).unwrap().profiles[1].name,
+            "After"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn archiving_a_damaged_profile_record_preserves_files_and_can_retry() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "Keepsake").unwrap();
+        let id = &created.profiles[1].id;
+        let path = root(&base, id).unwrap();
+        let marker = path.join(PROFILE_RECORD);
+        let good = fs::read(&marker).unwrap();
+        let torn = b"incomplete profile metadata";
+        fs::write(&marker, torn).unwrap();
+        fs::write(path.join("payload"), b"fixture").unwrap();
+        let old_catalog = fs::read(base.join("profiles.json")).unwrap();
+
+        let error = Catalog::delete(&base, id, "main").err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            "Не удалось прочитать метаданные профиля. Профиль не перемещён в архив."
+        );
+        assert_eq!(
+            &Catalog::load(&base).unwrap().profiles[1],
+            &created.profiles[1]
+        );
+        assert_eq!(fs::read(&marker).unwrap(), torn);
+        assert_eq!(fs::read(path.join("payload")).unwrap(), b"fixture");
+        assert_eq!(fs::read(base.join("profiles.json")).unwrap(), old_catalog);
+        assert!(!base.join("ProfileTrash").join(id).exists());
+        fs::write(&marker, good).unwrap();
+        Catalog::delete(&base, id, "main").unwrap();
+        assert_eq!(
+            fs::read(archived_root(&base, id).unwrap().join("payload")).unwrap(),
+            b"fixture"
+        );
+        assert_eq!(
+            &Catalog::restore(&base, id).unwrap().profiles[1],
+            &created.profiles[1]
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn oversized_merged_record_stays_active_and_legacy_missing_record_still_archives() {
+        let base = fixture();
+        let created = Catalog::create_profile(&base, "A").unwrap();
+        let id = &created.profiles[1].id;
+        let path = root(&base, id).unwrap();
+        let marker = path.join(PROFILE_RECORD);
+        let mut json = serde_json::json!({"id":id,"name":"A","avatar":"","future":""});
+        let overhead = serde_json::to_vec(&json).unwrap().len();
+        json["future"] = "x".repeat(RECORD_LIMIT as usize - overhead).into();
+        let allowed = serde_json::to_vec(&json).unwrap();
+        assert_eq!(allowed.len(), RECORD_LIMIT as usize);
+        fs::write(&marker, &allowed).unwrap();
+        Catalog::edit(&base, |c| c.update(id, "Longer name", "")).unwrap();
+        assert!(Catalog::delete(&base, id, "main").is_err());
+        assert_eq!(fs::read(&marker).unwrap(), allowed);
+        assert!(!base.join("ProfileTrash").join(id).exists());
+
+        // A legacy active profile that never had a marker can still be archived.
+        fs::remove_file(&marker).unwrap();
+        Catalog::delete(&base, id, "main").unwrap();
+        let archived = archived_root(&base, id).unwrap();
+        assert_eq!(read_record(&archived, id).unwrap().0.name, "Longer name");
         fs::remove_dir_all(base).unwrap();
     }
 
