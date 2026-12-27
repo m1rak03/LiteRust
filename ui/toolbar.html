@@ -658,6 +658,7 @@ body.split-active{--page-start:172px}
     <div class="utility-heading"><h2 id="print-title">Печать и PDF</h2>
       <button class="close-panel" aria-label="Закрыть" data-icon="close"></button>
     </div>
+    <p id="print-source-status" role="status" hidden></p>
     <article class="native-print">
       <span class="utility-symbol" data-icon="print"></span>
       <div><h3>Принтер</h3><small>Выбор принтера, страниц и числа копий в окне печати Windows.</small></div>
@@ -1351,7 +1352,9 @@ function render(){
 }
 window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');setText(b,maximized?'❐':'□');const label=maximized?'Восстановить окно':'Развернуть окно';if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);};
 window.browserUpdate=value=>{const previous=state;state=value;
+  if(panelName==='print')updatePrintSource();
   if((Boolean(previous.vpn_enabled)!==Boolean(state.vpn_enabled)||(state.vpn_enabled&&previous.vpn_selected!==state.vpn_selected))&&!document.getElementById('vpn-import-dialog').hidden)setVpnImport(false,false);
+  if(!sameTranslationDocument(previous.translation_document,state.translation_document))resetTranslation();
   if((previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile){
     closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
   }
@@ -1629,6 +1632,18 @@ const appearance=document.getElementById('appearance');
 const serviceCommands={settings:'show_settings',passwords:'show_passwords','about-page':'show_about',appearance:'show_appearance',accounts:'show_accounts','downloads-manager':'show_downloads','bookmarks-manager':'show_bookmarks'};
 function servicePanel(value){return value.service_panel||(value.settings_tab?'settings':null);}
 let panelName=null;
+let printSource=null, printSourceChanged=false;
+function updatePrintSource(){
+  if(printSource && printSource!==state.print_source)printSourceChanged=true;
+  const ready=!!printSource && !printSourceChanged;
+  const status=document.getElementById('print-source-status');
+  status.textContent=ready?'':printSourceChanged
+    ?'Источник печати изменился. Заново откройте печать на нужной странице.'
+    :'Откройте нужную страницу, дождитесь загрузки и заново откройте печать.';
+  status.hidden=ready;
+  for(const id of ['print-native','print-pdf'])document.getElementById(id).disabled=!ready;
+  return ready;
+}
 window.openPanel=name=>{
   const current=servicePanel(state);
   if(name&&serviceCommands[name]&&name!==current&&typeof state.settings_tab==='boolean'){send(serviceCommands[name]);return;}
@@ -1646,6 +1661,7 @@ window.openPanel=name=>{
   if(name==='accounts'&&!state.private_mode)send('profile_details');
 
   if(name==='print'){
+    printSource=state.print_source||null;printSourceChanged=false;updatePrintSource();
     document.getElementById('print-header').value=Array.from(state.tabs[state.active]?.title||'').slice(0,240).join('');
     document.getElementById('print-footer').value=Array.from(state.url||'').slice(0,240).join('');
     updateSheet();
@@ -1762,9 +1778,13 @@ function resetTranslation(){
   translationText.textContent='';
   translationStatus.hidden=true;
 }
-window.translationPreview=text=>{
+function sameTranslationDocument(a,b){
+  if(!a||!b)return !a&&!b;
+  return a.tab===b.tab&&a.view===b.view&&a.navigation===b.navigation;
+}
+window.translationPreview=(text,documentKey)=>{
+  if(panelName!=='tools'||!sameTranslationDocument(documentKey,state.translation_document)||(text&&!documentKey))return;
   resetTranslation();
-  if(panelName!=='tools')return;
   if(!text){
     translationStatus.textContent='Выделите текст на открытой странице.';
     translationStatus.hidden=false;
@@ -2936,14 +2956,15 @@ function updateSheet(){
 }
 document.getElementById('print').addEventListener('input',updateSheet);
 document.getElementById('print').addEventListener('change',updateSheet);
-document.getElementById('print-native').onclick=()=>{window.openPanel(null);send('print_native');};
+document.getElementById('print-native').onclick=()=>{if(!updatePrintSource())return;window.openPanel(null);send('print_native',{source:printSource});};
 document.getElementById('print-pdf').onclick=()=>{
+  if(!updatePrintSource())return;
   const header=document.getElementById('print-header').value,footer=document.getElementById('print-footer').value;
   const captions=document.getElementById('print-captions').checked,backgrounds=document.getElementById('print-backgrounds').checked;
   const scale=document.getElementById('pdf-scale'),margin=document.getElementById('pdf-margin');
   if(!scale.reportValidity()||!margin.reportValidity())return;
   const layout={paper:document.getElementById('pdf-paper').value,landscape:document.getElementById('pdf-orientation').value==='landscape',scale_percent:scale.valueAsNumber,margin_mm:margin.valueAsNumber};
-  window.openPanel(null);send('print_pdf',{header,footer,captions,backgrounds,layout});
+  window.openPanel(null);send('print_pdf',{source:printSource,header,footer,captions,backgrounds,layout});
 };
 for(const [id,url] of [['tls-help','https://www.gosuslugi.ru/tls'],['tls-ca','https://nuc.voskhod.ru/'],['medical-site','https://lkmr.egisz.rosminzdrav.ru/']])document.getElementById(id).onclick=()=>{window.openPanel(null);send('navigate',{value:url});};
 function renderToolsTabs(){

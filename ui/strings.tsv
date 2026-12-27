@@ -1016,3 +1016,6 @@ Google Password Manager открывается во вкладке LiteRust на
 Список VPN обновлён. Выберите сервер для переключения без перезапуска.	VPN list updated. Select a server to switch without restarting.
 VPN-сервер изменён без перезапуска. Доступность можно проверить в VPN-хабе.	VPN server changed without restarting. Check reachability in the VPN hub.
 Не удалось применить новый VPN-сервер. Маршрут не изменён.	Could not apply the new VPN server. The previous route is unchanged.
+Источник печати изменился. Заново откройте печать на нужной странице.	The print source changed. Reopen Print on the page you want.
+Откройте нужную страницу, дождитесь загрузки и заново откройте печать.	Open the page you want, wait for it to load, then reopen Print.
+Не удалось открыть окно печати.	Could not open the print dialog.
