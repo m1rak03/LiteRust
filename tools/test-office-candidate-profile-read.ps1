@@ -145,3 +145,33 @@ try {
     Remove-Item -LiteralPath $root.FullName -Recurse -Force
 }
 Write-Output 'PASS: exact owned fixture bytes; Windows wrapped/direct sharing/access retries are bounded; persistent, missing, cryptographic, invalid and unrelated errors are not hidden'
+
+# The package wrapper explicitly checks LASTEXITCODE. A successful PowerShell
+# script that only runs cmdlets/.NET calls can inherit a previous native exit
+# status (or null). Require an explicit zero only after the final upgrade
+# try/finally; do not treat a terminating error as success.
+$completion = $ast.EndBlock.Statements[-1]
+if ($completion -isnot [System.Management.Automation.Language.ExitStatementAst] -or
+    $completion.Extent.Text.Trim() -cne 'exit 0') {
+    throw 'Candidate upgrade script must explicitly return zero after successful validation and cleanup'
+}
+$exitRoot = [IO.Directory]::CreateTempSubdirectory('literust-upgrade-exit-fixture-')
+try {
+    $success = Join-Path $exitRoot.FullName 'success.ps1'
+    $failure = Join-Path $exitRoot.FullName 'failure.ps1'
+    $tail = $completion.Extent.Text
+    @('try { Write-Output "validated fixture" } finally { Write-Output "cleanup" }', $tail) |
+        Set-Content -LiteralPath $success -Encoding utf8
+    @('try { throw "fixture failure" } finally { Write-Output "cleanup" }', $tail) |
+        Set-Content -LiteralPath $failure -Encoding utf8
+    $global:LASTEXITCODE = 23
+    & $success | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Successful script retained an unrelated exit status' }
+    $global:LASTEXITCODE = 23
+    $caught = $false
+    try { & $failure | Out-Null } catch { $caught = $_.Exception.Message -match 'fixture failure' }
+    if (-not $caught -or $LASTEXITCODE -eq 0) { throw 'Terminating validation error was converted into success' }
+} finally {
+    Remove-Item -LiteralPath $exitRoot.FullName -Recurse -Force
+}
+Write-Output 'PASS: successful owned upgrade completion explicitly reports exit 0; terminating validation errors still fail'

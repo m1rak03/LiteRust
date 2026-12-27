@@ -230,3 +230,8 @@ try {
         }
     }
 }
+
+# The invoking CI wrapper checks LASTEXITCODE. Report success explicitly
+# only after all validations and the finally cleanup completed normally.
+# A terminating exception above never reaches this statement.
+exit 0
