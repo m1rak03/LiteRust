@@ -1,0 +1,23 @@
+/* Scoped for embedding in a service tab, including narrow and high-contrast layouts. */
+.lr-office-sheet { box-sizing:border-box; width:100%; max-width:100%; min-width:0; color:var(--text,CanvasText); background:var(--bg,Canvas); font:inherit; }
+.lr-office-sheet *, .lr-office-sheet *::before, .lr-office-sheet *::after { box-sizing:border-box; }
+.lr-office-sheet h2, .lr-office-sheet p { margin:.55rem 0; }
+.lr-office-sheet .sheet-actions, .lr-office-sheet .sheet-edit { display:flex; align-items:end; gap:.5rem; flex-wrap:wrap; margin:.6rem 0; }
+.lr-office-sheet button, .lr-office-sheet select, .lr-office-sheet textarea, .lr-office-sheet input { max-width:100%; font:inherit; }
+.lr-office-sheet button { cursor:pointer; }
+.lr-office-sheet :focus-visible { outline:2px solid var(--accent,Highlight); outline-offset:1px; }
+.lr-office-sheet .sheet-edit label { flex:1 1 14rem; min-width:0; }
+.lr-office-sheet label textarea { display:block; width:100%; min-width:0; margin:.2rem 0; padding:.4rem; resize:vertical; }
+.lr-office-sheet .sheet-scroll { overflow:auto; max-height:52vh; max-width:100%; overscroll-behavior:contain; border:1px solid var(--line,GrayText); }
+.lr-office-sheet table { border-spacing:0; width:max-content; min-width:100%; table-layout:fixed; }
+.lr-office-sheet th, .lr-office-sheet td { border-inline-end:1px solid var(--line,GrayText); border-bottom:1px solid var(--line,GrayText); padding:0; }
+.lr-office-sheet th { padding:.3rem; text-align:center; background:var(--bg,Canvas); color:var(--muted,CanvasText); }
+.lr-office-sheet thead th { position:sticky; top:0; z-index:1; }
+.lr-office-sheet td button { display:block; width:8rem; min-height:1.9rem; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:start; background:transparent; color:inherit; border-radius:0; border:0; padding:.2rem .4rem; }
+.lr-office-sheet td button[tabindex="0"] { box-shadow:inset 0 0 0 2px var(--accent,Highlight); }
+.lr-office-sheet td button:focus-visible { outline-offset:-3px; }
+.lr-office-sheet .sheet-status { display:block; min-height:1.5em; overflow-wrap:anywhere; }
+.lr-office-sheet details { margin:.6rem 0; } .lr-office-sheet summary { cursor:pointer; }
+.lr-office-sheet .sheet-tip { color:var(--muted,CanvasText); font-size:.92em; }
+@media (forced-colors:active) { .lr-office-sheet td button[tabindex="0"] { outline:2px solid Highlight; outline-offset:-2px; } }
+.lr-office-sheet .sheet-dirty { color:var(--muted,CanvasText); font-size:.92em; overflow-wrap:anywhere; }

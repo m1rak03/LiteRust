@@ -1,0 +1,599 @@
+//! Native owner-selected Office file and print bridge.
+//! Only the application toolbar can issue these commands. Ordinary web pages
+//! retain their existing print target and never receive Office document data.
+use super::{storage, Browser};
+#[cfg(windows)]
+use super::{
+    windows_platform, AppEvent, NewWindowResponse, PageLoadEvent, Paper, PdfLayout,
+    PermissionResponse, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
+};
+use literust_browser::office_document::{
+    BlockKind, OfficeBlock, OfficeDocument, OfficeRevision, OfficeSession,
+};
+use serde_json::{json, Value};
+#[cfg(windows)]
+use std::{cell::Cell, rc::Rc};
+use std::{io, path::PathBuf};
+
+#[derive(Default)]
+pub(super) struct State {
+    session: Option<OfficeSession>,
+    path: Option<PathBuf>,
+    dirty: bool,
+    sheet_dirty: bool,
+    pending: Option<u32>,
+    dialog_open: bool,
+    close_probe: Option<Option<u64>>,
+    close_allow: Option<Option<u64>>,
+    #[cfg(windows)]
+    preview: Option<Preview>,
+}
+
+#[cfg(windows)]
+struct Preview {
+    // Dedicated, inert view. Never use the ordinary page's active tab or toolbar.
+    view: WebView,
+    revision: OfficeRevision,
+    request: u32,
+    ready: bool,
+    busy: Rc<Cell<bool>>,
+}
+
+impl State {
+    pub(super) fn blocked(&self) -> bool {
+        self.dirty
+            || self.sheet_dirty
+            || self.pending.is_some()
+            || self.dialog_open
+            || self.print_busy()
+    }
+    pub(super) fn print_busy(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.preview.as_ref().is_some_and(|p| p.busy.get())
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+    pub(super) fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+    pub(super) fn take_close_allow(&mut self, tab: Option<u64>) -> bool {
+        if self.close_allow == Some(tab) {
+            self.close_allow = None;
+            true
+        } else {
+            false
+        }
+    }
+    fn revision(&self) -> Option<OfficeRevision> {
+        self.session.as_ref().map(OfficeSession::revision)
+    }
+    fn current(&self, expected: &OfficeRevision) -> bool {
+        self.revision().as_ref() == Some(expected)
+    }
+    fn make_blank() -> io::Result<OfficeSession> {
+        OfficeSession::new(OfficeDocument {
+            title: String::new(),
+            blocks: vec![OfficeBlock {
+                kind: BlockKind::Paragraph,
+                runs: Vec::new(),
+            }],
+        })
+    }
+}
+
+impl Browser {
+    fn office_reply(&self, request: u32, ok: bool, document: bool, status: Option<&str>) {
+        let value: Value = json!({"request":request,"ok":ok,"revision":self.office.revision(),
+            "document":if document { self.office.session.as_ref().map(OfficeSession::document) } else {None},
+            "status":status});
+        // Serialize bare data into a JS expression, never a document template or an HTML string.
+        let _ = self
+            .toolbar
+            .evaluate_script(&format!("window.officeReply?.({value});"));
+    }
+    fn office_begin(&mut self, request: u32) -> bool {
+        if self.office.pending.is_some() {
+            return false;
+        }
+        self.office.pending = Some(request);
+        true
+    }
+    pub(super) fn office_ack(
+        &mut self,
+        request: u32,
+        session: Option<String>,
+        dirty: bool,
+        sheet_dirty: bool,
+    ) {
+        if self.office.pending == Some(request)
+            && self.office.revision().map(|r| r.session) == session
+        {
+            self.office.pending = None;
+            self.office.dirty = dirty;
+            self.office.sheet_dirty = sheet_dirty;
+        }
+    }
+    pub(super) fn office_dialog_closed(&mut self, expected: OfficeRevision) {
+        if self.office.current(&expected) {
+            self.office.dialog_open = false;
+        }
+    }
+    pub(super) fn office_probe_close(&mut self, tab: Option<u64>) {
+        let Some(revision) = self.office.revision() else {
+            return;
+        };
+        if self.office.close_probe.is_some() {
+            return;
+        }
+        self.office.close_probe = Some(tab);
+        let proxy = self.proxy.clone();
+        let session = revision.session;
+        if self
+            .toolbar
+            .evaluate_script_with_callback("window.officePrepareClose?.() === true", move |value| {
+                proxy.send_event(super::AppEvent::OfficeCloseChecked {
+                    session: session.clone(),
+                    tab,
+                    allowed: serde_json::from_str::<bool>(&value).unwrap_or(false),
+                });
+            })
+            .is_err()
+        {
+            self.office.close_probe = None;
+        }
+    }
+    pub(super) fn office_close_checked(
+        &mut self,
+        session: String,
+        tab: Option<u64>,
+        allowed: bool,
+    ) {
+        if self.office.close_probe != Some(tab)
+            || !self.office.revision().is_some_and(|r| r.session == session)
+        {
+            return;
+        }
+        self.office.close_probe = None;
+        if !allowed || self.office.blocked() {
+            let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
+            self.notice(self.ui_language.pick(
+                "Сохраните или отмените правки в офисном центре перед закрытием.",
+                "Save or discard Office edits before closing.",
+            ));
+            return;
+        }
+        self.office.close_allow = Some(tab);
+        if let Some(id) = tab {
+            if let Some(index) = self.data.tabs.iter().position(|t| t.id == id) {
+                self.handle(super::UiCommand::CloseTab {
+                    index,
+                    tab_id: Some(id),
+                });
+            } else {
+                self.office.close_allow = None;
+                let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
+            }
+        } else {
+            self.close_requested = true;
+        }
+    }
+    pub(super) fn office_reset(&mut self) {
+        self.office = State::default();
+        let _ = self.toolbar.evaluate_script("window.officeReset?.();");
+    }
+    fn office_access(&self) -> bool {
+        !self.private_mode && self.current_url() == storage::OFFICE
+    }
+    pub(super) fn office_load(&mut self, request: u32) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access() {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        if self.office.session.is_none() {
+            self.office.session = State::make_blank().ok();
+        }
+        self.office_reply(request, self.office.session.is_some(), true, None);
+    }
+    pub(super) fn office_dirty(&mut self, session: String, dirty: bool) {
+        if self.office.revision().is_some_and(|r| r.session == session) {
+            if dirty || self.office.pending.is_none() {
+                self.office.dirty = dirty;
+            }
+        }
+    }
+    pub(super) fn office_sheet_dirty(&mut self, session: String, dirty: bool) {
+        if self.office.revision().is_some_and(|r| r.session == session)
+            && (dirty || self.office.pending.is_none())
+        {
+            self.office.sheet_dirty = dirty;
+        }
+    }
+    pub(super) fn office_change(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        discard: bool,
+        open: bool,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.dialog_open
+            || self.office.print_busy()
+            || (self.office.dirty && !discard)
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        let result: io::Result<Option<(OfficeSession, Option<PathBuf>)>> = if open {
+            #[cfg(windows)]
+            {
+                windows_platform::choose_office_document(&self.toolbar, false)
+                    .map_err(io::Error::other)
+                    .and_then(|chosen| {
+                        chosen
+                            .map(|path| {
+                                OfficeSession::open(&path).map(|session| (session, Some(path)))
+                            })
+                            .transpose()
+                    })
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(None)
+            }
+        } else {
+            State::make_blank().map(|session| Some((session, None)))
+        };
+        if let Ok(Some((session, path))) = result {
+            self.office.session = Some(session);
+            self.office.path = path;
+            self.office.dirty = false;
+            #[cfg(windows)]
+            {
+                self.office.preview = None;
+            }
+            self.office_reply(request, true, true, None);
+        } else {
+            self.office_reply(request, false, false, None);
+        }
+    }
+    pub(super) fn office_save(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        document: OfficeDocument,
+        save_as: bool,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.dialog_open
+            || self.office.print_busy()
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        // Select the destination first. Cancelling changes neither path nor stored document.
+        #[cfg(windows)]
+        let selected = if save_as {
+            None
+        } else {
+            self.office.path.clone()
+        }
+        .or_else(|| {
+            windows_platform::choose_office_document(&self.toolbar, true)
+                .ok()
+                .flatten()
+        });
+        #[cfg(not(windows))]
+        let selected: Option<PathBuf> = {
+            let _ = save_as;
+            None
+        };
+        let Some(path) = selected else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        let result = self
+            .office
+            .session
+            .as_mut()
+            .ok_or_else(|| io::Error::other("No Office session"))
+            .and_then(|session| {
+                let revision = session.replace(&expected, document)?;
+                session.save_as(&path, &revision)
+            });
+        if result.is_ok() {
+            self.office.path = Some(path);
+            // UI must acknowledge the exact saved snapshot; a later edit can still be dirty.
+        }
+        // A failed write may still have advanced the in-memory revision. Always
+        // return it; the editor keeps its unsaved draft until an exact successful acknowledgement.
+        let conflict = result.as_ref().err().is_some_and(|err| {
+            err.kind() == io::ErrorKind::AlreadyExists || err.kind() == io::ErrorKind::InvalidData
+        });
+        self.office_reply(
+            request,
+            result.is_ok(),
+            false,
+            if conflict {
+                Some("choose_new_name")
+            } else {
+                None
+            },
+        );
+    }
+    pub(super) fn office_sheet_save(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        sheet: literust_browser::office_sheet::Sheet,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.dialog_open
+            || self.office.print_busy()
+            || sheet.validate().is_err()
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        #[cfg(windows)]
+        let result = windows_platform::choose_office_sheet(&self.toolbar)
+            .ok()
+            .flatten()
+            .map(|path| sheet.save_copy(&path));
+        #[cfg(not(windows))]
+        let result: Option<io::Result<()>> = None;
+        self.office_reply(
+            request,
+            result.as_ref().is_some_and(Result::is_ok),
+            false,
+            if result.is_some_and(|r| r.is_err()) {
+                Some("choose_new_name")
+            } else {
+                None
+            },
+        );
+    }
+    pub(super) fn office_prepare(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        document: OfficeDocument,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.dialog_open
+            || self.office.print_busy()
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        let Some(session) = self.office.session.as_mut() else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        let Ok(revision) = session.replace(&expected, document) else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        #[cfg(windows)]
+        {
+            let Ok(mut html) = literust_browser::office_print::preview_a4(session.document())
+            else {
+                self.office_reply(request, false, false, None);
+                return;
+            };
+            // This literal marker is generated from the native session ID, never
+            // from document text. Verify the loaded view before permitting output.
+            let marker = format!("{}:{}", revision.session, revision.sequence);
+            html = html.replacen(
+                "<main>",
+                &format!(
+                    "<main data-office-preview=\"{}\">",
+                    storage::escape_html(&marker)
+                ),
+                1,
+            );
+            // NavigateToString has a finite native size limit; never truncate.
+            if html.len() > 1_800_000 {
+                self.office_reply(request, false, false, None);
+                return;
+            }
+            let proxy = self.proxy.clone();
+            let event_revision = revision.clone();
+            let allowed = Cell::new(true);
+            let builder = WebViewBuilder::new().with_environment(self.toolbar.environment());
+            let result = super::routed_builder(builder, self.vpn_port)
+                .with_visible(false)
+                .with_focused(false)
+                .with_incognito(true)
+                .with_bounds(super::rect(0.0, 0.0, 800.0, 1100.0))
+                .with_permission_handler(|_| PermissionResponse::Deny)
+                .with_navigation_handler(move |url| {
+                    allowed.replace(false)
+                        && (url == "about:blank"
+                            || url.is_empty()
+                            || url.starts_with("data:text/html"))
+                })
+                .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+                .with_on_page_load_handler(move |event, _| {
+                    if matches!(event, PageLoadEvent::Finished) {
+                        proxy.send_event(AppEvent::OfficePreviewReady {
+                            request,
+                            revision: event_revision.clone(),
+                        });
+                    }
+                })
+                .with_html(html)
+                .build_as_child(&self.window);
+            match result {
+                Ok(view) => {
+                    let timeout_proxy = self.proxy.clone();
+                    let timeout_revision = revision.clone();
+                    self.office.preview = Some(Preview {
+                        view,
+                        revision,
+                        request,
+                        ready: false,
+                        busy: Rc::new(Cell::new(false)),
+                    });
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(15));
+                        timeout_proxy.send_event(AppEvent::OfficePreviewTimeout {
+                            request,
+                            revision: timeout_revision,
+                        });
+                    });
+                }
+                Err(_) => self.office_reply(request, false, false, None),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = revision;
+            self.office_reply(request, false, false, None);
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn office_preview_ready(&mut self, request: u32, revision: OfficeRevision) {
+        if !self.office.current(&revision) {
+            return;
+        }
+        if let Some(preview) = self
+            .office
+            .preview
+            .as_ref()
+            .filter(|p| p.request == request && p.revision == revision && !p.ready)
+        {
+            let marker = format!("{}:{}", revision.session, revision.sequence);
+            let proxy = self.proxy.clone();
+            // The preview is a dedicated view with no page IPC/navigation. Its
+            // DOM marker must be from this specific native snapshot, not an
+            // initial blank document or previous preview.
+            let _=preview.view.evaluate_script_with_callback(
+                "document.querySelector('main[data-office-preview]')?.getAttribute('data-office-preview') || null",
+                move |json| {
+                    let matched=serde_json::from_str::<String>(&json).is_ok_and(|value|value==marker);
+                    if matched {proxy.send_event(AppEvent::OfficePreviewVerified{request,revision:revision.clone()});}
+                });
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn office_preview_verified(&mut self, request: u32, revision: OfficeRevision) {
+        if !self.office.current(&revision) {
+            return;
+        }
+        if let Some(preview) = self
+            .office
+            .preview
+            .as_mut()
+            .filter(|p| p.request == request && p.revision == revision && !p.ready)
+        {
+            preview.ready = true;
+            self.office_reply(request, true, false, None);
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn office_preview_timeout(&mut self, request: u32, revision: OfficeRevision) {
+        if self
+            .office
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.request == request && p.revision == revision && !p.ready)
+        {
+            self.office.preview = None;
+            self.office_reply(request, false, false, None);
+        }
+    }
+    pub(super) fn office_output(&mut self, request: u32, expected: OfficeRevision, pdf: bool) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access() || !self.office.current(&expected) {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let Some(preview) = self
+                .office
+                .preview
+                .as_ref()
+                .filter(|p| p.ready && p.revision == expected && !p.busy.get())
+            else {
+                self.office_reply(request, false, false, None);
+                return;
+            };
+            if pdf {
+                let Ok(Some(path)) = windows_platform::choose_pdf(&preview.view) else {
+                    self.office_reply(request, false, false, None);
+                    return;
+                };
+                let options = windows_platform::PdfOptions {
+                    header: "",
+                    footer: "",
+                    captions: false,
+                    backgrounds: false,
+                    layout: PdfLayout {
+                        paper: Paper::A4,
+                        landscape: false,
+                        scale_percent: 100,
+                        margin_mm: 15,
+                    },
+                };
+                if windows_platform::office_print_pdf(
+                    &preview.view,
+                    path,
+                    options,
+                    preview.busy.clone(),
+                    self.proxy.clone(),
+                    request,
+                )
+                .is_err()
+                {
+                    self.office_reply(request, false, false, None);
+                }
+            } else {
+                let ok = windows_platform::office_print_dialog(&preview.view).is_ok();
+                if ok {
+                    self.office.dialog_open = true;
+                }
+                self.office_reply(request, ok, false, if ok { Some("dialog") } else { None });
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pdf;
+            self.office_reply(request, false, false, None);
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn office_pdf_finished(&self, request: u32, success: bool) {
+        self.office_reply(
+            request,
+            success,
+            false,
+            if success { Some("pdf") } else { None },
+        );
+    }
+}

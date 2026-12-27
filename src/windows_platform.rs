@@ -483,11 +483,44 @@ pub fn choose_diagnostics(view: &wry::WebView) -> windows::core::Result<Option<P
     )
 }
 
+pub fn choose_office_document(
+    view: &wry::WebView,
+    save: bool,
+) -> windows::core::Result<Option<PathBuf>> {
+    choose_local_file(
+        view,
+        if save { "LiteRust.lrdoc" } else { "" },
+        "LiteRust Office (*.lrdoc)\0*.lrdoc\0\0",
+        windows::core::w!("lrdoc"),
+        save,
+    )
+}
+
+pub fn choose_office_sheet(view: &wry::WebView) -> windows::core::Result<Option<PathBuf>> {
+    choose_local_file(
+        view,
+        "LiteRust-sheet.json",
+        "LiteRust sheet (*.json)\0*.json\0\0",
+        windows::core::w!("json"),
+        true,
+    )
+}
+
 fn choose_file(
     view: &wry::WebView,
     filename_hint: &str,
     filter_hint: &str,
     extension: windows::core::PCWSTR,
+) -> windows::core::Result<Option<PathBuf>> {
+    choose_local_file(view, filename_hint, filter_hint, extension, true)
+}
+
+fn choose_local_file(
+    view: &wry::WebView,
+    filename_hint: &str,
+    filter_hint: &str,
+    extension: windows::core::PCWSTR,
+    save: bool,
 ) -> windows::core::Result<Option<PathBuf>> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows::{
@@ -519,16 +552,31 @@ fn choose_file(
         lpstrFile: PWSTR(filename.as_mut_ptr()),
         nMaxFile: filename.len() as u32,
         lpstrDefExt: extension,
-        Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        Flags: OFN_EXPLORER
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | if save {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            },
         ..Default::default()
     };
     let mut options = options;
-    if !unsafe { GetSaveFileNameW(&mut options) }.as_bool() {
+    if !unsafe {
+        if save {
+            GetSaveFileNameW(&mut options)
+        } else {
+            GetOpenFileNameW(&mut options)
+        }
+    }
+    .as_bool()
+    {
         let error = unsafe { CommDlgExtendedError() };
         if error.0 != 0 {
             return Err(windows::core::Error::new(
                 windows::core::HRESULT(0x80004005u32 as i32),
-                format!("Save dialog: {}", error.0),
+                format!("File dialog: {}", error.0),
             ));
         }
         return Ok(None);
@@ -581,6 +629,32 @@ pub fn print_pdf(
     busy: Rc<Cell<bool>>,
     proxy: BrowserProxy,
 ) -> windows::core::Result<()> {
+    print_pdf_target(view, path, options, busy, proxy, None)
+}
+pub fn office_print_dialog(view: &wry::WebView) -> windows::core::Result<()> {
+    unsafe {
+        let core: ICoreWebView2_16 = view.webview().cast()?;
+        core.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM)
+    }
+}
+pub fn office_print_pdf(
+    view: &wry::WebView,
+    path: PathBuf,
+    options: PdfOptions<'_>,
+    busy: Rc<Cell<bool>>,
+    proxy: BrowserProxy,
+    request: u32,
+) -> windows::core::Result<()> {
+    print_pdf_target(view, path, options, busy, proxy, Some(request))
+}
+fn print_pdf_target(
+    view: &wry::WebView,
+    path: PathBuf,
+    options: PdfOptions<'_>,
+    busy: Rc<Cell<bool>>,
+    proxy: BrowserProxy,
+    office_request: Option<u32>,
+) -> windows::core::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{HSTRING, PCWSTR};
 
@@ -617,10 +691,12 @@ pub fn print_pdf(
         let callback =
             webview2_com::PrintToPdfCompletedHandler::create(Box::new(move |result, printed| {
                 printing.set(false);
-                let _ = proxy.send_event(AppEvent::PdfFinished {
-                    path,
-                    success: result.is_ok() && printed,
-                });
+                let success = result.is_ok() && printed;
+                let event = match office_request {
+                    Some(request) => AppEvent::OfficePdfFinished { request, success },
+                    None => AppEvent::PdfFinished { path, success },
+                };
+                let _ = proxy.send_event(event);
                 Ok(())
             }));
         busy.set(true);

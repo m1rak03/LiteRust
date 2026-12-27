@@ -7,6 +7,7 @@ use std::{
 };
 use url::Url;
 
+pub const OFFICE: &str = "literust://office";
 pub const SETTINGS: &str = "literust://settings";
 pub const APPEARANCE: &str = "literust://appearance";
 pub const PASSWORDS: &str = "literust://passwords";
@@ -14,6 +15,7 @@ pub const ABOUT: &str = "literust://about";
 pub const ACCOUNTS: &str = "literust://accounts";
 pub fn service_panel(url: &str) -> Option<&'static str> {
     match url {
+        OFFICE => Some("office"),
         SETTINGS => Some("settings"),
         BOOKMARKS => Some("bookmarks-manager"),
         DOWNLOADS => Some("downloads-manager"),
@@ -65,6 +67,7 @@ pub fn valid_tab_url(input: &str) -> bool {
             | PASSWORDS
             | ABOUT
             | ACCOUNTS
+            | OFFICE
     ) || valid_web_url(input)
 }
 
@@ -174,7 +177,7 @@ impl Tab {
         self.scroll_position = None;
         self.title = match next {
             NEW_TAB | BOOKMARKS | HISTORY | DOWNLOADS | SETTINGS | APPEARANCE | PASSWORDS
-            | ABOUT | ACCOUNTS => Self::internal(next).title,
+            | ABOUT | ACCOUNTS | OFFICE => Self::internal(next).title,
             _ => Self::title_for(next),
         };
     }
@@ -203,7 +206,7 @@ impl Tab {
     fn title_for(url: &str) -> String {
         match url {
             NEW_TAB | BOOKMARKS | HISTORY | DOWNLOADS | SETTINGS | APPEARANCE | PASSWORDS
-            | ABOUT | ACCOUNTS => Self::internal(url).title,
+            | ABOUT | ACCOUNTS | OFFICE => Self::internal(url).title,
             _ => Url::parse(url)
                 .ok()
                 .and_then(|value| value.host_str().map(str::to_owned))
@@ -212,6 +215,7 @@ impl Tab {
     }
     pub fn internal(url: &str) -> Self {
         let title = match url {
+            OFFICE => "Офисный центр",
             SETTINGS => "Настройки",
             APPEARANCE => "Оформление",
             PASSWORDS => "Пароли",
@@ -1441,6 +1445,22 @@ pub fn escape_html(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn office_is_a_local_standalone_service_tab() {
+        let url = "literust://office";
+        assert_eq!(service_panel(url), Some("office"));
+        assert!(valid_tab_url(url));
+        assert!(!valid_web_url(url));
+        let mut tab = Tab::web("https://example.invalid/");
+        tab.navigate(url);
+        assert_eq!(tab.url, url);
+        assert_eq!(tab.title, "Офисный центр");
+        assert!(!crate::split_view::SplitView::supports_tab(&tab));
+        assert!(tab.go_back());
+        assert_eq!(tab.url, "https://example.invalid/");
+        assert!(tab.go_forward());
+        assert_eq!(tab.title, "Офисный центр");
+    }
     #[test]
     fn legacy_colors_remain_overrides_above_the_selected_palette() {
         let mut slots = [None; 32];

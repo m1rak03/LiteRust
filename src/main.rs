@@ -10,8 +10,11 @@ use literust_browser::{
 mod browser_diagnostics;
 mod browser_resources;
 mod browser_suggestions;
+mod office_ui;
 mod startup_trace;
 use startup_trace::Phase as StartupPhase;
+#[cfg(windows)]
+mod office_self_test;
 #[cfg(windows)]
 mod session_self_test;
 #[cfg(windows)]
@@ -191,6 +194,59 @@ enum UiCommand {
     WindowDrag,
     DockReady,
     ShowTools,
+    ShowOffice,
+    OfficeLoad {
+        request: u32,
+    },
+    OfficeDirty {
+        session: String,
+        dirty: bool,
+    },
+    OfficeSheetDirty {
+        session: String,
+        dirty: bool,
+    },
+    OfficeAck {
+        request: u32,
+        session: Option<String>,
+        dirty: bool,
+        sheet_dirty: bool,
+    },
+    OfficeDialogClosed {
+        expected: literust_browser::office_document::OfficeRevision,
+    },
+    OfficeNew {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        discard: bool,
+    },
+    OfficeOpen {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        discard: bool,
+    },
+    OfficeSave {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        document: literust_browser::office_document::OfficeDocument,
+        #[serde(default)]
+        save_as: bool,
+    },
+    OfficeSheetSave {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        sheet: literust_browser::office_sheet::Sheet,
+    },
+    OfficePrepare {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        document: literust_browser::office_document::OfficeDocument,
+    },
+    OfficeOutput {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        pdf: bool,
+    },
     DuplicateTab,
     ShowAccounts,
     SetAccountPrompt {
@@ -408,6 +464,11 @@ enum AppEvent {
         command: UiCommand,
     },
     Ui(UiCommand),
+    OfficeCloseChecked {
+        session: String,
+        tab: Option<u64>,
+        allowed: bool,
+    },
     VpnImported(Result<Vec<vpn::Node>, &'static str>),
     VpnProbed(Result<u128, &'static str>),
     ProfilesScanned {
@@ -434,6 +495,26 @@ enum AppEvent {
     SavePageFinished {
         saved: bool,
         cancelled: bool,
+    },
+    #[cfg(windows)]
+    OfficePreviewReady {
+        request: u32,
+        revision: literust_browser::office_document::OfficeRevision,
+    },
+    #[cfg(windows)]
+    OfficePreviewVerified {
+        request: u32,
+        revision: literust_browser::office_document::OfficeRevision,
+    },
+    #[cfg(windows)]
+    OfficePreviewTimeout {
+        request: u32,
+        revision: literust_browser::office_document::OfficeRevision,
+    },
+    #[cfg(windows)]
+    OfficePdfFinished {
+        request: u32,
+        success: bool,
     },
     #[cfg(windows)]
     PdfFinished {
@@ -666,6 +747,7 @@ struct Browser {
     system_vpn_active: bool,
     app_icon_applied: bool,
     // Drop child controllers before the context and native parent window.
+    office: office_ui::State,
     pages: HashMap<u64, LivePage>,
     toolbar: WebView,
     dock: WebView,
@@ -736,6 +818,7 @@ impl Browser {
             .saturating_add(1)
             .max(1);
         Self {
+            office: Default::default(),
             print_window_instance: next_print_window_instance(),
             dock_animation: None,
             dock_width: std::cell::Cell::new(54.0),
@@ -1274,6 +1357,13 @@ impl Browser {
         if id == previous {
             return;
         }
+        if self.office.blocked() {
+            self.notice(self.ui_language.pick(
+                "Сохраните или отмените правки в офисном центре перед сменой пространства.",
+                "Save or discard Office edits before switching workspaces.",
+            ));
+            return;
+        }
         let mut session = if id == 0 {
             self.data.workspace.ordinary.take().unwrap_or_default()
         } else {
@@ -1290,6 +1380,7 @@ impl Browser {
             session.clean();
             session.assign_ids(&mut self.next_tab_id);
         }
+        self.office_reset();
         let outgoing = self.data.exchange_tab_session(session);
         if previous == 0 {
             self.data.workspace.ordinary = Some(outgoing);
@@ -1418,6 +1509,10 @@ impl Browser {
                 .map(|t| {
                     let (icon, title) = match t.url.as_str() {
                         NEW_TAB => ("home", self.ui_language.pick("Новая вкладка", "New tab")),
+                        storage::OFFICE => (
+                            "print",
+                            self.ui_language.pick("Офисный центр", "Office Center"),
+                        ),
                         storage::SETTINGS => {
                             ("settings", self.ui_language.pick("Настройки", "Settings"))
                         }
@@ -2930,6 +3025,54 @@ impl Browser {
                 }
             }
             UiCommand::ShowSettings => self.open_service(storage::SETTINGS),
+            UiCommand::ShowOffice => {
+                if !self.private_mode {
+                    self.open_service(storage::OFFICE);
+                }
+            }
+            UiCommand::OfficeLoad { request } => self.office_load(request),
+            UiCommand::OfficeDirty { session, dirty } => self.office_dirty(session, dirty),
+            UiCommand::OfficeSheetDirty { session, dirty } => {
+                self.office_sheet_dirty(session, dirty)
+            }
+            UiCommand::OfficeAck {
+                request,
+                session,
+                dirty,
+                sheet_dirty,
+            } => self.office_ack(request, session, dirty, sheet_dirty),
+            UiCommand::OfficeDialogClosed { expected } => self.office_dialog_closed(expected),
+            UiCommand::OfficeNew {
+                request,
+                expected,
+                discard,
+            } => self.office_change(request, expected, discard, false),
+            UiCommand::OfficeOpen {
+                request,
+                expected,
+                discard,
+            } => self.office_change(request, expected, discard, true),
+            UiCommand::OfficeSave {
+                request,
+                expected,
+                document,
+                save_as,
+            } => self.office_save(request, expected, document, save_as),
+            UiCommand::OfficeSheetSave {
+                request,
+                expected,
+                sheet,
+            } => self.office_sheet_save(request, expected, sheet),
+            UiCommand::OfficePrepare {
+                request,
+                expected,
+                document,
+            } => self.office_prepare(request, expected, document),
+            UiCommand::OfficeOutput {
+                request,
+                expected,
+                pdf,
+            } => self.office_output(request, expected, pdf),
             UiCommand::ShowTools => {
                 let _ = self.toolbar.evaluate_script("window.openPanel?.('tools');");
             }
@@ -3189,6 +3332,9 @@ impl Browser {
                 self.sync_toolbar();
             }
             UiCommand::DuplicateTab => {
+                if self.current_url() == storage::OFFICE {
+                    return;
+                }
                 let url = self.data.tabs[self.data.active].url.clone();
                 let before = self.data.tabs.len();
                 self.new_tab(Some(&url));
@@ -3262,7 +3408,15 @@ impl Browser {
                 }
             }
             UiCommand::SavePage => self.save_page(),
-            UiCommand::PrintPage => self.print_page(),
+            UiCommand::PrintPage => {
+                if self.current_url() == storage::OFFICE {
+                    let _ = self
+                        .toolbar
+                        .evaluate_script("window.officeRequestPreview?.();");
+                } else {
+                    self.print_page();
+                }
+            }
             UiCommand::PrintNative { source } => {
                 if self.confirm_print_source(&source) {
                     self.print_page();
@@ -3467,7 +3621,24 @@ impl Browser {
                 if !self.tab_selection_matches(index, tab_id) {
                     return;
                 }
+                if self.office.blocked()
+                    && (self.data.tabs[index].url == storage::OFFICE || self.data.tabs.len() == 1)
+                {
+                    self.notice(self.ui_language.pick(
+                        "Сохраните или отмените правки в офисном центре перед закрытием.",
+                        "Save or discard Office edits before closing.",
+                    ));
+                    return;
+                }
                 let closed_id = self.data.tabs[index].id;
+                let office_tab = self.data.tabs[index].url == storage::OFFICE;
+                if (office_tab || self.data.tabs.len() == 1)
+                    && self.office.has_session()
+                    && !self.office.take_close_allow(Some(closed_id))
+                {
+                    self.office_probe_close(Some(closed_id));
+                    return;
+                }
                 // Closing the last tab also closes this window. Check parked
                 // workspaces before changing either the tab or its undo history.
                 let busy = if self.data.tabs.len() == 1 {
@@ -3476,8 +3647,12 @@ impl Browser {
                     self.pages.get(&closed_id).is_some_and(LivePage::busy)
                 };
                 if busy {
+                    let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
                     self.notice_localized("Завершите печать или загрузку перед закрытием вкладки.");
                     return;
+                }
+                if office_tab {
+                    self.office_reset();
                 }
                 let split_peer = self
                     .data
@@ -4328,6 +4503,7 @@ fn main() {
                 "vpn-switch" => vpn_switch_self_test::run(),
                 "split" => session_self_test::split(false),
                 "split-private" => session_self_test::split(true),
+                "office" => office_self_test::run(),
                 "tab-load" => tab_load_benchmark::run(),
                 phase => session_self_test::run(phase),
             };
@@ -4754,8 +4930,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         for browser in windows.iter_mut().filter(|browser| browser.close_requested) {
+            if browser.office.blocked() {
+                browser.close_requested=false;
+                browser.notice(browser.ui_language.pick("Сохраните или отмените правки в офисном центре перед закрытием.", "Save or discard Office edits before closing."));
+                continue;
+            }
+            if browser.office.has_session()&&!browser.office.take_close_allow(None) {
+                browser.close_requested=false;browser.office_probe_close(None);continue;
+            }
             if browser.pages.values().any(LivePage::busy) {
                 browser.close_requested = false;
+                let _=browser.toolbar.evaluate_script("window.officeUnfreeze?.();");
                 browser.notice_localized("Завершите печать или загрузку перед закрытием окна.");
                 if browser.pages.values().any(|page| page.downloads.get() > 0) {
                     browser.open_service(DOWNLOADS);
@@ -5017,6 +5202,34 @@ fn create_browser(
             &literust_browser::i18n::template(
                 &TOOLBAR
                     .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
+                    .replace(
+                        "/* OFFICE_EDITOR_CSS */",
+                        include_str!("../ui/office-editor.css"),
+                    )
+                    .replace(
+                        "/* OFFICE_SHEETS_CSS */",
+                        include_str!("../ui/office-sheets.css"),
+                    )
+                    .replace(
+                        "/* OFFICE_EDITOR_SCRIPT */",
+                        include_str!("../ui/office-editor.js"),
+                    )
+                    .replace(
+                        "/* OFFICE_PRINT_SCRIPT */",
+                        include_str!("../ui/office-print.js"),
+                    )
+                    .replace(
+                        "/* OFFICE_SHEETS_SCRIPT */",
+                        include_str!("../ui/office-sheets.js"),
+                    )
+                    .replace(
+                        "/* OFFICE_FORMATS_SCRIPT */",
+                        include_str!("../ui/office-formats.js"),
+                    )
+                    .replace(
+                        "/* OFFICE_HOST_SCRIPT */",
+                        include_str!("../ui/office-host.js"),
+                    )
                     .replace("{{LITERUST_VERSION}}", env!("CARGO_PKG_VERSION")),
                 language,
             ),
@@ -5175,8 +5388,9 @@ fn dispatch_window_browser_event<'a>(
     // A VPN change can interrupt active transfers or restart the process.
     // Refuse before mutation if a download or print is busy in ANY window.
     if matches!(&event, AppEvent::Ui(UiCommand::VpnApply { .. }))
-        && (browser.pages.values().any(LivePage::busy)
-            || peers.any(|peer| peer.pages.values().any(LivePage::busy)))
+        && (browser.office.blocked()
+            || browser.pages.values().any(LivePage::busy)
+            || peers.any(|peer| peer.office.blocked() || peer.pages.values().any(LivePage::busy)))
     {
         browser.notice(browser.ui_language.pick(
             "Завершите загрузки и печать во всех окнах перед изменением VPN.",
@@ -5192,6 +5406,11 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
     match event {
         #[cfg(windows)]
         AppEvent::ExternalUrl(url) => browser.new_tab(Some(&url)),
+        AppEvent::OfficeCloseChecked {
+            session,
+            tab,
+            allowed,
+        } => browser.office_close_checked(session, tab, allowed),
         AppEvent::InitializePages => {
             if std::mem::take(&mut browser.initial_page_pending) {
                 if browser.pages.is_empty() {
@@ -5267,6 +5486,22 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
             }
             browser.enforce_page_budget();
             browser.sync_toolbar();
+        }
+        #[cfg(windows)]
+        AppEvent::OfficePreviewReady { request, revision } => {
+            browser.office_preview_ready(request, revision)
+        }
+        #[cfg(windows)]
+        AppEvent::OfficePreviewVerified { request, revision } => {
+            browser.office_preview_verified(request, revision)
+        }
+        #[cfg(windows)]
+        AppEvent::OfficePreviewTimeout { request, revision } => {
+            browser.office_preview_timeout(request, revision)
+        }
+        #[cfg(windows)]
+        AppEvent::OfficePdfFinished { request, success } => {
+            browser.office_pdf_finished(request, success)
         }
         #[cfg(windows)]
         AppEvent::PdfFinished { path, success } => {

@@ -1,0 +1,24 @@
+/* Scoped styles for the local Office Center; surrounding browser UI stays unchanged. */
+.office-editor{display:grid;gap:12px;width:100%;max-width:58rem;min-width:0;margin:0 auto;color:var(--text,#e7edf7);font:400 14px/1.45 system-ui,sans-serif}
+.office-editor,.office-editor *{box-sizing:border-box}
+.office-editor__title-label{display:grid;gap:5px;color:var(--muted,#a6b2be);font-size:.85rem}
+.office-editor textarea,.office-editor select,.office-editor button{margin:0;min-width:0;max-width:100%;border:1px solid var(--line,#52616f);border-radius:6px;background:var(--bg,#20272e);color:var(--text,#e7edf7);font:inherit}
+.office-editor textarea{width:100%;padding:8px 10px;resize:vertical}
+.office-editor button,.office-editor select{min-height:34px;padding:4px 10px}
+.office-editor button{cursor:pointer}
+.office-editor button:disabled{opacity:.55;cursor:default}
+.office-editor button[aria-pressed=true],.office-editor button[data-office-action=save]{background:var(--accent,#b6d5c6);color:var(--accent-ink,#17241d)}
+.office-editor :is(textarea,button,select,[contenteditable]):focus-visible{outline:2px solid var(--accent,#79a992);outline-offset:2px}
+.office-editor__format,.office-editor__footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.office-editor__format select{max-width:min(100%,14rem)}
+.office-editor__bold,.office-editor__italic,.office-editor__underline{min-width:34px}
+.office-editor__bold{font-weight:700!important}.office-editor__italic{font-style:italic!important}.office-editor__underline{text-decoration:underline}
+.office-editor__sheet{min-width:0;border:1px solid var(--line,#52616f);border-radius:4px;background:#fff;color:#1d2328;box-shadow:0 2px 9px #0002}
+.office-editor__body{color-scheme:light;min-height:18rem;max-height:65vh;overflow:auto;scrollbar-gutter:stable;padding:clamp(12px,4vw,40px);overflow-wrap:anywhere;white-space:pre-wrap;font:16px/1.5 system-ui,sans-serif;text-align:start}
+.office-editor__body p,.office-editor__body div{margin:0 0 .55em}
+.office-editor__body h1,.office-editor__body h2{color:inherit;line-height:1.2;margin:.2em 0 .45em}
+.office-editor__body h1{font-size:1.65em}.office-editor__body h2{font-size:1.3em}
+.office-editor__body ul,.office-editor__body ol{padding-inline-start:1.6em;margin:.2em 0 .55em}
+.office-editor__status{flex:1 1 10rem;min-width:0;overflow-wrap:anywhere;color:var(--muted,#a6b2be);font-size:.85rem}
+.office-editor__status:is([data-state=error],[data-state=invalid],[data-state=limit]){font-weight:600;color:var(--text,#e7edf7)}
+@media(max-width:420px){.office-editor__body{min-height:12rem}.office-editor__footer{align-items:stretch}}
