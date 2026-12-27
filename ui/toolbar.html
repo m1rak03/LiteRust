@@ -1458,9 +1458,16 @@ bookmarkFile.onchange=async()=>{
   // A file chooser requires an explicit user gesture; this never reads Chrome's profile.
   if(file.size>1500000){window.browserNotice('Файл превышает 1,5 МБ.');bookmarkFile.value='';return;}
   try{
-    const html=await file.text();
-    if(new TextEncoder().encode(html).length>1500000)throw new Error('Файл слишком большой.');
-    send('import_bookmarks',{html});
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    if(bytes.length>1500000)throw new Error('Файл слишком большой.');
+    // Validate original UTF-8 instead of silently replacing malformed bytes.
+    new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    // JSON escaping can more than double valid HTML. Base64 keeps every
+    // permitted file below the same native IPC limit. Chunk on triplet boundaries.
+    let html_base64='';
+    const chunk=3*8192;
+    for(let i=0;i<bytes.length;i+=chunk)html_base64+=btoa(String.fromCharCode(...bytes.subarray(i,i+chunk)));
+    send('import_bookmarks',{html_base64});
     window.browserNotice('Импортируем закладки…');
   }catch(err){window.browserNotice('Не удалось прочитать HTML: '+err.message);}
   bookmarkFile.value='';

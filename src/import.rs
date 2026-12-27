@@ -17,6 +17,22 @@ pub struct ImportStats {
     pub skipped_capacity: usize,
 }
 
+/// Decode the toolbar's ASCII transport with an allocation bound before parsing.
+pub fn import_wire_bookmarks(
+    data: &mut BrowserData,
+    encoded: &str,
+) -> Result<ImportStats, &'static str> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if encoded.len() > MAX_IMPORT_BYTES.div_ceil(3) * 4 {
+        return Err("Файл слишком большой (максимум 1,5 МБ).");
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Не удалось прочитать HTML")?;
+    let html = std::str::from_utf8(&bytes).map_err(|_| "Не удалось прочитать HTML")?;
+    import_bookmarks(data, html)
+}
+
 pub fn import_bookmarks(data: &mut BrowserData, html: &str) -> Result<ImportStats, &'static str> {
     if html.len() > MAX_IMPORT_BYTES {
         return Err("Файл слишком большой (максимум 1,5 МБ).");
@@ -86,6 +102,31 @@ pub fn import_bookmarks(data: &mut BrowserData, html: &str) -> Result<ImportStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wire_import_bounds_decoding_and_preserves_bookmarks() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut data = BrowserData::default();
+        data.toggle_bookmark("https://before.example/", "Before");
+        let input = "<a href='https://import.example/'>Тест</a>";
+        let bytes = format!("{input}{}", "\n".repeat(MAX_IMPORT_BYTES - input.len()));
+        assert_eq!(bytes.len(), MAX_IMPORT_BYTES);
+        let encoded = STANDARD.encode(bytes);
+        assert_eq!(import_wire_bookmarks(&mut data, &encoded).unwrap().added, 1);
+        assert_eq!(data.bookmarks[1].title, "Тест");
+        assert!(import_wire_bookmarks(&mut data, &(encoded + "AAAA")).is_err());
+        assert!(import_wire_bookmarks(&mut data, "?").is_err());
+        assert!(import_wire_bookmarks(&mut data, &STANDARD.encode([0xff])).is_err());
+        assert_eq!(data.bookmarks.len(), 2);
+        let bom = "\u{feff}<a href='https://bom.example/'>BOM</a>";
+        assert_eq!(
+            import_wire_bookmarks(&mut data, &STANDARD.encode(bom))
+                .unwrap()
+                .added,
+            1
+        );
+        assert_eq!(data.bookmarks[2].title, "BOM");
+    }
+
     #[test]
     fn import_chrome_html_decodes_entities_and_prevents_duplicates() {
         let sample = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
