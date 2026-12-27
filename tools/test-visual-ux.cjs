@@ -51,6 +51,40 @@ async function shot(page, name) {
   fs.mkdirSync(target, {recursive: true});
   await page.screenshot({path: path.join(target, name + '.png')});
 }
+// Rebuilding the shortcut rows must not restart keyboard navigation at the first command.
+async function checkShortcutFocus(page) {
+  const row=page.locator('[data-shortcut="new_window"]');
+  const action=i=>row.getByRole('button').nth(i);
+  const isFocused=button=>button.evaluate(el=>el===document.activeElement);
+  await action(0).focus();
+  await page.keyboard.press('Enter');
+  assert(await isFocused(action(0)), 'recording must focus Cancel on the same command');
+  await page.keyboard.press('Escape');
+  assert(await isFocused(action(0)), 'cancelling must return to Edit on the same command');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+Shift+y');
+  assert.equal(await row.locator('kbd').textContent(), 'Ctrl+Shift+Y');
+  assert(await isFocused(action(0)), 'confirming a binding must retain Edit focus');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  assert(await isFocused(action(1)), 'Tab during recording must reach Remove on that command');
+  await page.keyboard.press('Space');
+  assert(await isFocused(action(1)), 'removing a binding must retain its button focus');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  assert(await isFocused(action(2)), 'resetting must retain its button focus');
+  assert.equal(await row.locator('kbd').textContent(), 'Ctrl+N');
+  const search=page.locator('#shortcut-search');
+  await search.fill('Ctrl+N');
+  await action(1).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await row.count(), 0);
+  assert(await isFocused(search), 'if the focused command leaves the filtered list, return to search');
+  await search.fill('Ctrl+P');
+  await page.locator('[data-shortcut="print"]').getByRole('button').nth(1).click();
+  assert(!(await isFocused(search)), 'a pointer click must not force focus to the search field');
+  await search.fill('');
+}
 async function runCase(page, language, size) {
   const {w,h,dpr} = size;
   const suffix = [language,w,h,dpr].join('-');
@@ -163,6 +197,7 @@ async function runCase(page, language, size) {
     assert.equal(await button.count(),1,category);
     await button.click();
     await noHorizontalOverflow(page,'#settings,.settings-topbar,.settings-main,.settings-cards,.settings-cards>article');
+    if(category==='shortcuts')await checkShortcutFocus(page);
     if(category==='browser'||category==='appearance')await shot(page,'settings-'+category+'-'+suffix);
   }
   await page.keyboard.press('Control+k');
