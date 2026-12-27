@@ -157,6 +157,13 @@ impl Tab {
             return;
         }
         if valid_tab_url(&self.url) {
+            // A WebView callback can serialize the requested URL differently (e.g. a
+            // default port). This isn't navigation: keep history, title and pending scroll.
+            if matches!((Url::parse(&self.url), Url::parse(next)), (Ok(old), Ok(new)) if old == new)
+            {
+                self.url = next.to_owned();
+                return;
+            }
             self.back.push(self.url.clone());
         }
         if self.back.len() > 40 {
@@ -1965,6 +1972,64 @@ mod tests {
         let restored: Tab = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored.back, a.back);
     }
+    #[test]
+    fn canonical_home_load_is_not_a_second_history_step() {
+        // Home passes the accepted setting verbatim. Page callbacks supply a URL string.
+        let settings = BrowserSettings {
+            home_url: "http://LOCALHOST:80".into(),
+            ..BrowserSettings::default()
+        }
+        .validated();
+        assert_eq!(settings.home(), "http://LOCALHOST:80");
+        let previous = "http://localhost/before";
+        let loaded = "http://localhost/";
+        let mut tab = Tab::web(previous);
+        tab.navigate(settings.home());
+        assert_eq!(tab.url, settings.home());
+        tab.navigate(loaded);
+        assert!(tab.go_back());
+        assert_eq!(tab.url, previous, "one Back should leave the home page");
+        assert!(tab.go_forward());
+        assert_eq!(tab.url, loaded);
+        tab.navigate(settings.home());
+        tab.navigate(loaded);
+        assert_eq!(
+            tab.back,
+            [previous],
+            "repeated Home should not add a duplicate"
+        );
+        for distinct in [
+            "http://localhost/#one",
+            "http://localhost/?x=1",
+            "http://localhost/?v=%2F&v=%2f&x=a+b#keep",
+            "http://localhost/?v=%2f&v=%2F&x=a+b#keep",
+            "http://localhost/?v=%2f&v=%2F&x=a+b#other",
+        ] {
+            let before = tab.url.clone();
+            tab.navigate(distinct);
+            assert_eq!(tab.back.last(), Some(&before));
+            assert_eq!(tab.url, distinct);
+        }
+    }
+
+    #[test]
+    fn restored_tab_canonical_callback_keeps_forward_and_scroll() {
+        let mut tab = Tab::web("http://LOCALHOST:80/reads");
+        tab.back.push("http://localhost/before".into());
+        tab.forward.push("http://localhost/after".into());
+        tab.scroll_position = Some([0, 240]);
+        tab.title = "Saved title".into();
+        let mut tab: Tab = serde_json::from_slice(&serde_json::to_vec(&tab).unwrap()).unwrap();
+
+        tab.navigate("http://localhost/reads");
+        assert_eq!(tab.url, "http://localhost/reads");
+        assert_eq!(tab.scroll_position, Some([0, 240]));
+        assert_eq!(tab.title, "Saved title");
+        assert_eq!(tab.back, ["http://localhost/before"]);
+        assert!(tab.go_forward());
+        assert_eq!(tab.url, "http://localhost/after");
+    }
+
     #[test]
     fn upgrades_old_tabs_with_distinct_ids() {
         let mut data = BrowserData {
