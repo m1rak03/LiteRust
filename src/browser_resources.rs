@@ -265,14 +265,11 @@ impl Browser {
                 self.assess_document(id, ProbeKind::Home);
                 continue;
             }
-            let candidate = self
-                .pages
-                .iter()
-                .filter(|(id, _)| !self.resources.checked.contains(id))
-                .filter_map(|(&id, page)| {
-                    self.eligible(id, page).map(|external| (id, page, external))
-                })
-                .min_by_key(|(id, page, _)| (page.last_used, *id));
+            let candidates = self.pages.iter().filter_map(|(&id, page)| {
+                (!self.resources.checked.contains(&id)).then_some((page.last_used, id, page))
+            });
+            let candidate =
+                tab_resources::release_candidate(candidates, |id, page| self.eligible(id, page));
             let Some((id, page, external)) = candidate else {
                 self.finish_manual_release();
                 break;
