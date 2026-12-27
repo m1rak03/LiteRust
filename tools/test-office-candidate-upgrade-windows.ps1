@@ -94,9 +94,34 @@ function Wait-BrowserReady([System.Diagnostics.Process]$Process) {
     }
     throw 'Browser did not open a native window and New Tab in 60 seconds'
 }
+function Read-FixtureProfileBytes([scriptblock]$ReadOnce = { return ,([IO.File]::ReadAllBytes($profileFile)) }) {
+    # The stable browser is intentionally still running for the live-upgrade
+    # gate. A concurrent atomic profile write can briefly deny ReadAllBytes.
+    # Retry only this already-owned fixture's exact read, never a backup,
+    # decryption, JSON parsing, or preference/bookmark/history/marker check.
+    for ($attempt = 0; $attempt -le 50; $attempt++) {
+        try {
+            [byte[]]$bytes = & $ReadOnce
+            return ,$bytes
+        } catch {
+            $failure = $_.Exception
+            while (($failure -is [System.Management.Automation.MethodInvocationException] -or
+                    $failure -is [Reflection.TargetInvocationException]) -and $null -ne $failure.InnerException) {
+                $failure = $failure.InnerException
+            }
+            if (($failure -isnot [IO.IOException] -and $failure -isnot [UnauthorizedAccessException]) -or
+                $failure.HResult -notin @(0x80070005, 0x80070020, 0x80070021) -or $attempt -eq 50) {
+                throw
+            }
+            # Access denied, sharing violation or lock violation: at most
+            # 50 short waits (five seconds), then the original failure stands.
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
 function Assert-FixtureProfile {
     Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
-    [byte[]]$bytes = [IO.File]::ReadAllBytes($profileFile)
+    [byte[]]$bytes = Read-FixtureProfileBytes
     [byte[]]$magic = [Text.Encoding]::ASCII.GetBytes("LiteRustDPAPI1`0")
     if ($bytes.Length -le $magic.Length -or
         [Text.Encoding]::ASCII.GetString($bytes,0,$magic.Length) -cne "LiteRustDPAPI1`0") {

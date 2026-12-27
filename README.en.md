@@ -18,6 +18,17 @@ The toolbar VPN button controls a configured server. Browser proxy mode uses Xra
 
 Ctrl+P opens WebView2 print preview. Available printer settings depend on the Windows driver. Under Tools → Print, select Save PDF to export with custom headers and footers, A4 or Letter paper, portrait or landscape orientation, 25–200% scale, and 0–40 mm margins. A paper diagram shows the layout before export. In the calculator, press = to start the next calculation with the previous result.
 
+## Office Center (0.21.0)
+
+Open Tools → Office Center to work in a separate, local service tab rather than printing the current website.
+
+- **Documents:** edit text, headings, lists, basic formatting, tables and constrained static PNG images. Save explicitly to a local file, then reopen it; unsaved edits are protected when changing documents.
+- **Sheets:** a single sheet with basic calculations, including SUM and AVERAGE, and CSV exchange. CSV imports treat formulas as text by default; the native local sheet format retains formulas. DOCX/XLSX import and export support a limited compatible subset; XLSX transfers values as text.
+- **Print and PDF:** a dedicated document preview with A4/Letter, portrait or landscape, 0–40 mm margins, PDF export and a system dialog for explicit printer selection. Open a selected local PDF in an isolated viewer; available viewer features depend on WebView2.
+- **Review before export:** Clean export suggests redacting potentially sensitive text in a separate copy. Review the whole result and confirm before saving; suggestions can be wrong or miss data. Transfer a selected passage from a normal webpage to a local sheet with its URL and date only after confirmation.
+
+Ctrl+P still targets the active ordinary webpage. Office Center does not claim full Microsoft Office compatibility and never prints automatically. [0.21.0 release notes](docs/releases/0.21.0.md) · [Acceptance scenarios (Russian)](docs/office-center-acceptance.ru.md)
+
 ## Install or build
 
 LiteRust targets Windows 10 and 11 x64 with Microsoft Edge WebView2 Runtime. Download the installer and checksum from the same release. Use Windows Default Apps to associate HTTP and HTTPS with LiteRust. [Releases](https://github.com/m1rak03/LiteRust/releases) · [Installation](docs/INSTALLATION.md)

@@ -78,6 +78,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Home bridge test failed' }
           pwsh -NoLogo -NoProfile -File tools/test-standalone-build.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Standalone fixture failed' }
+          pwsh -NoLogo -NoProfile -File tools/test-office-candidate-profile-read.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Owned profile read fixture failed' }
       - id: meta
         name: Resolve version and filenames from exact package
         run: |
