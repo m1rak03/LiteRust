@@ -260,6 +260,24 @@ pub struct HistoryEntry {
     pub visited_at: u64,
 }
 
+/// Clears are acknowledged only after the requested snapshot has been committed.
+#[derive(Default)]
+pub struct PendingHistoryClear {
+    pub visits: bool,
+    pub downloads: bool,
+}
+
+impl PendingHistoryClear {
+    pub fn save(&mut self, data: &BrowserData, path: &Path) -> io::Result<Self> {
+        if self.visits || self.downloads {
+            data.save_after_history_clear(path)?;
+        } else {
+            data.save(path)?;
+        }
+        Ok(std::mem::take(self))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadEntry {
     #[serde(default)]
@@ -2261,6 +2279,123 @@ mod expanded_settings_tests {
         assert_eq!(shared_before.history.len(), 1);
         data.record_visit("https://new.example.test/", "New");
         assert_eq!(data.history.len(), 1);
+    }
+
+    #[test]
+    fn clearing_download_results_survives_recovery_and_keeps_files_and_active_entries() {
+        for recent_backup in [false, true] {
+            let root = std::env::temp_dir().join(format!(
+                "literust-download-clear-{}",
+                crate::profile::unique_id().unwrap()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let path = root.join("browser-data.json");
+            let completed = root.join("finished.txt");
+            fs::write(&completed, b"local fixture").unwrap();
+            let mut data = BrowserData::default();
+            data.record_visit("https://retained.example/", "Unrelated visit");
+            data.record_download_start(
+                10,
+                "https://fixture.example/finished".into(),
+                completed.display().to_string(),
+            );
+            data.record_download_state(
+                10,
+                &completed,
+                DownloadStatus::Completed,
+                DownloadProgress::default(),
+            );
+            data.record_download_start(
+                11,
+                "https://fixture.example/live".into(),
+                "live.txt".into(),
+            );
+            data.save(&path).unwrap();
+            if recent_backup {
+                data.save(&path).unwrap();
+            }
+            data.downloads.retain(|d| d.id == 11);
+            let mut clear = PendingHistoryClear {
+                downloads: true,
+                ..Default::default()
+            };
+            let acknowledged = clear.save(&data, &path).unwrap();
+            fs::write(&path, b"damaged synthetic snapshot").unwrap();
+            let recovered = BrowserData::recover(&path).unwrap();
+            let kept_file = fs::read(&completed).unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            assert!(acknowledged.downloads && !acknowledged.visits);
+            assert!(!clear.downloads);
+            assert_eq!(kept_file, b"local fixture");
+            assert_eq!(recovered.history.len(), 1);
+            assert_eq!(
+                recovered.downloads.len(),
+                1,
+                "completed download record returned"
+            );
+            assert_eq!(recovered.downloads[0].file, "live.txt");
+        }
+    }
+
+    #[test]
+    fn download_clear_stays_pending_on_failure_without_acknowledging_success() {
+        let root = std::env::temp_dir().join(format!(
+            "literust-download-clear-retry-{}",
+            crate::profile::unique_id().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("browser-data.json");
+        let backup = path.with_extension("json.bak");
+        let data = BrowserData::default();
+        data.save(&path).unwrap();
+        fs::create_dir(&backup).unwrap();
+        let mut clear = PendingHistoryClear {
+            downloads: true,
+            ..Default::default()
+        };
+        assert!(clear.save(&data, &path).is_err());
+        assert!(clear.downloads);
+        fs::remove_dir(&backup).unwrap();
+        assert!(clear.save(&data, &path).unwrap().downloads);
+        assert!(!clear.downloads);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn clear_retries_primary_failure_after_recovery_snapshot_commits() {
+        let root = std::env::temp_dir().join(format!(
+            "literust-clear-primary-retry-{}",
+            crate::profile::unique_id().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("browser-data.json");
+        let backup = path.with_extension("json.bak");
+        let mut data = BrowserData::default();
+        data.record_visit("https://retained.example/", "Retained visit");
+        data.record_download_start(7, "https://fixture.example/old".into(), "old.txt".into());
+        data.save(&path).unwrap();
+        data.save(&path).unwrap();
+        let explicit = root.join("explicit-backup.json");
+        data.backup_metadata(&explicit).unwrap();
+        let original_export = fs::read(&explicit).unwrap();
+        data.downloads.clear();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut clear = PendingHistoryClear {
+            downloads: true,
+            ..Default::default()
+        };
+        assert!(clear.save(&data, &path).is_err());
+        assert!(clear.downloads && !clear.visits);
+        let (recovery, _) = BrowserData::read_data(&backup).unwrap();
+        assert!(recovery.downloads.is_empty());
+        assert_eq!(recovery.history.len(), 1);
+        assert_eq!(fs::read(&explicit).unwrap(), original_export);
+        fs::remove_dir(&path).unwrap();
+        assert!(clear.save(&data, &path).unwrap().downloads);
+        assert!(!clear.downloads);
+        assert!(BrowserData::load(&path).unwrap().downloads.is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

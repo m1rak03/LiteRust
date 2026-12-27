@@ -3640,7 +3640,9 @@ impl Browser {
                 } else {
                     self.sync_toolbar();
                 }
-                self.notice_localized("История завершённых загрузок очищена.");
+                if self.private_mode {
+                    self.notice_localized("История завершённых загрузок очищена.");
+                }
             }
             UiCommand::ClearHistory => {
                 self.data.clear_history();
@@ -4601,7 +4603,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut placement_save_at = None;
     // Keep an explicit history clear pending until both recovery and primary
     // snapshots are saved, even when a write fails and is retried later.
-    let mut history_recovery_pending = false;
+    let mut pending_clear = storage::PendingHistoryClear::default();
     startup_log("Entering event loop");
 
     event_loop.run(move |event, target, control_flow| {
@@ -4639,6 +4641,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(WindowMessage::Browser { window, event }) => {
                 if let Some(index) = windows.iter().position(|browser| browser.window.id() == window) {
                     history_cleared = matches!(&event, AppEvent::Ui(UiCommand::ClearHistory));
+                    if !private_mode {
+                        pending_clear.visits |= history_cleared;
+                        pending_clear.downloads |= matches!(&event, AppEvent::Ui(UiCommand::ClearDownloadHistory));
+                    }
                     let (before, tail) = windows.split_at_mut(index);
                     let (sender, after) = tail.split_first_mut().expect("event window");
                     dispatch_window_browser_event(sender, before.iter().chain(after.iter()), event);
@@ -4845,7 +4851,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if placement_due { placement_save_at = None; }
         let note_save_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let notes_due = note_save_at.is_some_and(|deadline| deadline <= now);
-        history_recovery_pending |= history_cleared && !private_mode;
         let save = !private_mode && (dirty || placement_due || notes_due || restart);
         let backup = windows.iter().position(|browser| browser.backup_requested);
         let mut persisted = false;
@@ -4853,18 +4858,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = window_snapshot(&windows, first, &pending_sessions);
             if save {
                 if let Some(path) = &data_file {
-                    let result = if history_recovery_pending {
-                        snapshot.save_after_history_clear(path)
-                    } else {
-                        snapshot.save(path)
-                    };
-                    match result {
-                        Ok(()) => {
+                    match pending_clear.save(&snapshot, path) {
+                        Ok(cleared) => {
                             persisted = true;
                             placement_save_at = None;
-                            if history_recovery_pending {
+                            if cleared.visits {
                                 windows[first].notice_localized("История LiteRust удалена. Cookies и кэш не затронуты.");
-                                history_recovery_pending = false;
+                            }
+                            if cleared.downloads {
+                                windows[first].notice_localized("История завершённых загрузок очищена.");
                             }
                         }
                         Err(error) => {
