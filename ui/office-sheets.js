@@ -51,6 +51,80 @@
     return {version:1,rows};
   }
 
+  function validateEvidence(input){
+    if(!input||typeof input!=='object')fail('evidence');
+    const {text,url,date}=input;
+    for(const field of [text,url,date]){
+      validText(field);
+      // Avoid replacing malformed UTF-16 with U+FFFD during later UTF-8 serialization.
+      if(typeof field.isWellFormed==='function'&&!field.isWellFormed())fail('evidence');
+    }
+    if(!text.trim())fail('evidence');
+    // URLs are inert literal source labels, not navigation or fetch commands.
+    const authority=/^https?:\/\/([^/?#]+)/i.exec(url);
+    if(!authority||authority[1].includes('@')||/[\s\\\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(url))fail('evidence');
+    let parsed;try{parsed=new URL(url)}catch{fail('evidence')}
+    if(!parsed.hostname||!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)fail('evidence');
+    // Accept an ISO calendar date or UTC capture timestamp. Reject rollover dates/times rather than normalize.
+    const calendar=/^\d{4}-\d{2}-\d{2}$/.test(date);
+    if(!calendar&&!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(date))fail('evidence');
+    const parsedDate=new Date(date);
+    if(!Number.isFinite(parsedDate.getTime())||parsedDate.toISOString().slice(0,calendar?10:19)!==date.slice(0,calendar?10:19))fail('evidence');
+    return {text,url,date};
+  }
+  function appendEvidence(sheet,input){
+    const next=validateSheet(sheet),evidence=validateEvidence(input);
+    if(next.rows.length>=LIMIT.rows)fail('bounds');
+    const cols=Math.max(3,next.rows[0].length);
+    for(const row of next.rows)while(row.length<cols)row.push(blank());
+    const row=[evidence.text,evidence.url,evidence.date].map(value=>({kind:'text',value}));
+    while(row.length<cols)row.push(blank());
+    next.rows.push(row);
+    return validateSheet(next);
+  }
+  // Preview keeps only the validated literal capture and never touches the sheet itself.
+  // The host must append to the CURRENT sheet in its explicit, synchronous Add callback.
+  function mountEvidencePreview(container,{language='ru',evidence:input,onAdd,onCancel}={}){
+    const evidence=Object.freeze(validateEvidence(input));
+    if(typeof onAdd!=='function')fail('evidence');
+    const d=container.ownerDocument,ru=language!=='en',t=ru?{
+      title:'Добавление фрагмента',tip:'Добавить строку в конец текущей таблицы. Столбцы A, B, C: цитата, источник, дата. Все значения сохраняются как текст.',
+      text:'A · Цитата',url:'B · URL источника',date:'C · Дата (UTC)',add:'Добавить в таблицу',cancel:'Отмена',
+      failed:'Не удалось добавить строку. Проверьте размер таблицы или завершите текущую правку.'
+    }:{
+      title:'Add selected fragment',tip:'Append a row to the current sheet. Columns A, B, C: quote, source, date. All values are stored as text.',
+      text:'A · Quote',url:'B · Source URL',date:'C · Date (UTC)',add:'Add to sheet',cancel:'Cancel',
+      failed:'Could not add the row. Check the sheet limits or finish the current edit.'
+    };
+    function el(tag,parent,value){
+      const node=d.createElement(tag);if(value!==undefined)node.textContent=value;parent.appendChild(node);return node;
+    }
+    const panel=el('section',container);panel.className='lr-office-sheet';panel.dataset.evidencePreview='';
+    panel.setAttribute('aria-label',t.title);panel.style.minWidth='0';panel.style.maxWidth='100%';
+    el('h2',panel,t.title);el('p',panel,t.tip).className='sheet-tip';
+    const fields=el('dl',panel);fields.style.margin='0';
+    for(const key of ['text','url','date']){
+      const term=el('dt',fields,t[key]);term.style.fontWeight='600';
+      const value=el('dd',fields,evidence[key]);value.dataset.evidenceField=key;
+      // textContent and pre-wrap preserve the exact quote in a safely rendered local card.
+      value.style.margin='.2rem 0 .75rem';value.style.whiteSpace='pre-wrap';value.style.overflowWrap='anywhere';
+    }
+    const actions=el('div',panel);actions.className='sheet-actions';const add=el('button',actions,t.add),cancel=el('button',actions,t.cancel);
+    add.type=cancel.type='button';add.dataset.action='add-evidence';cancel.dataset.action='cancel-evidence';
+    const status=el('p',panel,'');status.className='sheet-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+    let live=true,busy=false;
+    function destroy(){if(live){live=false;panel.remove()}}
+    add.addEventListener('click',()=>{
+      if(!live||busy)return;busy=true;
+      try{if(onAdd(evidence)===true){destroy();return}}
+      catch{/* Report refusal without exposing untrusted input or a stack trace. */}
+      finally{busy=false}
+      status.textContent=t.failed;
+    });
+    cancel.addEventListener('click',()=>{if(!live||busy)return;destroy();if(typeof onCancel==='function')onCancel()});
+    return Object.freeze({destroy});
+  }
+
   // Strict CSV with comma delimiter and quoted fields; LF and CR are also accepted.
   // Formula parsing is never implied by CSV syntax; the caller must opt in.
   function importCSV(input,{allowFormulas=false}={}) {
@@ -385,5 +459,5 @@
     });
   }
 
-  return Object.freeze({LIMIT,createSheet,validateSheet,calculate,importCSV,exportCSV,mount});
+  return Object.freeze({LIMIT,createSheet,validateSheet,calculate,importCSV,exportCSV,appendEvidence,mountEvidencePreview,mount});
 });

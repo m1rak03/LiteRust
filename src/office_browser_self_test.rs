@@ -4,10 +4,11 @@
 //! events use the real Browser. No printer dialog or existing user file.
 use super::{
     create_browser, dispatch_browser_event, office_self_test, windows_platform, AppEvent, Browser,
-    Paper, PdfLayout, UiCommand, WindowMessage, WindowOptions,
+    Paper, PdfLayout, TranslationDocument, UiCommand, WindowMessage, WindowOptions,
 };
 use literust_browser::{
     local_profiles::Catalog,
+    office_capture::Evidence,
     office_document::{OfficeDocument, OfficeRevision, OfficeSession},
     office_print::{PrintLayout, PrintOrientation, PrintPaper},
     storage::{self, BrowserData, Language, Tab},
@@ -18,7 +19,7 @@ use std::{
     io::Write,
     sync::{
         atomic::{AtomicI8, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -107,7 +108,97 @@ enum Stage {
     LetterReady,
     LetterOutput,
     OrdinaryExport,
+    OtherLoad,
+    CaptureSelect,
+    CaptureSelected,
+    CaptureTools,
+    CaptureAwait,
+    StaleOffice,
+    StaleProbe,
+    EvidenceOpen,
+    EvidenceProbe,
+    AfterCancel,
+    AfterAdd,
+    SheetInspect,
     Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureAttempt {
+    Stale,
+    Cancel,
+    Add,
+}
+
+const BLANK_SHEET: &str = "(()=>{const root=document.getElementById('office-sheet-host'),cells=[...root.querySelectorAll('[data-cell]')];return !document.querySelector('[data-evidence-preview]')&&cells.length===40&&cells.every(cell=>cell.textContent==='');})()";
+
+fn selection_script(expected: &str) -> String {
+    format!(
+        r#"(()=>{{const main=document.querySelector('main');if(!main)return false;const range=document.createRange();range.selectNodeContents(main);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);return selection.toString()==={};}})()"#,
+        serde_json::to_string(expected).unwrap()
+    )
+}
+
+fn evidence_probe(
+    view: &wry::WebView,
+    evidence: &Evidence,
+    flag: &Arc<AtomicI8>,
+    date: &Arc<Mutex<Option<String>>>,
+) -> Result<(), wry::Error> {
+    flag.store(0, Ordering::Relaxed);
+    if let Ok(mut value) = date.lock() {
+        *value = None;
+    }
+    let result = flag.clone();
+    let value = date.clone();
+    let script = format!(
+        r#"(()=>{{
+const root=document.getElementById('office-sheet-host'),card=root.querySelector('[data-evidence-preview]');
+if(!card||root.hidden||document.getElementById('office').hidden)return null;
+const field=name=>card.querySelector('[data-evidence-field="'+name+'"]')?.textContent;
+const expectedDate=new Date({time}*1000).toISOString(),cells=[...root.querySelectorAll('[data-cell]')];
+if(field('text')!=={text}||field('url')!=={url}||field('date')!==expectedDate||cells.length!==40||!cells.every(cell=>cell.textContent===''))return null;
+return expectedDate;
+}})()"#,
+        time = evidence.unix_seconds,
+        text = serde_json::to_string(&evidence.text).unwrap(),
+        url = serde_json::to_string(&evidence.url).unwrap()
+    );
+    view.evaluate_script_with_callback(&script, move |json| {
+        if let Ok(actual) = serde_json::from_str::<String>(&json) {
+            if let Ok(mut output) = value.lock() {
+                *output = Some(actual);
+                result.store(1, Ordering::Relaxed);
+                return;
+            }
+        }
+        result.store(-1, Ordering::Relaxed);
+    })
+}
+
+fn added_sheet_script(evidence: &Evidence, date: &str) -> String {
+    format!(
+        r#"(()=>{{
+const root=document.getElementById('office-sheet-host'),cells=[...root.querySelectorAll('[data-cell]')],get=label=>root.querySelector('[data-cell="'+label+'"]')?.textContent;
+return !root.hidden&&!document.querySelector('[data-evidence-preview]')&&cells.length===45&&cells.slice(0,40).every(cell=>cell.textContent==='')&&get('A9')==={text}&&get('B9')==={url}&&get('C9')==={date}&&get('D9')===''&&get('E9')==='';
+}})()"#,
+        text = serde_json::to_string(&evidence.text).unwrap(),
+        url = serde_json::to_string(&evidence.url).unwrap(),
+        date = serde_json::to_string(date).unwrap()
+    )
+}
+
+fn sheet_expected(evidence: &Evidence, date: &str) -> serde_json::Value {
+    let blank = serde_json::json!({"kind":"text","value":""});
+    let mut rows = vec![vec![blank.clone(); 5]; 8];
+    rows.push(vec![
+        serde_json::json!({"kind":"text","value":evidence.text}),
+        serde_json::json!({"kind":"text","value":evidence.url}),
+        serde_json::json!({"kind":"text","value":date}),
+        blank.clone(),
+        blank,
+    ]);
+    serde_json::json!({"version":1,"rows":rows})
 }
 
 #[derive(Default)]
@@ -187,6 +278,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let token = std::env::var("LITERUST_OFFICE_TEST_TOKEN")?;
     let url = format!("http://127.0.0.1:{port}/{token}");
+    let other_url = format!("{url}/other");
     let path = root.join("fixture.literust-office");
     let rejected_path = root.join("rejected.pdf");
     let a4_path = root.join("fixture-print.pdf");
@@ -225,6 +317,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let page_probe = Arc::new(AtomicI8::new(0));
     let mut ordinary_pdf = None;
     let mut ordinary_started = false;
+    let mut other_id = None;
+    let mut capture_mode = CaptureAttempt::Stale;
+    let mut capture_source: Option<TranslationDocument> = None;
+    let mut capture_started = 0;
+    let mut capture_count = 0;
+    let mut captured_evidence: Option<Evidence> = None;
+    let captured_date = Arc::new(Mutex::new(None::<String>));
+    let mut sheet_dirty_signal = false;
+    let mut sheet_checked = false;
     let ordinary_busy = std::rc::Rc::new(std::cell::Cell::new(false));
     let started = Instant::now();
     let mut result: Result<(), Box<dyn std::error::Error>> =
@@ -232,7 +333,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     events.run_return(|event,_,flow| {
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(50));
-        if started.elapsed()>=Duration::from_secs(60) {
+        if started.elapsed()>=Duration::from_secs(80) {
             let _=writeln!(log,"FAIL: timed out at {stage:?}; request={:?}, ack={:?}, verified={}, pdf={:?}",job.request,job.ack,job.verified.is_some(),job.pdf);
             *flow=ControlFlow::Exit;
             return;
@@ -270,6 +371,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         if !matches!(stage,Stage::PrepareA4|Stage::PrepareLetter){return Err("Unexpected preview verification event".into());}
                         job.verified=Some(revision.clone());
                     }
+                    AppEvent::Ui(UiCommand::OfficeCaptureSelection) => {
+                        if stage!=Stage::CaptureAwait||capture_source.is_some()||browser.active_id()!=ordinary||browser.current_url()!=url||browser.panel.as_deref()!=Some("tools"){
+                            return Err("Unexpected fragment capture IPC or source".into());
+                        }
+                        capture_source=Some(browser.translation_document().ok_or("Ordinary capture has no live document identity")?);
+                        capture_started=super::unix_seconds();
+                    }
+                    AppEvent::Ui(UiCommand::OfficeSheetDirty{session,dirty:true}) => {
+                        if stage!=Stage::AfterAdd||capture_mode!=CaptureAttempt::Add||prepared_revision.as_ref().map(|v|v.session.as_str())!=Some(session.as_str()){
+                            return Err("Unexpected sheet dirty event or session".into());
+                        }
+                        sheet_dirty_signal=true;
+                    }
                     AppEvent::Ui(UiCommand::OfficeAck{request,dirty,sheet_dirty,..}) if job.request==Some(*request) => {
                         if *sheet_dirty || *dirty {return Err("Fixture document remained dirty after saved operation".into());}
                         job.ack=Some(true);
@@ -294,6 +408,58 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         _=>return Err("Unexpected Office output command".into())
                     };
                     browser.office_fixture_output(*request,expected.clone(),preview,target);
+                    return Ok(());
+                }
+                if let AppEvent::OfficeSelectionCaptured{request,document,evidence}=&event {
+                    if stage!=Stage::CaptureAwait||*request==0||capture_source.take()!=Some(*document)||browser.translation_document()!=Some(*document) {
+                        return Err("Fragment completion did not match actual originating document".into());
+                    }
+                    let evidence=evidence.as_ref().ok_or("Native capture returned no literal evidence")?;
+                    if evidence.text!=fixture.foreign||evidence.url!=url||evidence.unix_seconds<capture_started||evidence.unix_seconds>super::unix_seconds(){
+                        return Err("Native capture changed selection, address or capture time".into());
+                    }
+                    capture_count+=1;
+                    if capture_mode==CaptureAttempt::Stale{
+                        // Deliver the actual asynchronous completion only after
+                        // a real switch to another loaded ordinary document.
+                        // Keep Tools active so the document identity itself
+                        // (not merely the panel name) is tested.
+                        let other=other_id.ok_or("Unrelated fixture tab missing")?;
+                        select(&mut browser,other)?;
+                        browser.handle(UiCommand::AppearancePanel{open:true,name:Some("tools".into())});
+                        if browser.active_id()!=other||browser.current_url()!=other_url||browser.panel.as_deref()!=Some("tools")
+                            ||browser.translation_document().is_none_or(|current|current.tab!=other||current==*document){
+                            return Err("Stale test did not establish distinct live source in Tools".into());
+                        }
+                        dispatch_browser_event(&mut browser,event);
+                        if browser.active_id()!=other||browser.current_url()!=other_url{
+                            return Err("Stale fragment result switched to Office".into());
+                        }
+                        select(&mut browser,office_id.ok_or("Office tab missing")?)?;
+                        stage=Stage::StaleOffice;
+                    }else{
+                        captured_evidence=Some(evidence.clone());
+                        dispatch_browser_event(&mut browser,event);
+                        if browser.current_url()!=storage::OFFICE||Some(browser.active_id())!=office_id{
+                            return Err("Valid native capture did not open existing Office service".into());
+                        }
+                        stage=Stage::EvidenceOpen;
+                    }
+                    return Ok(());
+                }
+                if let AppEvent::Ui(UiCommand::OfficeSheetSave{expected,sheet,..})=&event{
+                    // Only inspect the real typed explicit Save Copy IPC.
+                    // Do NOT dispatch to a native picker or claim a write.
+                    if stage!=Stage::SheetInspect||prepared_revision.as_ref()!=Some(expected)||!sheet_dirty_signal||!browser.office.blocked(){
+                        return Err("Unexpected sheet save IPC".into());
+                    }
+                    let evidence=captured_evidence.as_ref().ok_or("Missing captured evidence")?;
+                    let date=captured_date.lock().map_err(|_|"Date probe unavailable")?.clone().ok_or("Missing verified UTC date")?;
+                    sheet.validate()?;
+                    if serde_json::to_value(sheet)?!=sheet_expected(evidence,&date){
+                        return Err("Captured row was not a literal typed 9×5 save payload".into());
+                    }
+                    sheet_checked=true;
                     return Ok(());
                 }
                 // No arbitrary/native file selection or physical dialog in the
@@ -401,7 +567,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Stage::OrdinaryExport if ordinary_pdf.is_some()=>{
                     if ordinary_pdf!=Some(true)||ordinary_busy.get()||!normal_path.is_file(){return Err("Ordinary output failed".into());}
                     writeln!(log,"PASS: real ordinary WebView exported separately using ordinary native PDF backend")?;
-                    stage=Stage::Complete;result=Ok(());*flow=ControlFlow::Exit;
+                    browser.new_tab(Some(&other_url));
+                    let other=browser.active_id();
+                    if other==ordinary||Some(other)==office_id{return Err("Could not create distinct ordinary source tab".into());}
+                    other_id=Some(other);
+                    stage=Stage::OtherLoad;
                 }
                 Stage::OrdinaryExport if ready(&browser)&&browser.active_id()==ordinary&&!ordinary_started=>{
                     let source=browser.print_source().ok_or("Ordinary print source missing on return")?;
@@ -410,6 +580,77 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         windows_platform::PdfOptions{header:"",footer:"",captions:false,backgrounds:false,layout:PdfLayout{paper:Paper::A4,landscape:false,scale_percent:100,margin_mm:15}},
                         ordinary_busy.clone(),browser.proxy.clone())?;
                     ordinary_started=true;
+                }
+                Stage::OtherLoad if other_id.is_some_and(|other|browser.active_id()==other&&browser.pages.get(&other).is_some_and(|page|!page.loading&&page.view.url().is_ok_and(|actual|actual==other_url)))=>{
+                    select(&mut browser,ordinary)?;
+                    stage=Stage::CaptureSelect;
+                }
+                Stage::CaptureSelect if browser.active_id()==ordinary&&ready(&browser)=>{
+                    eval(&browser.pages[&ordinary].view,&selection_script(&fixture.foreign),&page_probe)?;
+                    stage=Stage::CaptureSelected;
+                }
+                Stage::CaptureSelected if check(&page_probe)?=>{
+                    browser.toolbar.evaluate_script("window.openPanel('tools')")?;
+                    stage=Stage::CaptureTools;
+                }
+                Stage::CaptureTools if browser.panel.as_deref()==Some("tools")&&browser.translation_document().is_some_and(|d|d.tab==ordinary)=>{
+                    // Real trusted toolbar click invokes native selection capture.
+                    browser.toolbar.evaluate_script("document.getElementById('tool-office-fragment').click()")?;
+                    stage=Stage::CaptureAwait;
+                }
+                Stage::StaleOffice if browser.current_url()==storage::OFFICE=>{
+                    eval(&browser.toolbar,BLANK_SHEET,&toolbar_probe)?;
+                    stage=Stage::StaleProbe;
+                }
+                Stage::StaleProbe if check(&toolbar_probe)?=>{
+                    if browser.office.blocked()||sheet_dirty_signal{return Err("Stale completion dirtied the sheet".into());}
+                    writeln!(log,"PASS: actual delayed selection completion rejected after switching to unrelated loaded ordinary document; no preview or row")?;
+                    capture_mode=CaptureAttempt::Cancel;
+                    select(&mut browser,ordinary)?;
+                    stage=Stage::CaptureSelect;
+                }
+                Stage::EvidenceOpen if browser.current_url()==storage::OFFICE=>{
+                    evidence_probe(&browser.toolbar,captured_evidence.as_ref().ok_or("Captured evidence missing")?,&toolbar_probe,&captured_date)?;
+                    stage=Stage::EvidenceProbe;
+                }
+                Stage::EvidenceProbe if check(&toolbar_probe)?=>{
+                    if browser.office.blocked()||sheet_dirty_signal{return Err("Evidence preview changed sheet before Add".into());}
+                    match capture_mode{
+                        CaptureAttempt::Cancel=>{
+                            writeln!(log,"PASS: native fragment preview shows literal selection, exact source URL and UTC capture timestamp; grid unchanged")?;
+                            let script=format!("(()=>{{document.querySelector('[data-action=cancel-evidence]').click();return {BLANK_SHEET};}})()");
+                            eval(&browser.toolbar,&script,&toolbar_probe)?;
+                            stage=Stage::AfterCancel;
+                        }
+                        CaptureAttempt::Add=>{
+                            let evidence=captured_evidence.as_ref().ok_or("Captured evidence missing")?;
+                            let date=captured_date.lock().map_err(|_|"Date probe unavailable")?.clone().ok_or("Missing UTC date")?;
+                            let verify=added_sheet_script(evidence,&date);
+                            let script=format!("(()=>{{document.querySelector('[data-action=add-evidence]').click();return {verify};}})()");
+                            eval(&browser.toolbar,&script,&toolbar_probe)?;
+                            stage=Stage::AfterAdd;
+                        }
+                        CaptureAttempt::Stale=>return Err("Stale evidence reached preview".into())
+                    }
+                }
+                Stage::AfterCancel if check(&toolbar_probe)?=>{
+                    if browser.office.blocked()||sheet_dirty_signal{return Err("Cancel dirtied the sheet".into());}
+                    writeln!(log,"PASS: explicit Cancel discarded only fragment preview; all 40 sheet cells unchanged and clean")?;
+                    capture_mode=CaptureAttempt::Add;
+                    captured_evidence=None;
+                    select(&mut browser,ordinary)?;
+                    stage=Stage::CaptureSelect;
+                }
+                Stage::AfterAdd if check(&toolbar_probe)?&&sheet_dirty_signal=>{
+                    if !browser.office.blocked(){return Err("Native dirty sheet did not block data loss".into());}
+                    writeln!(log,"PASS: explicit Add appended one visible literal A9/B9/C9 row and actual native OfficeSheetDirty guarded unsaved sheet")?;
+                    browser.toolbar.evaluate_script("document.querySelector('#office-sheet-host [data-action=save-file]').click()")?;
+                    stage=Stage::SheetInspect;
+                }
+                Stage::SheetInspect if sheet_checked=>{
+                    if capture_count!=3||root.join("LiteRust-sheet.json").exists(){return Err("Unexpected number of captures or unrequested sheet write".into());}
+                    writeln!(log,"PASS: typed Save Copy IPC contains exactly one captured all-text row with original source and UTC date; intercepted before picker, no sheet write")?;
+                    stage=Stage::Complete;result=Ok(());*flow=ControlFlow::Exit;
                 }
                 _=>{}
             }

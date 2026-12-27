@@ -496,6 +496,26 @@ pub fn choose_office_document(
     )
 }
 
+pub fn choose_office_clean_text(view: &wry::WebView) -> windows::core::Result<Option<PathBuf>> {
+    choose_local_file(
+        view,
+        "LiteRust-clean.txt",
+        "Text (*.txt)\0*.txt\0\0",
+        windows::core::w!("txt"),
+        true,
+    )
+}
+
+pub fn choose_office_pdf(view: &wry::WebView) -> windows::core::Result<Option<PathBuf>> {
+    choose_local_file(
+        view,
+        "",
+        "PDF (*.pdf)\0*.pdf\0\0",
+        windows::core::w!("pdf"),
+        false,
+    )
+}
+
 pub fn choose_office_sheet(view: &wry::WebView) -> windows::core::Result<Option<PathBuf>> {
     choose_local_file(
         view,

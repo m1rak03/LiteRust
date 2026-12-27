@@ -391,6 +391,7 @@ body.split-active{--page-start:172px}
 }
 /* OFFICE_EDITOR_CSS */
 /* OFFICE_SHEETS_CSS */
+/* OFFICE_CLEAN_CSS */
 #office{padding:22px clamp(16px,4vw,40px) 40px;overflow:auto}
 #office-actions,#office-preview-actions{display:flex;flex-wrap:wrap;gap:8px}
 #office-status{display:block;margin:10px 0;color:var(--muted)}
@@ -400,6 +401,8 @@ body.split-active{--page-start:172px}
 #office-import-docx,#office-import-xlsx{display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;font:inherit;margin:8px 0}
 #office-layout input{width:80px}
 #office-preview-label{color:var(--muted)}
+#office-reader-controls:not([hidden]){display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-height:44px}
+#office-reader-status{color:var(--muted);overflow-wrap:anywhere;min-width:0}
 #office-preview-page{color:#171717;background:#fff;max-width:794px;margin:12px auto;padding:clamp(16px,5vw,56px);overflow-wrap:anywhere;white-space:pre-wrap;min-height:0}
 #office-preview-page h1.title{font-size:22pt}
 #office-preview-page table{border-collapse:collapse;table-layout:fixed;width:100%;margin:0 0 .6em}
@@ -676,7 +679,10 @@ body.split-active{--page-start:172px}
 <section id="office" class="hub-panel" hidden aria-labelledby="office-title">
   <div class="print-body"><div class="utility-heading"><h2 id="office-title">Офисный центр</h2>
     <button class="close-panel" aria-label="Закрыть" data-icon="close"></button>
-  </div><div id="office-host"></div></div>
+  </div><div id="office-reader-controls" hidden>
+      <button id="office-reader-close">Вернуться к редактору</button>
+      <output id="office-reader-status" role="status"></output>
+    </div><div id="office-host"></div></div>
 </section>
 <section id="print" class="hub-panel" hidden aria-labelledby="print-title">
   <div class="print-body">
@@ -725,6 +731,7 @@ body.split-active{--page-start:172px}
     </div>
     <nav class="tool-actions" aria-label="Действия со страницей">
       <button id="tool-office"><span data-icon="print"></span>Офисный центр</button>
+      <button id="tool-office-fragment"><span data-icon="globe"></span>Фрагмент в таблицу…</button>
       <button id="tool-print" data-tool="print"><span data-icon="print"></span>Печать / PDF</button>
       <button id="tool-find" data-tool="find"><span data-icon="search"></span>Поиск по странице</button>
       <button id="tool-save-page" data-tool="save"><span data-icon="downloads"></span>Сохранить страницу</button>
@@ -886,6 +893,7 @@ body.split-active{--page-start:172px}
 /* OFFICE_PRINT_SCRIPT */
 /* OFFICE_SHEETS_SCRIPT */
 /* OFFICE_FORMATS_SCRIPT */
+/* OFFICE_CLEAN_SCRIPT */
 /* OFFICE_HOST_SCRIPT */
 const tabsEl=document.getElementById('tabs');
 const address=document.getElementById('address');
@@ -1382,7 +1390,7 @@ function render(){
   document.getElementById('google-passwords').title='Google Password Manager — passwords.google.com';
 }
 window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');setText(b,maximized?'❐':'□');const label=maximized?'Восстановить окно':'Развернуть окно';if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);};
-window.browserUpdate=value=>{const previous=state;state=value;document.getElementById('tool-office').hidden=!!state.private_mode;
+window.browserUpdate=value=>{const previous=state;state=value;document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
   if(panelName==='print')updatePrintSource();
   if((Boolean(previous.vpn_enabled)!==Boolean(state.vpn_enabled)||(state.vpn_enabled&&previous.vpn_selected!==state.vpn_selected))&&!document.getElementById('vpn-import-dialog').hidden)setVpnImport(false,false);
   if(!sameTranslationDocument(previous.translation_document,state.translation_document))resetTranslation();
@@ -1669,14 +1677,22 @@ window.addEventListener('keydown',e=>{if(e.key==='Escape')menu.classList.remove(
 const appearance=document.getElementById('appearance');
 const serviceCommands={office:'show_office',settings:'show_settings',passwords:'show_passwords','about-page':'show_about',appearance:'show_appearance',accounts:'show_accounts','downloads-manager':'show_downloads','bookmarks-manager':'show_bookmarks'};
 function servicePanel(value){return value.service_panel||(value.settings_tab?'settings':null);}
-let panelName=null,officeHost=null;
+let panelName=null,officeHost=null,queuedOfficeEvidence=null;
 window.officeReply=data=>officeHost?.reply(data);
 window.officeExportChunkReply=data=>officeHost?.chunkReply(data);
+window.officeEvidenceQueue=data=>{if(officeHost)officeHost.receiveEvidence(data);else queuedOfficeEvidence=data;};
 window.officePrepareClose=()=>officeHost?.prepareClose()===true;
 window.officeUnfreeze=()=>officeHost?.unfreeze();
-window.officeReset=()=>{officeHost?.destroy();officeHost=null;};
+window.officeReaderUpdate=(open,status)=>{
+  const controls=document.getElementById('office-reader-controls'),host=document.getElementById('office-host'),output=document.getElementById('office-reader-status');
+  controls.hidden=!open;host.hidden=open;
+  const en=document.documentElement.lang==='en';
+  output.textContent=status==='navigated'?(en?'Local PDF':'Локальный PDF'):status==='failed'?(en?'Unable to open PDF':'Не удалось открыть PDF'):(en?'Loading local PDF…':'Загрузка локального PDF…');
+};
+document.getElementById('office-reader-close').onclick=()=>send('office_pdf_close');
+window.officeReset=()=>{officeHost?.destroy();officeHost=null;queuedOfficeEvidence=null;window.officeReaderUpdate(false,'loading');};
 window.officeRequestPreview=()=>officeHost?.requestPreview();
-function enterOffice(){if(!officeHost&&window.LiteRustOfficeHost&&!state.private_mode)officeHost=LiteRustOfficeHost.mount(document.getElementById('office-host'),{language:document.documentElement.lang,send,isActive:()=>servicePanel(state)==='office'});}
+function enterOffice(){if(!officeHost&&window.LiteRustOfficeHost&&!state.private_mode){officeHost=LiteRustOfficeHost.mount(document.getElementById('office-host'),{language:document.documentElement.lang,send,isActive:()=>servicePanel(state)==='office'});if(queuedOfficeEvidence){officeHost.receiveEvidence(queuedOfficeEvidence);queuedOfficeEvidence=null;}}}
 let printSource=null, printSourceChanged=false;
 function updatePrintSource(){
   if(printSource && printSource!==state.print_source)printSourceChanged=true;
@@ -2986,6 +3002,7 @@ document.getElementById('account-save').onclick=()=>{send('set_account_prompt',{
 document.getElementById('bg-save').onclick=()=>send('set_background_style',{value:{mode:Number(document.getElementById('bg-mode').value),color_a:parseInt(document.getElementById('bg-a').value.slice(1),16),color_b:parseInt(document.getElementById('bg-b').value.slice(1),16),angle:Number(document.getElementById('bg-angle').value)}});
 document.getElementById('tls-store').onclick=()=>send('open_certificates');
 document.getElementById('tool-office').onclick=()=>{if(!state.private_mode)window.openPanel('office');};
+document.getElementById('tool-office-fragment').onclick=()=>{if(!state.private_mode)send('office_capture_selection');};
 document.getElementById('tool-print').onclick=()=>window.openPanel('print');
 function updateSheet(){
   const paper=document.getElementById('pdf-paper').value;

@@ -16,6 +16,12 @@ use startup_trace::Phase as StartupPhase;
 #[cfg(windows)]
 mod office_browser_self_test;
 #[cfg(windows)]
+mod office_dialog_self_test;
+#[cfg(windows)]
+mod office_pdf_reader;
+#[cfg(windows)]
+mod office_pdf_reader_self_test;
+#[cfg(windows)]
 mod office_self_test;
 #[cfg(windows)]
 mod session_self_test;
@@ -197,6 +203,7 @@ enum UiCommand {
     DockReady,
     ShowTools,
     ShowOffice,
+    OfficeCaptureSelection,
     OfficeLoad {
         request: u32,
     },
@@ -234,11 +241,25 @@ enum UiCommand {
         #[serde(default)]
         save_as: bool,
     },
+    OfficePdfOpen {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+    },
+    OfficePdfClose,
     OfficeImportDocument {
         request: u32,
         expected: literust_browser::office_document::OfficeRevision,
         document: literust_browser::office_document::OfficeDocument,
         discard: bool,
+    },
+    OfficeCleanPreview {
+        session: String,
+        open: bool,
+    },
+    OfficeCleanExport {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        text: String,
     },
     OfficeExportBegin {
         request: u32,
@@ -496,6 +517,15 @@ enum AppEvent {
         command: UiCommand,
     },
     Ui(UiCommand),
+    #[cfg(windows)]
+    OfficePdfReaderStatus {
+        id: u64,
+        status: office_pdf_reader::ReaderStatus,
+    },
+    #[cfg(windows)]
+    OfficePdfReaderTimeout {
+        id: u64,
+    },
     OfficeCloseChecked {
         session: String,
         tab: Option<u64>,
@@ -506,6 +536,11 @@ enum AppEvent {
     ProfilesScanned {
         revision: u64,
         result: std::io::Result<(Catalog, ProfileDetails)>,
+    },
+    OfficeSelectionCaptured {
+        request: u64,
+        document: TranslationDocument,
+        evidence: Option<literust_browser::office_capture::Evidence>,
     },
     TranslationSelected {
         document: TranslationDocument,
@@ -3090,12 +3125,25 @@ impl Browser {
                 document,
                 save_as,
             } => self.office_save(request, expected, document, save_as),
+            UiCommand::OfficeCaptureSelection => self.office_capture_selection(),
+            UiCommand::OfficePdfOpen { request, expected } => {
+                self.office_pdf_open(request, expected)
+            }
+            UiCommand::OfficePdfClose => self.office_pdf_close(),
             UiCommand::OfficeImportDocument {
                 request,
                 expected,
                 document,
                 discard,
             } => self.office_import_document(request, expected, document, discard),
+            UiCommand::OfficeCleanPreview { session, open } => {
+                self.office_clean_preview(session, open)
+            }
+            UiCommand::OfficeCleanExport {
+                request,
+                expected,
+                text,
+            } => self.office_clean_export(request, expected, text),
             UiCommand::OfficeExportBegin {
                 request,
                 expected,
@@ -3471,9 +3519,16 @@ impl Browser {
             UiCommand::SavePage => self.save_page(),
             UiCommand::PrintPage => {
                 if self.current_url() == storage::OFFICE {
-                    let _ = self
-                        .toolbar
-                        .evaluate_script("window.officeRequestPreview?.();");
+                    if self.office.pdf_reader_open() {
+                        self.notice(self.ui_language.pick(
+                            "Закройте просмотр PDF перед печатью документа редактора.",
+                            "Close the PDF reader before printing the editor document.",
+                        ));
+                    } else {
+                        let _ = self
+                            .toolbar
+                            .evaluate_script("window.officeRequestPreview?.();");
+                    }
                 } else {
                     self.print_page();
                 }
@@ -4381,6 +4436,7 @@ impl Browser {
             } else {
                 &self.dock
             });
+            self.office_reader_resize();
         }
     }
 }
@@ -4566,6 +4622,9 @@ fn main() {
                 "split-private" => session_self_test::split(true),
                 "office" => office_self_test::run(),
                 "office-browser" => office_browser_self_test::run(),
+                "office-pdf-reader" => office_pdf_reader_self_test::run(),
+                "office-dialog-files" => office_dialog_self_test::files(),
+                "office-dialog-print" => office_dialog_self_test::print(),
                 "tab-load" => tab_load_benchmark::run(),
                 phase => session_self_test::run(phase),
             };
@@ -5273,6 +5332,10 @@ fn create_browser(
                         include_str!("../ui/office-sheets.css"),
                     )
                     .replace(
+                        "/* OFFICE_CLEAN_CSS */",
+                        include_str!("../ui/office-clean-export.css"),
+                    )
+                    .replace(
                         "/* OFFICE_EDITOR_SCRIPT */",
                         include_str!("../ui/office-editor.js"),
                     )
@@ -5287,6 +5350,10 @@ fn create_browser(
                     .replace(
                         "/* OFFICE_FORMATS_SCRIPT */",
                         include_str!("../ui/office-formats.js"),
+                    )
+                    .replace(
+                        "/* OFFICE_CLEAN_SCRIPT */",
+                        include_str!("../ui/office-clean-export.js"),
                     )
                     .replace(
                         "/* OFFICE_HOST_SCRIPT */",
@@ -5468,6 +5535,10 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
     match event {
         #[cfg(windows)]
         AppEvent::ExternalUrl(url) => browser.new_tab(Some(&url)),
+        #[cfg(windows)]
+        AppEvent::OfficePdfReaderStatus { id, status } => browser.office_reader_status(id, status),
+        #[cfg(windows)]
+        AppEvent::OfficePdfReaderTimeout { id } => browser.office_reader_timeout(id),
         AppEvent::OfficeCloseChecked {
             session,
             tab,
@@ -5521,6 +5592,11 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
+        AppEvent::OfficeSelectionCaptured {
+            request,
+            document,
+            evidence,
+        } => browser.office_selection_captured(request, document, evidence),
         AppEvent::TranslationSelected {
             document,
             request,

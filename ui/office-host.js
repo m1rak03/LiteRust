@@ -5,7 +5,7 @@
   function mount(container,{language='ru',send,isActive=()=>true}) {
     const d=container.ownerDocument, w=d.defaultView, en=language==='en';
     const t=(ru,eng)=>en?eng:ru;
-    let request=0, pending=null, revision=null, preview=null, editor=null, saveAs=false, dialogOpen=false, importing=null, alive=true;
+    let request=0, pending=null, revision=null, preview=null, editor=null, saveAs=false, dialogOpen=false, importing=null, alive=true, evidenceView=null, pendingEvidence=null, cleanView=null;
     const el=(tag,parent,text,id)=>{const node=d.createElement(tag);if(id)node.id=id;if(text)node.textContent=text;parent.append(node);return node;};
     const btn=(parent,id,label,handler)=>{const b=el('button',parent,label,id);b.type='button';b.onclick=handler;return b;};
     const root=el('div',container,null,'office-workbench');
@@ -13,6 +13,7 @@
     const newBtn=btn(actions,'office-new',t('Новый документ','New document'),()=>change('office_new'));
     const openBtn=btn(actions,'office-open',t('Открыть документ','Open document'),()=>change('office_open'));
     const saveAsBtn=btn(actions,'office-save-as',t('Сохранить как…','Save as…'),()=>{if(pending||!revision)return;saveAs=true;editorHost.querySelector('[data-office-action=save]').click();saveAs=false;});
+    btn(actions,'office-read-pdf',t('Открыть PDF для просмотра','Open PDF reader'),()=>{if(revision)sendRequest('office_pdf_open',{expected:revision});});
     const docs=btn(actions,'office-documents',t('Документы','Documents'),()=>show(false));
     const sheets=btn(actions,'office-sheets',t('Таблицы','Sheets'),()=>show(true));
     const retryBtn=btn(actions,'office-retry',t('Повторить подключение','Retry loading'),()=>{if(!pending&&!revision)sendRequest('office_load');});retryBtn.hidden=true;
@@ -26,7 +27,7 @@
     const margins=el('input',marginLabel,null,'office-margins');margins.type='number';margins.min='0';margins.max='40';margins.step='1';margins.value='15';margins.required=true;margins.addEventListener('input',layoutChanged);
     function layout(){if(!margins.checkValidity()||!Number.isInteger(margins.valueAsNumber))return null;return {paper:paper.value,orientation:orientation.value,margins:margins.valueAsNumber};}
     function layoutChanged(){if(dialogOpen)return;if(preview)invalidate();message('Параметры листа изменились. Создайте новый предпросмотр.','Page settings changed. Prepare a new preview.');}
-    const sheetHost=el('section',root,null,'office-sheet-host');sheetHost.hidden=true;
+    const sheetHost=el('section',root,null,'office-sheet-host');sheetHost.hidden=true;const evidenceHost=el('div',sheetHost,null,'office-evidence-host');
     const previewHost=el('section',docHost,null,'office-preview');previewHost.hidden=true;
     el('h2',previewHost,t('Предпросмотр содержимого','Content preview'));const previewLabel=el('p',previewHost,null,'office-preview-label');
     const previewPage=el('div',previewHost,null,'office-preview-page');
@@ -37,7 +38,7 @@
     const editorHost=el('div',docHost,null,'office-editor-host');
     docHost.insertBefore(editorHost,previewHost);
     function message(ru,eng){status.textContent=t(ru,eng)}
-    function busy(){newBtn.disabled=openBtn.disabled=saveAsBtn.disabled=!!pending||dialogOpen||!!importing;pdf.disabled=print.disabled=!!pending||dialogOpen||!!importing||!preview;editorHost.inert=!revision||dialogOpen||!!importing||!!pending?.unlock||pending?.action==='office_load';sheetHost.inert=!revision||dialogOpen||!!importing;retryBtn.hidden=!!revision||!!pending;paper.disabled=orientation.disabled=margins.disabled=dialogOpen;}
+    function busy(){newBtn.disabled=openBtn.disabled=saveAsBtn.disabled=!!pending||dialogOpen||!!importing||!!cleanView;pdf.disabled=print.disabled=!!pending||dialogOpen||!!importing||!preview;editorHost.inert=!revision||dialogOpen||!!importing||!!cleanView||!!pending?.unlock||pending?.action==='office_load';sheetHost.inert=!revision||dialogOpen||!!importing;retryBtn.hidden=!!revision||!!pending;paper.disabled=orientation.disabled=margins.disabled=dialogOpen;}
     function sendRequest(action,extra={},job={}) {
       if(pending||dialogOpen||importing||!alive)return false;
       const id=++request;pending={id,action,...job};busy();
@@ -54,14 +55,36 @@
       editorHost.inert=true;sendRequest(action,{expected:revision,discard},{unlock:true});
     }
     editor=w.LiteRustOfficeEditor.mount(editorHost,{language,onDirtyChange:dirty,onSave(doc,ack){
-      if(!revision||!sendRequest('office_save',{expected:revision,document:doc,save_as:saveAs},{ack}))return false;
+      if(!revision||cleanView||!sendRequest('office_save',{expected:revision,document:doc,save_as:saveAs},{ack}))return false;
     },onPreview(doc){
-      if(!revision)return;const settings=layout();if(!settings){margins.reportValidity();return;}
+      if(!revision||cleanView)return;const settings=layout();if(!settings){margins.reportValidity();return;}
       invalidate();sendRequest('office_prepare',{expected:revision,document:doc,layout:settings},{doc:structuredClone(doc),layout:settings});
     }});
     editorHost.inert=true;
     let sheetDirty=false;
     btn(sheetHost,'office-export-xlsx',t('Экспорт XLSX · значения как текст','Export XLSX · values as text'),()=>{try{const grid=w.LiteRustOfficeSheets.calculate(sheet.getSheet()).map(row=>row.map(value=>String(value??'')));exportBytes('xlsx',w.LiteRustOfficeFormats.exportXlsx(grid));}catch{message('Не удалось подготовить XLSX.','Unable to prepare XLSX.');}});
+    const cleanButton=btn(docHost,'office-clean-export',t('Чистый экспорт…','Clean export…'),()=>openCleanExport());
+    const cleanHost=el('section',docHost,null,'office-clean-host');cleanHost.hidden=true;
+    function openCleanExport(){
+      if(!revision||pending||importing||dialogOpen||!isActive()||!w.LiteRustOfficeCleanExport)return;
+      if(cleanView){cleanHost.scrollIntoView({block:'nearest'});return;}
+      try{
+        cleanHost.hidden=false;
+        const cleanBase=structuredClone(revision);
+        cleanView=w.LiteRustOfficeCleanExport.mount(cleanHost,{language,document:structuredClone(editor.getDocument()),
+          onExport(text){return new Promise(resolve=>{
+            if(!revision||!isActive()||JSON.stringify(revision)!==JSON.stringify(cleanBase)){resolve(false);return;}
+            // A 512 KiB preview can expand during JSON escaping. Never send
+            // an envelope the native IPC bridge would drop without an ACK.
+            const wire=JSON.stringify({action:'office_clean_export',request:request+1,expected:cleanBase,text});
+            if(new w.TextEncoder().encode(wire).length>2100000){resolve(false);return;}
+            if(!sendRequest('office_clean_export',{expected:cleanBase,text},{cleanAck:resolve}))resolve(false);
+          });},
+          onCancel(){cleanView?.destroy();cleanView=null;cleanHost.replaceChildren();cleanHost.hidden=true;if(revision)send('office_clean_preview',{session:revision.session,open:false});busy();}
+        });
+        send('office_clean_preview',{session:revision.session,open:true});busy();
+      }catch{cleanHost.hidden=true;cleanHost.replaceChildren();cleanView=null;message('Не удалось подготовить копию.','Unable to prepare a clean copy.');}
+    }
     btn(docHost,'office-export-docx',t('Экспорт DOCX','Export DOCX'),async()=>{
       if(!alive||!revision||pending||dialogOpen||importing||!isActive())return;
       const snapshot=structuredClone(editor.getDocument());
@@ -132,6 +155,23 @@
     const sheet=w.LiteRustOfficeSheets.mount(sheetHost,{language,onDirtyChange(value){sheetDirty=value;if(revision)send('office_sheet_dirty',{session:revision.session,dirty:value});},onSave(snapshot,ack){
       if(!revision||!sendRequest('office_sheet_save',{expected:revision,sheet:snapshot},{sheetAck:ack}))return false;
     }});
+    function receiveEvidence(data){
+      if(!alive||!data)return false;
+      if(!revision||pending){pendingEvidence=data;return true;}
+      if(importing||dialogOpen||!isActive())return false;
+      try{
+        const date=new w.Date(data.unix_seconds*1000).toISOString();
+        const evidence={text:data.text,url:data.url,date};
+        evidenceView?.destroy();evidenceHost.replaceChildren();
+        evidenceView=w.LiteRustOfficeSheets.mountEvidencePreview(evidenceHost,{language,evidence,onAdd(value){
+          if(!alive||pending||importing||dialogOpen||!isActive())return false;
+          const next=w.LiteRustOfficeSheets.appendEvidence(sheet.getSheet(),value);
+          if(!sheet.setSheet(next,{force:true,unsaved:true}))return false;
+          evidenceView=null;message('Фрагмент добавлен. Сохраните локальную таблицу.','Selection added. Save a local sheet copy.');return true;
+        },onCancel(){evidenceView=null;}});
+        show(true);return true;
+      }catch{message('Не удалось подготовить фрагмент.','Unable to prepare selection.');return false;}
+    }
     // Host export uses explicit click. Native export delivery is a later gate;
     // do not silently mark a spreadsheet saved merely on blob-download request.
     show(false);
@@ -157,7 +197,8 @@
       if(job.unlock||job.action==='office_load')editorHost.inert=false;
       if(job.ack){job.ack(data.ok===true);dirty(editor.isDirty());}
       if(job.sheetAck)job.sheetAck(data.ok===true);
-      function finish(){busy();send('office_ack',{request:job.id,session:revision?.session??null,dirty:editor.isDirty(),sheet_dirty:sheet.isDirty()});}
+      if(job.cleanAck)job.cleanAck(data.ok===true);
+      function finish(){busy();send('office_ack',{request:job.id,session:revision?.session??null,dirty:editor.isDirty(),sheet_dirty:sheet.isDirty()});if(pendingEvidence&&revision){const evidence=pendingEvidence;pendingEvidence=null;receiveEvidence(evidence);}}
       if(data.ok!==true){if(data.status==='choose_new_name')message('Файл существует или изменён. Выберите новое имя через «Сохранить как…».','File exists or changed. Choose a new name using Save as.');else message('Операция не выполнена. Правки сохранены в редакторе.','Operation not completed. Edits remain in the editor.');finish();return false;}
       if(['office_load','office_new','office_open','office_import_document'].includes(job.action)){
         const unsaved=job.action==='office_import_document';
@@ -181,12 +222,14 @@
       }else if(data.status==='dialog'){dialogOpen=true;dialogDone.hidden=false;message('Системный диалог запрошен. После закрытия подтвердите возврат.','System dialog requested. Confirm when it is closed.');}
       else if(data.status==='pdf')message('PDF сохранён.','PDF saved.');
       else if(data.status==='export_saved')message('Файл сохранён.','File saved.');
+      else if(data.status==='clean_saved')message('Чистая копия сохранена.','Clean copy saved.');
+      else if(data.status==='reader_loading')message('Открывается локальный PDF.','Opening local PDF.');
       else if(job.action==='office_import_document')message('Документ импортирован. Сохраните локальную копию.','Document imported. Save a local copy.');
       else message('Готово.','Ready.');
       finish();return true;
     }
     sendRequest('office_load');
-    return {reply,chunkReply,requestPreview:()=>editor.requestPreview(),isDirty:()=>editor.isDirty()||sheet.isDirty()||!!pending||!!importing||dialogOpen,prepareClose(){if(editor.isDirty()||sheet.isDirty()||pending||importing||dialogOpen)return false;root.inert=true;return true;},unfreeze(){root.inert=false;},destroy(){alive=false;importing=null;editor.destroy();sheet.destroy();root.remove();}};
+    return {reply,chunkReply,receiveEvidence,requestPreview:()=>editor.requestPreview(),isDirty:()=>editor.isDirty()||sheet.isDirty()||!!pending||!!importing||!!cleanView||dialogOpen,prepareClose(){if(editor.isDirty()||sheet.isDirty()||pending||importing||cleanView||dialogOpen)return false;root.inert=true;return true;},unfreeze(){root.inert=false;},destroy(){alive=false;importing=null;pendingEvidence=null;evidenceView?.destroy();cleanView?.destroy();editor.destroy();sheet.destroy();root.remove();}};
   }
   window.LiteRustOfficeHost=Object.freeze({mount});
 })();

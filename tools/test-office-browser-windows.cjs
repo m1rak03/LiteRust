@@ -21,10 +21,10 @@ async function run(){
   const token=randomBytes(16).toString('hex');
   let child,hits=0;
   const server=http.createServer((request,response)=>{
-    if(request.url!=='/'+token){response.writeHead(404).end();return;}
+    if(request.url!=='/'+token&&request.url!=='/'+token+'/other'){response.writeHead(404).end();return;}
     hits++;
     // The version-controlled fixture contains only a fixed plain-text marker.
-    const marker=fixture.foreign.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const marker=(request.url.endsWith('/other')?fixture.otherWindow:fixture.foreign).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
     response.end('<!doctype html><meta charset=utf-8><title>Ordinary Office fixture</title><main>'+marker+'</main>');
   });
@@ -37,7 +37,7 @@ async function run(){
       stdio:['ignore','ignore','pipe'],windowsHide:true
     });
     let stderr='';child.stderr.on('data',data=>{stderr+=data;});
-    const timeout=setTimeout(()=>child.kill(),100000);
+    const timeout=setTimeout(()=>child.kill(),120000);
     const [code]=await once(child,'close').finally(()=>clearTimeout(timeout));
     const log=path.join(root,'results.log');
     const report=fs.existsSync(log)?fs.readFileSync(log,'utf8'):'No Office Browser test log';
@@ -49,6 +49,11 @@ async function run(){
       'PASS: actual Office native PDF completion and acknowledgement',
       'PASS: changed page layout invalidated old preview; Office Print shortcut prepared Letter landscape',
       'PASS: real ordinary WebView exported separately',
+      'PASS: actual delayed selection completion rejected after switching to unrelated loaded ordinary document',
+      'PASS: native fragment preview shows literal selection, exact source URL and UTC capture timestamp',
+      'PASS: explicit Cancel discarded only fragment preview',
+      'PASS: explicit Add appended one visible literal A9/B9/C9 row and actual native OfficeSheetDirty',
+      'PASS: typed Save Copy IPC contains exactly one captured all-text row',
     ]) assert.ok(report.includes(marker),marker+' missing');
     console.log(report.trim());
     const a4=path.join(root,'fixture-print.pdf');

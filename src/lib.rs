@@ -52,3 +52,7 @@ pub mod office_sheet;
 pub mod office_export;
 
 pub mod office_image;
+
+pub mod office_capture;
+
+pub mod office_clean_export;

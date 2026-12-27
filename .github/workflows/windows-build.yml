@@ -71,6 +71,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native Office fixture failed' }
           node tools/test-office-browser-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Integrated Browser Office fixture failed' }
+          node tools/test-office-pdf-reader-windows.cjs (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Local PDF renderer isolation fixture failed' }
+      - name: Native owned Office file picker cancellations
+        shell: pwsh
+        run: |
+          node tools/test-office-dialog-cancel-windows.cjs (Resolve-Path target/release/literust-browser.exe) files
+          if ($LASTEXITCODE -ne 0) { throw 'Native file dialog cancellation not verified' }
+      - name: Native owned system print dialog cancellation (never submit print)
+        shell: pwsh
+        run: |
+          node tools/test-office-dialog-cancel-windows.cjs (Resolve-Path target/release/literust-browser.exe) print
+          if ($LASTEXITCODE -ne 0) { throw 'System print dialog cancellation not verified' }
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: LiteRust-Windows-unverified-runtime
@@ -148,6 +161,9 @@ jobs:
       - run: node tools/test-office-formats.cjs --readers --browser
       - run: node tools/test-office-transfer.cjs
       - run: node tools/test-office-import-host.cjs
+      - run: node tools/test-office-evidence-host.cjs
+      - run: node tools/test-office-clean-export.cjs
+      - run: node tools/test-office-clean-host.cjs
       - run: node tools/test-office-print-native-layout.cjs
       - run: node tools/test-office-print-tables.cjs
       - run: node tools/test-office-print-images.cjs

@@ -66,6 +66,34 @@ test('long identifier is never silently rounded into a different integer',()=>{
  const s=S.importCSV('9007199254740993,9007199254740991');assert.deepEqual(s.rows[0],[text('9007199254740993'),number('9007199254740991')]);
  assert.deepEqual(S.calculate(s)[0],['9007199254740993',9007199254740991]);
 });
+const evidence={text:'=SUM(A1:B1)\r\n<img src="https://example.invalid/image">  ',url:'https://example.org/page?q=%D1%82#part',date:'2026-12-27T16:00:00.123Z'};
+test('evidence appends literal exact quote, source and date; occupied cells stay intact',()=>{
+ const old={version:1,rows:[[text('Материал'),number(7),formula('B1+1'),text('D'),text('E')]]};
+ const before=JSON.stringify(old),next=S.appendEvidence(old,evidence);
+ assert.equal(JSON.stringify(old),before);assert.notEqual(next,old);assert.deepEqual(next.rows[0],old.rows[0]);
+ assert.deepEqual(next.rows[1],[text(evidence.text),text(evidence.url),text(evidence.date),text(''),text('')]);
+ assert.deepEqual(S.calculate(next)[1],[evidence.text,evidence.url,evidence.date,'','']);
+ assert.equal(S.appendEvidence(old,{...evidence,text:'  '+evidence.text}).rows[1][0].value,'  '+evidence.text);
+});
+test('evidence safely extends narrow sheets and refuses overflow without mutation',()=>{
+ const narrow={version:1,rows:[[text('Keep')],[number(42)]]};
+ const added=S.appendEvidence(narrow,evidence);assert.deepEqual(added.rows,[[text('Keep'),text(''),text('')],[number(42),text(''),text('')],[text(evidence.text),text(evidence.url),text(evidence.date)]]);
+ const full=S.createSheet(S.LIMIT.rows,3),before=JSON.stringify(full);
+ assert.throws(()=>S.appendEvidence(full,evidence),/bounds/);assert.equal(JSON.stringify(full),before);
+ const byteFull=S.createSheet(6,26);let n=128;for(const row of byteFull.rows)for(const cell of row)if(n-->0)cell.value='X'.repeat(2048);
+ assert.doesNotThrow(()=>S.validateSheet(byteFull));const old=JSON.stringify(byteFull);assert.throws(()=>S.appendEvidence(byteFull,evidence),/bounds/);assert.equal(JSON.stringify(byteFull),old);
+ const maximum={text:'Я'.repeat(S.LIMIT.cell),url:'https://x.example/',date:'2026-12-27'};
+ assert.equal(S.appendEvidence(narrow,maximum).rows[2][0].value,maximum.text);
+ assert.throws(()=>S.appendEvidence(narrow,{...maximum,text:maximum.text+'x'}));assert.deepEqual(narrow.rows,[[text('Keep')],[number(42)]]);
+});
+test('evidence accepts valid web source and calendar dates, rejects malformed metadata',()=>{
+ const sh=S.createSheet(1,1);
+ for(const bad of ['', '  \r\n', 'a\0b', 'bad\ud800'])assert.throws(()=>S.appendEvidence(sh,{...evidence,text:bad}));
+ for(const url of ['javascript:alert(1)','file:///tmp/file','http:example.org','//example.org','https://user:password@example.org','https://x.example/a\n','https://x.example/\\invalid','https://','https:///example.org','https://@example.org','https://x.example/ space'])assert.throws(()=>S.appendEvidence(sh,{...evidence,url}));
+ for(const date of ['2026-02-30','2026-13-01','2026-12-27T25:00:00Z','2026-12-27T00:00:00+03:00','2026-12-27T24:00:00Z','not a date'])assert.throws(()=>S.appendEvidence(sh,{...evidence,date}));
+ assert.equal(S.appendEvidence(sh,{...evidence,date:'2024-02-29'}).rows[1][2].value,'2024-02-29');
+ assert.equal(S.appendEvidence(sh,{...evidence,date:'2026-12-27T00:01:02Z'}).rows[1][2].value,'2026-12-27T00:01:02Z');
+});
 async function browser(){
  const {chromium}=require('playwright');
  const b=await chromium.launch({headless:true,...(process.env.LITERUST_CHROMIUM?{executablePath:process.env.LITERUST_CHROMIUM}:{})});
@@ -228,6 +256,61 @@ async function browser(){
    assert.equal(await page.evaluate(next=>inst.setSheet(next),imported),true);assert.equal(await page.evaluate(()=>inst.isDirty()),false);
    assert.deepEqual(await page.evaluate(()=>changes.slice()),[imported,newer]);assert.equal(downloads,0);
    console.log('PASS explicit host XLSX values-as-text import dirty, replacement guard, failed/stale/exact native ack and clean load default');++passed;
+   await context.close();
+  }
+  {
+   const context=await b.newContext({viewport:{width:340,height:760},offline:true}),page=await context.newPage();
+   const remotes=[],errors=[];page.on('request',r=>{if(/^https?:/.test(r.url()))remotes.push(r.url())});page.on('pageerror',e=>errors.push(e.message));
+   await page.setContent('<aside id="preview"></aside><main id="s"></main>');
+   await page.addStyleTag({path:'ui/office-sheets.css'});await page.addScriptTag({path:'ui/office-sheets.js'});
+   await page.evaluate(({saved,evidence})=>{
+     window.dirty=[];window.adds=[];window.cancels=0;window.saves=0;
+     const S=LiteRustOfficeSheets;window.inst=S.mount(document.getElementById('s'),{language:'en',sheet:saved,onDirtyChange:v=>dirty.push(v),onSave:()=>saves++});
+     window.openPreview=()=>S.mountEvidencePreview(document.getElementById('preview'),{
+       language:'en',evidence,onCancel:()=>cancels++,onAdd:quote=>{
+         adds.push({frozen:Object.isFrozen(quote),quote});
+         return inst.setSheet(S.appendEvidence(inst.getSheet(),quote),{force:true,unsaved:true});
+       }});
+     window.card=openPreview();
+   },{saved,evidence});
+   const panel=page.locator('[data-evidence-preview]'), cell=id=>page.locator('[data-cell="'+id+'"]');
+   const add=panel.getByRole('button',{name:'Add to sheet'}),cancel=panel.getByRole('button',{name:'Cancel'});
+   assert.equal(await panel.locator('[data-evidence-field="text"]').textContent(),evidence.text);
+   assert.equal(await panel.locator('[data-evidence-field="url"]').textContent(),evidence.url);
+   assert.equal(await panel.locator('[data-evidence-field="date"]').textContent(),evidence.date);
+   assert.equal(await panel.locator('img,a,script').count(),0);assert.deepEqual(await page.evaluate(()=>dirty),[false]);
+   await page.evaluate(()=>{window.staleAdd=document.querySelector('[data-action="add-evidence"]')});
+   await cancel.click();assert.equal(await panel.count(),0);assert.equal(await page.evaluate(()=>cancels),1);
+   await page.evaluate(()=>staleAdd.click());assert.deepEqual(await page.evaluate(()=>adds),[]);
+   assert.deepEqual(await page.evaluate(()=>inst.getSheet()),saved);assert.deepEqual(await page.evaluate(()=>adds),[]);
+   // Changes made while preview is open are not overwritten: callback appends to the current sheet.
+   await page.evaluate(()=>window.card=openPreview());await cell('A1').focus();await page.keyboard.press('F2');await page.locator('[data-action="edit"]').fill('Свежая работа');
+   await add.click();assert.equal(await panel.count(),0);assert.equal(await page.evaluate(()=>inst.isDirty()),true);
+   const actual=await page.evaluate(()=>inst.getSheet());assert.deepEqual(actual.rows[0],[text('Свежая работа'),number(7),number(8)]);
+   assert.deepEqual(actual.rows[2],[text(evidence.text),text(evidence.url),text(evidence.date)]);
+   assert.equal(await page.evaluate(()=>saves),0);assert.deepEqual(await page.evaluate(()=>adds),[{frozen:true,quote:evidence}]);
+   // Replaying a destroyed preview does not add another row; full-sheet error retains preview and all cells.
+   await page.evaluate(()=>{card.destroy();inst.setSheet(LiteRustOfficeSheets.createSheet(128,3),{force:true});window.card=openPreview()});
+   const before=await page.evaluate(()=>inst.getSheet());await add.click();
+   assert.equal(await panel.count(),1);assert.match(await panel.getByRole('status').innerText(),/could not add/i);
+   assert.deepEqual(await page.evaluate(()=>inst.getSheet()),before);assert.equal(await page.evaluate(()=>inst.isDirty()),false);
+   await cancel.click();assert.equal(await panel.count(),0);assert.equal(await page.evaluate(()=>cancels),2);
+   // Invalid pending editor data also blocks Add without consuming the draft.
+   await page.evaluate(()=>{inst.setSheet(LiteRustOfficeSheets.createSheet(1,1),{force:true});window.card=openPreview()});
+   await cell('A1').focus();await page.keyboard.press('F2');await page.locator('[data-action="kind"]').selectOption('formula');
+   await page.locator('[data-action="edit"]').fill('не формула');
+   await add.click();assert.equal(await panel.count(),1);assert.equal(await page.locator('[data-action="edit"]').inputValue(),'не формула');assert.equal(await page.evaluate(()=>inst.isDirty()),true);
+   await cancel.click();assert.equal(await page.locator('[data-action="edit"]').inputValue(),'не формула');
+   // RU labels, literal very long URL, no overflow or action on mount.
+   await page.evaluate(()=>{window.card=LiteRustOfficeSheets.mountEvidencePreview(document.getElementById('preview'),{
+       language:'ru',evidence:{text:'Цитата',url:'https://example.org/'+'x'.repeat(1900),date:'2026-12-27'},onAdd:()=>{throw new Error('must not add on mount')}
+   })});assert.equal(await panel.getByRole('button',{name:'Добавить в таблицу'}).count(),1);
+   assert.equal((await panel.locator('[data-evidence-field="url"]').textContent()).length,1920);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   await panel.getByRole('button',{name:'Отмена'}).click();
+
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.deepEqual(remotes,[]);assert.deepEqual(errors,[]);
+   console.log('PASS evidence preview explicit add/cancel, live current draft preservation, full-sheet error, literal text, no network/overflow');++passed;
    await context.close();
   }
  }finally{await b.close()}

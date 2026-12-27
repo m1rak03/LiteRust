@@ -21,11 +21,17 @@ pub(super) struct State {
     path: Option<PathBuf>,
     dirty: bool,
     sheet_dirty: bool,
+    clean_preview: bool,
     pending: Option<u32>,
     dialog_open: bool,
     close_probe: Option<Option<u64>>,
+    capture_request: Option<u64>,
     close_allow: Option<Option<u64>>,
     export: Option<literust_browser::office_export::ExportTransfer>,
+    #[cfg(windows)]
+    reader: Option<super::office_pdf_reader::PdfReader>,
+    #[cfg(windows)]
+    reader_id: Option<u64>,
     #[cfg(windows)]
     preview: Option<Preview>,
 }
@@ -42,9 +48,20 @@ struct Preview {
 }
 
 impl State {
+    pub(super) fn pdf_reader_open(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.reader.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
     pub(super) fn blocked(&self) -> bool {
         self.dirty
             || self.sheet_dirty
+            || self.clean_preview
             || self.pending.is_some()
             || self.dialog_open
             || self.print_busy()
@@ -227,6 +244,7 @@ impl Browser {
         }
         if !self.office_access()
             || !self.office.current(&expected)
+            || self.office.clean_preview
             || self.office.dialog_open
             || self.office.print_busy()
             || (self.office.dirty && !discard)
@@ -279,6 +297,7 @@ impl Browser {
         }
         if !self.office_access()
             || !self.office.current(&expected)
+            || self.office.clean_preview
             || self.office.dialog_open
             || self.office.print_busy()
         {
@@ -335,6 +354,226 @@ impl Browser {
             },
         );
     }
+    pub(super) fn office_capture_selection(&mut self) {
+        if self.private_mode
+            || self.panel.as_deref() != Some("tools")
+            || self.office.pending.is_some()
+            || self.office.dialog_open
+            || self.office.print_busy()
+            || self.office.pdf_reader_open()
+        {
+            self.notice(self.ui_language.pick(
+                "Откройте обычную страницу и завершите операции в офисном центре.",
+                "Open an ordinary page and finish pending Office operations.",
+            ));
+            return;
+        }
+        let Some(document) = self.translation_document() else {
+            self.notice(self.ui_language.pick(
+                "Выделите фрагмент на открытой странице.",
+                "Select text on an open page.",
+            ));
+            return;
+        };
+        let url = self.current_url().to_owned();
+        let request = super::next_print_window_instance();
+        self.office.capture_request = Some(request);
+        let proxy = self.proxy.clone();
+        let now = super::unix_seconds();
+        let script = r"(()=>{const s=window.getSelection()?.toString()||'';return s.length<=2048 ? s : null;})()";
+        if self.pages[&document.tab]
+            .view
+            .evaluate_script_with_callback(script, move |json| {
+                let evidence = literust_browser::office_capture::Evidence::from_selection_json(
+                    &json, &url, now,
+                );
+                proxy.send_event(super::AppEvent::OfficeSelectionCaptured {
+                    request,
+                    document,
+                    evidence,
+                });
+            })
+            .is_err()
+        {
+            self.office.capture_request = None;
+        }
+    }
+    pub(super) fn office_selection_captured(
+        &mut self,
+        request: u64,
+        document: super::TranslationDocument,
+        evidence: Option<literust_browser::office_capture::Evidence>,
+    ) {
+        if self.office.capture_request != Some(request) {
+            return;
+        }
+        self.office.capture_request = None;
+        if self.private_mode
+            || self.panel.as_deref() != Some("tools")
+            || self.translation_document() != Some(document)
+            || self.office.pending.is_some()
+            || self.office.pdf_reader_open()
+        {
+            return;
+        }
+        let Some(evidence) = evidence.filter(|e| e.url == self.current_url()) else {
+            self.notice(self.ui_language.pick(
+                "Фрагмент или адрес пустой либо слишком большой. Ничего не добавлено.",
+                "The selection or source is empty or too large. Nothing was added.",
+            ));
+            return;
+        };
+        self.open_service(storage::OFFICE);
+        if self.office_access() {
+            let payload = literust_browser::home::script_json(&evidence);
+            let _ = self
+                .toolbar
+                .evaluate_script(&format!("window.officeEvidenceQueue?.({payload});"));
+        }
+    }
+
+    pub(super) fn office_pdf_open(&mut self, request: u32, expected: OfficeRevision) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.pdf_reader_open()
+            || self.office.dialog_open
+            || self.office.print_busy()
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let Ok(Some(path)) = windows_platform::choose_office_pdf(&self.toolbar) else {
+                self.office_reply(request, false, false, None);
+                return;
+            };
+            let id = super::next_print_window_instance();
+            let proxy = self.proxy.clone();
+            let result = super::office_pdf_reader::PdfReader::open_with_callback(
+                &self.window,
+                &path,
+                self.office_reader_bounds(),
+                move |status| {
+                    proxy.send_event(AppEvent::OfficePdfReaderStatus { id, status });
+                },
+            );
+            match result {
+                Ok(reader) => {
+                    self.office.reader = Some(reader);
+                    self.office.reader_id = Some(id);
+                    self.office_reply(request, true, false, Some("reader_loading"));
+                    self.sync_office_reader();
+                    self.resize();
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(20));
+                        proxy.send_event(AppEvent::OfficePdfReaderTimeout { id });
+                    });
+                }
+                Err(_) => self.office_reply(request, false, false, None),
+            }
+        }
+        #[cfg(not(windows))]
+        self.office_reply(request, false, false, None);
+    }
+    pub(super) fn office_pdf_close(&mut self) {
+        if !self.office_access() {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            self.office.reader = None;
+            self.office.reader_id = None;
+            self.sync_office_reader();
+            self.resize();
+        }
+    }
+    #[cfg(windows)]
+    fn office_reader_bounds(&self) -> wry::Rect {
+        let scale = self.window.scale_factor();
+        let size = self.window.inner_size().to_logical::<f64>(scale);
+        let inset = self.frame_inset();
+        let top = self.content_top() + if size.width < 460. { 155. } else { 112. };
+        super::physical_rect(
+            inset,
+            top,
+            (size.width - 2. * inset).max(1.),
+            (size.height - top - inset).max(1.),
+            scale,
+        )
+    }
+    #[cfg(windows)]
+    fn sync_office_reader(&self) {
+        use super::office_pdf_reader::ReaderStatus;
+        let (open, status) = match self.office.reader.as_ref() {
+            Some(reader) => (
+                true,
+                match reader.status() {
+                    ReaderStatus::Loading => "loading",
+                    ReaderStatus::Navigated => "navigated",
+                    ReaderStatus::Failed => "failed",
+                },
+            ),
+            None => (false, "loading"),
+        };
+        let _ = self
+            .toolbar
+            .evaluate_script(&format!("window.officeReaderUpdate?.({open},'{status}');"));
+    }
+    #[cfg(windows)]
+    pub(super) fn office_reader_resize(&self) {
+        if let Some(reader) = self.office.reader.as_ref() {
+            let visible = self.current_url() == storage::OFFICE
+                && self.appearance_open
+                && reader.status() == super::office_pdf_reader::ReaderStatus::Navigated;
+            let _ = reader.set_visible(visible);
+            if visible {
+                let _ = reader.set_bounds(self.office_reader_bounds());
+                let _ = windows_platform::raise(reader.view());
+            }
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn office_reader_status(
+        &mut self,
+        id: u64,
+        status: super::office_pdf_reader::ReaderStatus,
+    ) {
+        if self.office.reader_id != Some(id) {
+            return;
+        }
+        if self
+            .office
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.status() == status)
+        {
+            self.sync_office_reader();
+            self.resize();
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn office_reader_timeout(&mut self, id: u64) {
+        if self.office.reader_id == Some(id)
+            && self.office.reader.as_ref().is_some_and(|reader| {
+                reader.status() == super::office_pdf_reader::ReaderStatus::Loading
+            })
+        {
+            self.office.reader = None;
+            self.office.reader_id = None;
+            self.sync_office_reader();
+            self.resize();
+            self.notice(self.ui_language.pick(
+                "Не удалось загрузить локальный PDF.",
+                "Unable to load the local PDF.",
+            ));
+        }
+    }
+
     pub(super) fn office_import_document(
         &mut self,
         request: u32,
@@ -347,6 +586,7 @@ impl Browser {
         }
         if !self.office_access()
             || !self.office.current(&expected)
+            || self.office.clean_preview
             || self.office.dialog_open
             || self.office.print_busy()
             || (self.office.dirty && !discard)
@@ -368,6 +608,52 @@ impl Browser {
         self.office_reply(request, true, true, None);
     }
 
+    pub(super) fn office_clean_preview(&mut self, session: String, open: bool) {
+        if self.office.revision().is_some_and(|r| r.session == session) {
+            self.office.clean_preview = open;
+        }
+    }
+    pub(super) fn office_clean_export(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        text: String,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.pdf_reader_open()
+            || self.office.dialog_open
+            || self.office.print_busy()
+            || text.len() > literust_browser::office_clean_export::MAX_CLEAN_TEXT_BYTES
+            || text.contains('\0')
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        #[cfg(windows)]
+        let result = windows_platform::choose_office_clean_text(&self.toolbar)
+            .ok()
+            .flatten()
+            .map(|path| literust_browser::office_clean_export::save_text_copy(&text, &path));
+        #[cfg(not(windows))]
+        let result: Option<io::Result<()>> = None;
+        let ok = result.as_ref().is_some_and(Result::is_ok);
+        self.office_reply(
+            request,
+            ok,
+            false,
+            if ok {
+                Some("clean_saved")
+            } else if result.is_some_and(|r| r.is_err()) {
+                Some("choose_new_name")
+            } else {
+                None
+            },
+        );
+    }
     pub(super) fn office_export_begin(
         &mut self,
         request: u32,
@@ -534,6 +820,7 @@ impl Browser {
         }
         if !self.office_access()
             || !self.office.current(&expected)
+            || self.office.clean_preview
             || self.office.dialog_open
             || self.office.print_busy()
             || layout.validate().is_err()
