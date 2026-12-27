@@ -53,12 +53,20 @@ jobs:
           }
           "CANDIDATE_EVIDENCE=$($qa.FullName)" >> $env:GITHUB_ENV
           "LITERUST_PDF_TEST_PYTHON=python" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # pinned action
+        with:
+          toolchain: '1.101.0' # same Rust toolchain verified in Windows CI
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: false
       - name: Standard source and metadata fixtures
         shell: pwsh
         run: |
           python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
           if ($LASTEXITCODE -ne 0) { throw 'Release metadata tests failed' }
-          foreach ($test in @('test-benchmark.py','test-session-fixture.py','test-tab-benchmark.py','test-standalone-launchers.py')) {
+          # test-tab-benchmark.py uses POSIX executable fixtures; the required Ubuntu Core job runs it.
+          foreach ($test in @('test-benchmark.py','test-session-fixture.py','test-standalone-launchers.py')) {
             python -B "tools/$test"
             if ($LASTEXITCODE -ne 0) { throw "Fixture failed: $test" }
           }
@@ -79,13 +87,6 @@ jobs:
         run: |
           python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-office-source"
           if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # pinned action
-        with:
-          toolchain: '1.94.0'
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: false
       - name: Build candidate and verify pinned dependencies/runtime
         shell: pwsh
         run: |

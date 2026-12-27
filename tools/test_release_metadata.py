@@ -67,6 +67,27 @@ class ReleaseTests(unittest.TestCase):
                 self.write_version(version)
                 self.assertEqual(metadata(self.root)["prerelease"], expected)
 
+    def test_office_candidate_requires_linux_tab_benchmark_gate(self):
+        # The synthetic baseline/candidate are executable POSIX Python scripts,
+        # not PE binaries. The exact Ubuntu Core job is a mandatory predecessor
+        # of the Windows installer job, so executing the same fixture there is
+        # both redundant and invalid.
+        caller = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        installer = (ROOT / ".github/workflows/office-candidate-installer.yml").read_text(encoding="utf-8")
+        core = caller.split("\n  core:\n", 1)[1].split("\n  ui:\n", 1)[0]
+        candidate = caller.split("\n  office-candidate-installer:\n", 1)[1]
+        self.assertIn("runs-on: ubuntu-latest", core)
+        self.assertIn("python3 -B tools/test-tab-benchmark.py", core)
+        self.assertIn("needs: [windows, core, ui]", candidate)
+        self.assertNotIn("'test-tab-benchmark.py'", installer,
+                         "POSIX fixture must not execute in Windows packaging")
+
+    def test_office_candidate_initializes_rust_before_compiled_fixtures(self):
+        installer = (ROOT / ".github/workflows/office-candidate-installer.yml").read_text(encoding="utf-8")
+        self.assertLess(installer.index("uses: dtolnay/rust-toolchain@"),
+                        installer.index("name: Standard source and metadata fixtures"),
+                        "Standalone launcher fixtures require the selected compiler")
+
     def test_release_publish_arguments_are_separated(self):
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         self.assertIn("prerelease: ${{ steps.meta.outputs.prerelease }}", workflow)
