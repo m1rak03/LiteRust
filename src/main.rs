@@ -232,6 +232,34 @@ enum UiCommand {
         #[serde(default)]
         save_as: bool,
     },
+    OfficeImportDocument {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        document: literust_browser::office_document::OfficeDocument,
+        discard: bool,
+    },
+    OfficeExportBegin {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        kind: literust_browser::office_export::ExportKind,
+        total_bytes: usize,
+    },
+    OfficeExportChunk {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        id: String,
+        index: u32,
+        encoded: String,
+    },
+    OfficeExportFinish {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+        id: String,
+    },
+    OfficeExportCancel {
+        request: u32,
+        expected: literust_browser::office_document::OfficeRevision,
+    },
     OfficeSheetSave {
         request: u32,
         expected: literust_browser::office_document::OfficeRevision,
@@ -241,10 +269,12 @@ enum UiCommand {
         request: u32,
         expected: literust_browser::office_document::OfficeRevision,
         document: literust_browser::office_document::OfficeDocument,
+        layout: literust_browser::office_print::PrintLayout,
     },
     OfficeOutput {
         request: u32,
         expected: literust_browser::office_document::OfficeRevision,
+        preview_request: u32,
         pdf: bool,
     },
     DuplicateTab,
@@ -3058,6 +3088,33 @@ impl Browser {
                 document,
                 save_as,
             } => self.office_save(request, expected, document, save_as),
+            UiCommand::OfficeImportDocument {
+                request,
+                expected,
+                document,
+                discard,
+            } => self.office_import_document(request, expected, document, discard),
+            UiCommand::OfficeExportBegin {
+                request,
+                expected,
+                kind,
+                total_bytes,
+            } => self.office_export_begin(request, expected, kind, total_bytes),
+            UiCommand::OfficeExportChunk {
+                request,
+                expected,
+                id,
+                index,
+                encoded,
+            } => self.office_export_chunk(request, expected, id, index, encoded),
+            UiCommand::OfficeExportFinish {
+                request,
+                expected,
+                id,
+            } => self.office_export_finish(request, expected, id),
+            UiCommand::OfficeExportCancel { request, expected } => {
+                self.office_export_cancel(request, expected)
+            }
             UiCommand::OfficeSheetSave {
                 request,
                 expected,
@@ -3067,12 +3124,14 @@ impl Browser {
                 request,
                 expected,
                 document,
-            } => self.office_prepare(request, expected, document),
+                layout,
+            } => self.office_prepare(request, expected, document, layout),
             UiCommand::OfficeOutput {
                 request,
                 expected,
+                preview_request,
                 pdf,
-            } => self.office_output(request, expected, pdf),
+            } => self.office_output(request, expected, preview_request, pdf),
             UiCommand::ShowTools => {
                 let _ = self.toolbar.evaluate_script("window.openPanel?.('tools');");
             }

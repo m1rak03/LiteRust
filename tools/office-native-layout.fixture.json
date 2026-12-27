@@ -1,0 +1,10 @@
+{
+  "title": "Заявление",
+  "blocks": [
+    {"kind":"paragraph","runs":[{"text":"Проверка печати № 71"}]},
+    {"kind":"paragraph","runs":[{"text":"Второй абзац сохранён в документе.","bold":true}]},
+    {"kind":"paragraph","runs":[{"text":"Текст: 5 < 7 & <figure>образец</figure>."}]},
+    {"kind":"number","runs":[{"text":"Один"}]},
+    {"kind":"number","runs":[{"text":"Два"}]}
+  ]
+}

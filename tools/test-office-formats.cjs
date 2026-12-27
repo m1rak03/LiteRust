@@ -60,6 +60,69 @@ assert all(c.get('t')=='inlineStr' for c in cells(b['xl/worksheets/sheet1.xml'])
 assert not b['xl/worksheets/sheet1.xml'].findall('.//{%s}f'%S)
 assert 'Z3' in [c.get('r') for c in cells(b['xl/worksheets/sheet1.xml'])]
 print('PASS ZIP CRC, all OPC parts/content types/internal relationships, Word lists and spreadsheet literal cell typing')
+# Independent, compressed packages and local negative inputs for import tests.
+def read_parts(name):
+    with zipfile.ZipFile(directory/name) as z:return {k:z.read(k) for k in z.namelist()}
+def make_zip(name,parts,method=zipfile.ZIP_DEFLATED):
+    with zipfile.ZipFile(directory/name,'w',method) as z:
+        for k,v in parts.items():z.writestr(k,v)
+docparts=read_parts('sample.docx'); sheetparts=read_parts('sample.xlsx')
+make_zip('compressed.docx', docparts);make_zip('compressed.xlsx',sheetparts)
+# Construct a real minimal text-only WordprocessingML independently of JS output.
+make_zip('independent.docx',{
+    '[Content_Types].xml':f'<Types xmlns="{C}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    '_rels/.rels':f'<Relationships xmlns="{R}"><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    'word/document.xml':f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:rPr><w:i/></w:rPr><w:t>Независимый &amp; безопасный</w:t><w:tab/><w:br/><w:t>Абзац</w:t></w:r></w:p></w:body></w:document>'
+})
+ss=f'<sst xmlns="{S}" count="2" uniqueCount="2"><si><t>Независимые строки</t></si><si><t xml:space="preserve"> =5+5 </t></si></sst>'
+minimal=dict(sheetparts)
+minimal['[Content_Types].xml']=minimal['[Content_Types].xml'].replace(b'</Types>',b'<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
+minimal['xl/_rels/workbook.xml.rels']=minimal['xl/_rels/workbook.xml.rels'].replace(b'</Relationships>',b'<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>')
+minimal['xl/sharedStrings.xml']=ss
+minimal['xl/worksheets/sheet1.xml']=f'<worksheet xmlns="{S}"><dimension ref="A1:C3"/><sheetData><row r="2"><c r="A2" t="s"><v>0</v></c><c r="C2" t="s"><v>1</v></c></row><row r="3"><c r="B3" t="n"><v>42.5</v></c></row></sheetData></worksheet>'
+make_zip('independent.xlsx', minimal)
+def change(name,parts,part,old,new):
+    copy=dict(parts);assert old in copy[part];copy[part]=copy[part].replace(old,new,1);make_zip(name,copy)
+change('external.docx',docparts,'_rels/.rels',b'Target="word/document.xml"',b'TargetMode="External" Target="https://example.invalid/document.xml"')
+change('table.docx',docparts,'word/document.xml',b'<w:body>',b'<w:body><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>')
+change('xml-doctype.docx',docparts,'word/document.xml',b'<w:document',b'<!DOCTYPE w:document [<!ENTITY hidden "local">]><w:document')
+change('formula.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'<c r="A1" t="inlineStr">',b'<c r="A1" t="inlineStr"><f>1+2</f>')
+change('hidden.xlsx',sheetparts,'xl/workbook.xml',b'sheetId="1"',b'sheetId="1" state="hidden"')
+change('sheet2.xlsx',sheetparts,'xl/workbook.xml',b'</sheets>',b'<sheet name="Sheet2" sheetId="2" r:id="rId1"/></sheets>')
+change('duplicate-cell.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'<c r="B1"',b'<c r="A1"')
+change('oversized-row.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'<row r="1">',b'<row r="129">')
+change('reserved.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'0012',b'_x000A_')
+change('unknown-format.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'<c r="A1"',b'<c s="1" r="A1"')
+change('stray-word-text.docx',docparts,'word/document.xml',b'<w:body>',b'<w:body>\xc2\xa0')
+change('hidden-row.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'<row r="1">',b'<row r="1" hidden="1">')
+change('hyperlink.xlsx',sheetparts,'xl/worksheets/sheet1.xml',b'</worksheet>',b'<hyperlinks><hyperlink ref="A1" location="A2"/></hyperlinks></worksheet>')
+change('macro.docx',docparts,'[Content_Types].xml',b'wordprocessingml.document.main+xml',b'wordprocessingml.document.macroEnabled.main+xml')
+change('word-lists.docx',docparts,'word/numbering.xml',b'w:startOverride w:val="1"',b'w:startOverride w:val="4"')
+change('word-format.docx',docparts,'word/document.xml',b'<w:b/>',b'<w:color w:val="ff0000"/>')
+change('word-off-format.docx',docparts,'word/document.xml',b'<w:r><w:t xml:space="preserve">'+ 'Проверка'.encode(),b'<w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t xml:space="preserve">'+ 'Проверка'.encode())
+change('shared-oob.xlsx',{**minimal,'xl/worksheets/sheet1.xml':minimal['xl/worksheets/sheet1.xml'].encode()},'xl/worksheets/sheet1.xml',b'<v>0</v>',b'<v>3</v>')
+# A standard compressed ZIP whose declared entry size no longer matches the
+# actual local synthetic text. Both headers are changed, so streaming must abort.
+import struct
+altered=bytearray((directory/'compressed.docx').read_bytes())
+end=len(altered)-22; cp=struct.unpack_from('<I',altered,end+16)[0]
+while cp<end:
+    name_len,extra,comment=struct.unpack_from('<HHH',altered,cp+28)
+    if altered[cp+46:cp+46+name_len]==b'word/document.xml':
+        local=struct.unpack_from('<I',altered,cp+42)[0]
+        struct.pack_into('<I',altered,local+22,1)
+        struct.pack_into('<I',altered,cp+24,1);break
+    cp+=46+name_len+extra+comment
+else:assert False
+(directory/'size-mismatch.docx').write_bytes(altered)
+make_zip('unlisted-path.xlsx',{**sheetparts,'../extra.xml':'<extra/>'})
+make_zip('unknown-part.docx',{**docparts,'word/extra.xml':'<extra/>'})
+# Stored ZIP: corruption without valid CRC adjustment, truncation/body conflict.
+corrupt=bytearray((directory/'sample.docx').read_bytes());idx=corrupt.find(b'<w:document');assert idx!=-1
+corrupt[idx+1]^=1;(directory/'corrupt.docx').write_bytes(corrupt)
+(directory/'truncated.xlsx').write_bytes((directory/'sample.xlsx').read_bytes()[:-1])
+# Valid CRC/ZIP with too-large XML entry; metadata alone must reject before inflate.
+make_zip('too-large.docx',{**docparts,'word/document.xml':' '*(8*1024*1024+1)})
 if readers:
     from docx import Document
     from openpyxl import load_workbook
@@ -78,6 +141,12 @@ if readers:
     assert ws['Z3'].value=='колонка 26' and ws['C1'].data_type=='s'
     assert ws['G1'].hyperlink is None
     print('PASS python-docx reopens text/headings/emphasis/lists; openpyxl reopens 3 rows/26 columns, formulas and URLs inert')
+    d.add_paragraph('Независимый абзац')
+    d.save(directory/'writer.docx')
+    from openpyxl import Workbook
+    independent=Workbook();cells=independent.active
+    cells['A1']='Независимо';cells['B2']='0012';cells['C2']='=1+2';cells['C2'].data_type='s';cells['A3']=42
+    independent.save(directory/'writer.xlsx')
 `;
 (async()=>{
   assert(fs.existsSync(source),'Missing offline Office export module');
@@ -86,6 +155,9 @@ if readers:
   vm.runInNewContext(script,{window,TextEncoder,Uint8Array,DataView});
   const api=window.LiteRustOfficeFormats;
   assert(api&&typeof api.exportDocx==='function'&&typeof api.exportXlsx==='function');
+  assert(typeof api.importDocx==='function'&&typeof api.importXlsx==='function','Missing Office import entry points');
+  await assert.rejects(api.importDocx(new Uint8Array(0)),err=>typeof err.code==='string');
+  await assert.rejects(api.importXlsx(new Uint8Array(8*1024*1024+1)),err=>typeof err.code==='string');
   const original=JSON.stringify([doc,sheet]);
   const d=Buffer.from(api.exportDocx(doc)), s=Buffer.from(api.exportXlsx(sheet));
   assert.deepEqual(d,Buffer.from(api.exportDocx(doc)));
@@ -132,6 +204,41 @@ if readers:
         ].map(a=>Array.from(a)),[doc,sheet]);
         assert.deepEqual(Buffer.from(got[0]),d);assert.deepEqual(Buffer.from(got[1]),s);assert.deepEqual(requests,[]);
         console.log('PASS offline Chromium and Node emit byte-identical DOCX/XLSX with no network requests');
+        async function load(name,docType=name.endsWith('.docx')){
+          const bytes=Array.from(fs.readFileSync(path.join(dir,name)));
+          return page.evaluate(async ([data,docType])=>{
+            const api=window.LiteRustOfficeFormats;
+            try{return {ok:true,data:await (docType?api.importDocx(new Uint8Array(data)):api.importXlsx(new Uint8Array(data)))}}
+            catch(error){return {ok:false,code:error.code||String(error)}}
+          },[bytes,docType]);
+        }
+        for(const name of ['sample.docx','compressed.docx'])assert.deepEqual(await load(name),{ok:true,data:doc},name);
+        for(const name of ['sample.xlsx','compressed.xlsx'])assert.deepEqual(await load(name),{ok:true,data:sheet},name);
+        assert.deepEqual(await load('independent.docx'),{ok:true,data:{title:'',blocks:[{kind:'paragraph',runs:[{text:'Независимый & безопасный\t\nАбзац',italic:true}]}]}});
+        assert.deepEqual(await load('independent.xlsx'),{ok:true,data:[['','',''],['Независимые строки','',' =5+5 '],['','42.5','']]});
+        if(process.argv.includes('--readers')){
+          assert.deepEqual(await load('writer.docx'),{ok:true,data:{...doc,blocks:[...doc.blocks,{kind:'paragraph',runs:[{text:'Независимый абзац'}]}]}});
+          assert.deepEqual(await load('writer.xlsx'),{ok:true,data:[['Независимо','',''],['','0012','=1+2'],['42','','']]});
+        }
+        for(const name of ['external.docx','table.docx','xml-doctype.docx','formula.xlsx','hidden.xlsx','sheet2.xlsx','duplicate-cell.xlsx','oversized-row.xlsx','reserved.xlsx','unknown-format.xlsx','unknown-part.docx','corrupt.docx','truncated.xlsx','too-large.docx','hidden-row.xlsx','hyperlink.xlsx','macro.docx','word-lists.docx','word-format.docx','word-off-format.docx','stray-word-text.docx','shared-oob.xlsx','size-mismatch.docx','unlisted-path.xlsx']){
+          const result=await load(name);assert.equal(result.ok,false,name);assert.match(result.code,/^[a-z][a-z-]+$/,name);
+          const exact={'corrupt.docx':'zip-crc','truncated.xlsx':'invalid-zip','size-mismatch.docx':'zip-size','too-large.docx':'size-limit','external.docx':'unsupported-relationship','xml-doctype.docx':'unsupported-xml'}[name];
+          if(exact)assert.equal(result.code,exact,name);
+        }
+        const bounds=await page.evaluate(async()=>{
+          const f=window.LiteRustOfficeFormats;
+          const doc={title:'Я'.repeat(256),blocks:[{kind:'paragraph',runs:[{text:'&'.repeat(500000)}]}]};
+          const grid=Array.from({length:128},()=>['&'.repeat(2048)]);
+          const d=await f.importDocx(f.exportDocx(doc)),s=await f.importXlsx(f.exportXlsx(grid));
+          const segmented={title:'',blocks:[{kind:'paragraph',runs:[{text:'a\t'.repeat(165000)}]}]};
+          const seg=await f.importDocx(f.exportDocx(segmented));
+          const empty=await f.importDocx(f.exportDocx({title:'',blocks:[{kind:'paragraph',runs:[]}]}));
+          const newline=await f.importDocx(f.exportDocx({title:'a\r\nb',blocks:[{kind:'paragraph',runs:[{text:'x\r\ny\r',bold:false}]}]}));
+          return [JSON.stringify(d)===JSON.stringify(doc),JSON.stringify(s)===JSON.stringify(grid),JSON.stringify(seg)===JSON.stringify(segmented),empty,newline];
+        });
+        assert.deepEqual(bounds,[true,true,true,{title:'',blocks:[{kind:'paragraph',runs:[]}]},{title:'a\nb',blocks:[{kind:'paragraph',runs:[{text:'x\ny\n'}]}]}]);
+        assert.deepEqual(requests,[]);
+        console.log('PASS offline stored + compressed + independent Office imports, strict rejected variants, no network');
       }finally{await browser.close();}
     }
   }finally{if(!process.env.OFFICE_FIXTURES_DIR)fs.rmSync(dir,{recursive:true,force:true});}

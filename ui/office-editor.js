@@ -318,12 +318,15 @@
     draw();refresh();
     return {
       getDocument:()=>copy(model),isDirty:()=>dirty,requestPreview,
-      setDocument(doc,{force=false}={}){
+      setDocument(doc,{force=false,unsaved=false}={}){
         if(!alive)return false;
         if(!valid(doc)){message='invalid';refresh();return false;}
         if(dirty&&!force)return false;
         epoch++;pending=null;before=null;undo.length=redo.length=0;
-        model=copy(doc);saved=serialized=JSON.stringify(model);
+        model=copy(doc);serialized=JSON.stringify(model);
+        // An import is a new document without a native saved snapshot. Undo
+        // back to the import baseline still leaves the draft unsaved.
+        saved=unsaved?null:serialized;
         message=null;draw();reportDirty();refresh();return true;
       },
       // Prefer the ack closure or identity of the actual callback snapshot.

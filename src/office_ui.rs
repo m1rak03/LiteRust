@@ -25,6 +25,7 @@ pub(super) struct State {
     dialog_open: bool,
     close_probe: Option<Option<u64>>,
     close_allow: Option<Option<u64>>,
+    export: Option<literust_browser::office_export::ExportTransfer>,
     #[cfg(windows)]
     preview: Option<Preview>,
 }
@@ -36,6 +37,7 @@ struct Preview {
     revision: OfficeRevision,
     request: u32,
     ready: bool,
+    layout: literust_browser::office_print::PrintLayout,
     busy: Rc<Cell<bool>>,
 }
 
@@ -113,6 +115,7 @@ impl Browser {
             && self.office.revision().map(|r| r.session) == session
         {
             self.office.pending = None;
+            self.office.export = None;
             self.office.dirty = dirty;
             self.office.sheet_dirty = sheet_dirty;
         }
@@ -335,6 +338,157 @@ impl Browser {
             },
         );
     }
+    pub(super) fn office_import_document(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        document: OfficeDocument,
+        discard: bool,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.dialog_open
+            || self.office.print_busy()
+            || (self.office.dirty && !discard)
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        let Ok(session) = OfficeSession::new(document) else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        self.office.session = Some(session);
+        self.office.path = None;
+        self.office.dirty = true;
+        #[cfg(windows)]
+        {
+            self.office.preview = None;
+        }
+        self.office_reply(request, true, true, None);
+    }
+
+    pub(super) fn office_export_begin(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        kind: literust_browser::office_export::ExportKind,
+        total_bytes: usize,
+    ) {
+        if !self.office_begin(request) {
+            return;
+        }
+        if !self.office_access()
+            || !self.office.current(&expected)
+            || self.office.dialog_open
+            || self.office.print_busy()
+        {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        let Ok(transfer) = literust_browser::office_export::ExportTransfer::start(
+            kind,
+            expected.clone(),
+            total_bytes,
+        ) else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        let ticket = transfer.ticket();
+        self.office.export = Some(transfer);
+        let value = json!({"request":request,"ok":true,"revision":expected,"ticket":ticket});
+        let _ = self
+            .toolbar
+            .evaluate_script(&format!("window.officeReply?.({value});"));
+    }
+    pub(super) fn office_export_chunk(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        id: String,
+        index: u32,
+        encoded: String,
+    ) {
+        if self.office.pending != Some(request) {
+            return;
+        }
+        if !self.office_access() || !self.office.current(&expected) {
+            self.office.export = None;
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        let Some(transfer) = self.office.export.as_mut() else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        match transfer.append(&id, &expected, index, &encoded) {
+            Ok(complete) => {
+                let value =
+                    json!({"request":request,"id":id,"index":index,"ok":true,"complete":complete});
+                let _ = self
+                    .toolbar
+                    .evaluate_script(&format!("window.officeExportChunkReply?.({value});"));
+            }
+            Err(_) => {
+                self.office.export = None;
+                self.office_reply(request, false, false, None);
+            }
+        }
+    }
+    pub(super) fn office_export_cancel(&mut self, request: u32, expected: OfficeRevision) {
+        if self.office.pending == Some(request) && self.office.current(&expected) {
+            self.office.export = None;
+            self.office_reply(request, false, false, None);
+        }
+    }
+    pub(super) fn office_export_finish(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        id: String,
+    ) {
+        if self.office.pending != Some(request) {
+            return;
+        }
+        let Some(transfer) = self.office.export.take() else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        if !self.office_access() || !self.office.current(&expected) {
+            self.office_reply(request, false, false, None);
+            return;
+        }
+        let Ok(kind) = transfer.ready(&id, &expected) else {
+            self.office_reply(request, false, false, None);
+            return;
+        };
+        #[cfg(windows)]
+        let result = windows_platform::choose_office_export(&self.toolbar, kind)
+            .ok()
+            .flatten()
+            .map(|path| transfer.save(&id, &expected, &path));
+        #[cfg(not(windows))]
+        let result: Option<io::Result<()>> = {
+            let _ = kind;
+            None
+        };
+        let ok = result.as_ref().is_some_and(Result::is_ok);
+        self.office_reply(
+            request,
+            ok,
+            false,
+            if ok {
+                Some("export_saved")
+            } else if result.is_some_and(|r| r.is_err()) {
+                Some("choose_new_name")
+            } else {
+                None
+            },
+        );
+    }
     pub(super) fn office_sheet_save(
         &mut self,
         request: u32,
@@ -376,6 +530,7 @@ impl Browser {
         request: u32,
         expected: OfficeRevision,
         document: OfficeDocument,
+        layout: literust_browser::office_print::PrintLayout,
     ) {
         if !self.office_begin(request) {
             return;
@@ -384,6 +539,7 @@ impl Browser {
             || !self.office.current(&expected)
             || self.office.dialog_open
             || self.office.print_busy()
+            || layout.validate().is_err()
         {
             self.office_reply(request, false, false, None);
             return;
@@ -398,14 +554,14 @@ impl Browser {
         };
         #[cfg(windows)]
         {
-            let Ok(mut html) = literust_browser::office_print::preview_a4(session.document())
+            let Ok(mut html) = literust_browser::office_print::preview(session.document(), layout)
             else {
                 self.office_reply(request, false, false, None);
                 return;
             };
             // This literal marker is generated from the native session ID, never
             // from document text. Verify the loaded view before permitting output.
-            let marker = format!("{}:{}", revision.session, revision.sequence);
+            let marker = format!("{}:{}:{}", revision.session, revision.sequence, request);
             html = html.replacen(
                 "<main>",
                 &format!(
@@ -455,6 +611,7 @@ impl Browser {
                         revision,
                         request,
                         ready: false,
+                        layout,
                         busy: Rc::new(Cell::new(false)),
                     });
                     std::thread::spawn(move || {
@@ -485,7 +642,7 @@ impl Browser {
             .as_ref()
             .filter(|p| p.request == request && p.revision == revision && !p.ready)
         {
-            let marker = format!("{}:{}", revision.session, revision.sequence);
+            let marker = format!("{}:{}:{}", revision.session, revision.sequence, request);
             let proxy = self.proxy.clone();
             // The preview is a dedicated view with no page IPC/navigation. Its
             // DOM marker must be from this specific native snapshot, not an
@@ -525,7 +682,13 @@ impl Browser {
             self.office_reply(request, false, false, None);
         }
     }
-    pub(super) fn office_output(&mut self, request: u32, expected: OfficeRevision, pdf: bool) {
+    pub(super) fn office_output(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        preview_request: u32,
+        pdf: bool,
+    ) {
         if !self.office_begin(request) {
             return;
         }
@@ -535,12 +698,9 @@ impl Browser {
         }
         #[cfg(windows)]
         {
-            let Some(preview) = self
-                .office
-                .preview
-                .as_ref()
-                .filter(|p| p.ready && p.revision == expected && !p.busy.get())
-            else {
+            let Some(preview) = self.office.preview.as_ref().filter(|p| {
+                p.ready && p.revision == expected && p.request == preview_request && !p.busy.get()
+            }) else {
                 self.office_reply(request, false, false, None);
                 return;
             };
@@ -555,10 +715,14 @@ impl Browser {
                     captions: false,
                     backgrounds: false,
                     layout: PdfLayout {
-                        paper: Paper::A4,
-                        landscape: false,
+                        paper: match preview.layout.paper {
+                            literust_browser::office_print::PrintPaper::A4 => Paper::A4,
+                            literust_browser::office_print::PrintPaper::Letter => Paper::Letter,
+                        },
+                        landscape: preview.layout.orientation
+                            == literust_browser::office_print::PrintOrientation::Landscape,
                         scale_percent: 100,
-                        margin_mm: 15,
+                        margin_mm: preview.layout.margins,
                     },
                 };
                 if windows_platform::office_print_pdf(
@@ -583,7 +747,7 @@ impl Browser {
         }
         #[cfg(not(windows))]
         {
-            let _ = pdf;
+            let _ = (pdf, preview_request);
             self.office_reply(request, false, false, None);
         }
     }

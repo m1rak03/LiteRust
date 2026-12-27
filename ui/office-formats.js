@@ -1,4 +1,4 @@
-// Local export only. No file I/O, downloads, network, formulas or external relationships.
+// Local import/export only. No file I/O, downloads, network, formulas or external relationships.
 // The caller chooses a destination and saves these bytes after an explicit user action.
 (() => {
   'use strict';
@@ -190,5 +190,437 @@
       ['xl/worksheets/sheet1.xml','<worksheet xmlns="'+S+'"><sheetData>'+rows.join('')+'</sheetData></worksheet>']
     ]);
   }
-  window.LiteRustOfficeFormats = Object.freeze({exportDocx,exportXlsx});
+  // Restricted OPC input profile. Nothing is extracted to disk or loaded as
+  // HTML: only bounded bytes of explicitly selected files become local models.
+  const MAX_IMPORT = 8 * 1024 * 1024;
+  const XMLNS = 'http://www.w3.org/2000/xmlns/';
+  const XMLNS_XML = 'http://www.w3.org/XML/1998/namespace';
+  const DC = 'http://purl.org/dc/elements/1.1/';
+  const APP = 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties';
+  const CORE_TYPE = 'application/vnd.openxmlformats-package.core-properties+xml';
+  const APP_TYPE = 'application/vnd.openxmlformats-officedocument.extended-properties+xml';
+  function reject(code) {
+    const e = new Error('Office import: ' + code);e.code=code;throw e;
+  }
+  function requireImport(condition,code='unsupported-feature') {if(!condition)reject(code);}
+  async function inflate(data, size) {
+    if(typeof DecompressionStream!=='function')reject('compression-unavailable');
+    let offset=0, written=0;
+    const output=new Uint8Array(size);
+    // Small input chunks limit the transform's buffered expanded output as
+    // well as the overall entry/file budgets verified by unpack().
+    const source=new ReadableStream({pull(controller){
+      if(offset===data.length){controller.close();return;}
+      const next=Math.min(offset+4096,data.length);
+      controller.enqueue(data.subarray(offset,next));offset=next;
+    }});
+    let reader;
+    try{
+      reader=source.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+      while(true){
+        const {done,value}=await reader.read();if(done)break;
+        if(value.length>size-written){await reader.cancel();reject('zip-size');}
+        output.set(value,written);written+=value.length;
+      }
+      requireImport(written===size,'zip-size');return output;
+    }catch(e){if(e?.code)throw e;reject('zip-compression');}
+    finally{reader?.releaseLock();}
+  }
+  async function unpack(input, allowedPaths) {
+    requireImport(input instanceof Uint8Array,'invalid-input');
+    requireImport(input.byteLength<=MAX_IMPORT,'size-limit');
+    requireImport(input.byteLength>=22,'invalid-zip');
+    // Copy before async inflation; caller edits cannot move the selected source.
+    const data=new Uint8Array(input), v=new DataView(data.buffer);
+    const end=data.length-22;
+    const u16=p=>v.getUint16(p,true),u32=p=>v.getUint32(p,true);
+    requireImport(u32(end)===0x06054b50&&u16(end+20)===0,'invalid-zip');
+    const count=u16(end+10), size=u32(end+12), start=u32(end+16);
+    requireImport(u16(end+4)===0&&u16(end+6)===0&&u16(end+8)===count&&
+      count>0&&count<=allowedPaths.size&&start+size===end,'invalid-zip');
+    const entries=new Map();let cursor=start,total=0;
+    for(let i=0;i<count;i++){
+      requireImport(cursor+46<=end&&u32(cursor)===0x02014b50,'invalid-zip');
+      const flags=u16(cursor+8),method=u16(cursor+10),crc=u32(cursor+16),packed=u32(cursor+20),raw=u32(cursor+24);
+      const nameLength=u16(cursor+28),extra=u16(cursor+30),comment=u16(cursor+32),offset=u32(cursor+42);
+      // No ZIP64, encryption, data descriptors, unknown extra fields or disk spanning.
+      requireImport(u16(cursor+6)<=20&&u16(cursor+34)===0&&(flags&~(method===8?0x806:0x800))===0&&
+        (method===0||method===8)&&extra===0&&comment===0&&nameLength>0&&nameLength<=80&&
+        cursor+46+nameLength<=end,'unsupported-zip');
+      const name=String.fromCharCode(...data.subarray(cursor+46,cursor+46+nameLength));
+      requireImport(allowedPaths.has(name)&&!entries.has(name),'unsupported-part');
+      requireImport(raw<=MAX_IMPORT&&packed<=MAX_IMPORT&&(total+=raw)<=MAX_IMPORT,'size-limit');
+      requireImport(offset+30<=start&&u32(offset)===0x04034b50&&u16(offset+4)<=20&&
+        u16(offset+6)===flags&&u16(offset+8)===method&&u32(offset+14)===crc&&
+        u32(offset+18)===packed&&u32(offset+22)===raw&&u16(offset+26)===nameLength&&
+        u16(offset+28)===0,'invalid-zip');
+      const body=offset+30+nameLength, stop=body+packed;
+      requireImport(stop<=start&&name===String.fromCharCode(...data.subarray(offset+30,body))&&
+        (method!==0||packed===raw),'invalid-zip');
+      entries.set(name,{offset,body,stop,raw,crc,method});
+      cursor+=46+nameLength;
+    }
+    requireImport(cursor===end,'invalid-zip');
+    let position=0;
+    for(const part of [...entries.values()].sort((a,b)=>a.offset-b.offset)){
+      requireImport(part.offset===position,'invalid-zip');position=part.stop;
+    }
+    requireImport(position===start,'invalid-zip');
+    const result=new Map();
+    for(const [name,{body,stop,raw,crc,method}] of entries){
+      const packed=data.subarray(body,stop);
+      const bytes=method===0?packed:await inflate(packed,raw);
+      requireImport(checksum(bytes)===crc,'zip-crc');result.set(name,bytes);
+    }
+    return result;
+  }
+
+  function xml(source, budget={left:550000}) {
+    // DOMParser is only used in XML mode, with no DTD/PI, no attachment to the
+    // live DOM, no entity declarations or external resource references.
+    const rest=source.replace(/^<\?xml version=(["'])1\.0\1(?: encoding=(["'])UTF-8\2)?(?: standalone=(["'])(?:yes|no)\3)?\s*\?>/i,'');
+    requireImport(!rest.includes('<!')&&!rest.includes('<?'),'unsupported-xml');
+    let at=0;
+    while((at=rest.indexOf('<',at))!==-1){if(--budget.left<0)reject('size-limit');at++;}
+    if(typeof DOMParser!=='function')reject('xml-unavailable');
+    const parsed=new DOMParser().parseFromString(source,'application/xml');
+    requireImport(!parsed.doctype&&parsed.documentElement&&!parsed.getElementsByTagName('parsererror').length,'invalid-xml');
+    const root=parsed.documentElement,stack=[[root,1]];
+    while(stack.length){
+      const [node,depth]=stack.pop();requireImport(depth<=64,'size-limit');
+      for(const child of node.children)stack.push([child,depth+1]);
+    }
+    return root;
+  }
+  const is=(n,ns,name)=>!!n&&n.namespaceURI===ns&&n.localName===name;
+  function elements(node) {
+    requireImport(!!node,'invalid-xml');
+    requireImport([...node.childNodes].every(n=>n.nodeType===1||(n.nodeType===3&&/^[\t\n\r ]*$/.test(n.data))),'unsupported-xml');
+    return [...node.children];
+  }
+  function attr(node,name,ns=null){return node.getAttributeNS(ns,name);}
+  const key=(ns,n)=>String(ns||'')+'|'+n;
+  function attributes(node,allowed=[],ns=null) {
+    const names=new Set(allowed.map(n=>Array.isArray(n)?key(n[0],n[1]):key(ns,n)));
+    requireImport([...node.attributes].every(a=>a.namespaceURI===XMLNS||names.has(key(a.namespaceURI,a.localName))));
+  }
+  function only(node,ns,name,allowed=[]) {
+    requireImport(is(node,ns,name));attributes(node,allowed);return elements(node);
+  }
+  function unique(children,ns,name,required=false) {
+    const found=children.filter(x=>is(x,ns,name));
+    requireImport(found.length<2&&(!required||found.length===1));
+    return found[0]||null;
+  }
+  function whitelist(children,ns,names) {
+    requireImport(children.every(x=>x.namespaceURI===ns&&names.includes(x.localName)));
+  }
+  function leaf(node,allowSpace=true) {
+    attributes(node,allowSpace?[[XMLNS_XML,'space']]:[]);
+    const space=attr(node,'space',XMLNS_XML);
+    requireImport(space===null||space==='preserve'||space==='default');
+    requireImport([...node.childNodes].every(n=>n.nodeType===3));
+    return node.textContent;
+  }
+  function canonical(node) {
+    const attrs=[...node.attributes].filter(a=>a.namespaceURI!==XMLNS)
+      .map(a=>[key(a.namespaceURI,a.localName),a.value]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    return [node.namespaceURI,node.localName,attrs,elements(node).map(canonical)];
+  }
+  function sameTree(a,b){return JSON.stringify(canonical(a))===JSON.stringify(canonical(b));}
+  function parseNumber(value,max) {
+    requireImport(typeof value==='string'&&/^(?:0|[1-9][0-9]{0,8})$/.test(value)&&Number(value)<=max,'size-limit');
+    return Number(value);
+  }
+
+  const DOC_PARTS=new Map([
+    ['word/document.xml',DOC+'document.main+xml'],['word/styles.xml',DOC+'styles+xml'],
+    ['word/numbering.xml',DOC+'numbering+xml'],['docProps/core.xml',CORE_TYPE]
+  ]);
+  const SHEET_PARTS=new Map([
+    ['xl/workbook.xml',SHEET+'sheet.main+xml'],['xl/worksheets/sheet1.xml',SHEET+'worksheet+xml'],
+    ['xl/sharedStrings.xml',SHEET+'sharedStrings+xml'],['xl/styles.xml',SHEET+'styles+xml'],
+    ['xl/theme/theme1.xml','application/vnd.openxmlformats-officedocument.theme+xml'],
+    ['docProps/core.xml',CORE_TYPE],['docProps/app.xml',APP_TYPE]
+  ]);
+  // Validate every named part, content type and relationship using a finite
+  // allowlist. No external URLs are resolved, no archive entry can be a path.
+  async function opc(bytes,types,relPaths) {
+    const allowed=new Set(['[Content_Types].xml',...types.keys(),...relPaths]);
+    const parts=await unpack(bytes,allowed), out=new Map();
+    const decoder=new TextDecoder('utf-8',{fatal:true}), budget={left:550000};
+    for(const [name,part] of parts){
+      let source;try{source=decoder.decode(part);}catch{reject('invalid-xml');}
+      out.set(name,xml(source,budget));
+    }
+    const ct=only(out.get('[Content_Types].xml'),CT,'Types');
+    const overrides=new Set(),defaults=new Set();
+    for(const part of ct){
+      if(is(part,CT,'Default')){
+        attributes(part,['Extension','ContentType']);requireImport(!elements(part).length);
+        const ext=attr(part,'Extension'),type=attr(part,'ContentType');
+        requireImport(!defaults.has(ext)&&(
+          ext==='rels'&&type==='application/vnd.openxmlformats-package.relationships+xml'||
+          ext==='xml'&&type==='application/xml'));
+        defaults.add(ext);
+      }else{
+        requireImport(is(part,CT,'Override'));
+        attributes(part,['PartName','ContentType']);requireImport(!elements(part).length);
+        const name=attr(part,'PartName'),type=attr(part,'ContentType');
+        requireImport(name?.startsWith('/')&&parts.has(name.slice(1))&&types.get(name.slice(1))===type&&!overrides.has(name.slice(1)));
+        overrides.add(name.slice(1));
+      }
+    }
+    requireImport(defaults.has('rels'));
+    for(const path of parts.keys())if(types.has(path))requireImport(overrides.has(path));
+    return out;
+  }
+  function relationships(parts,path,base,rules,required) {
+    const ids=new Map(), seen=new Set(), root=parts.get(path);
+    if(!root){requireImport(!required&&!rules.some(([p])=>parts.has(p)));return ids;}
+    for(const rel of only(root,PR,'Relationships')){
+      requireImport(is(rel,PR,'Relationship'));
+      attributes(rel,['Id','Type','Target','TargetMode']);requireImport(!elements(rel).length);
+      const id=attr(rel,'Id'),type=attr(rel,'Type'),target=attr(rel,'Target'),mode=attr(rel,'TargetMode');
+      requireImport(id&&/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(id)&&!ids.has(id)&&
+        (mode===null||mode==='Internal'),'unsupported-relationship');
+      const rule=rules.find(([p,t])=>t===type&&(target==='/'+p||p.startsWith(base)&&target===p.slice(base.length)));
+      requireImport(rule&&parts.has(rule[0])&&!seen.has(rule[0]),'unsupported-relationship');
+      ids.set(id,rule[0]);seen.add(rule[0]);
+    }
+    for(const [p] of rules)if(parts.has(p))requireImport(seen.has(p),'unsupported-relationship');
+    return ids;
+  }
+
+  function readWordRun(node) {
+    const children=only(node,W,'r');
+    whitelist(children,W,['rPr','t','tab','br','cr']);
+    const props=unique(children,W,'rPr'),run={text:''},chunks=[];
+    let chars=0;
+    if(props){
+      requireImport(children[0]===props);
+      attributes(props);const n=elements(props);whitelist(n,W,['b','i','u']);
+      for(const [name,field] of [['b','bold'],['i','italic'],['u','underline']]){
+        const p=unique(n,W,name);if(!p)continue;
+        attributes(p,['val'],W);requireImport(!elements(p).length);
+        const val=attr(p,'val',W);
+        if(name==='u'){
+          requireImport(val==='single');run[field]=true;
+        }else{
+          // Explicit off may override inherited heading styling; the v1
+          // model/exporter cannot represent that override without loss.
+          requireImport([null,'true','1','on'].includes(val));run[field]=true;
+        }
+      }
+    }
+    for(const n of children){
+      if(n===props)continue;
+      let text;
+      if(is(n,W,'t'))text=leaf(n);
+      else{attributes(n);requireImport(!elements(n).length);text=is(n,W,'tab')?'\t':'\n';}
+      chars+=text.length;requireImport(chars<=MAX_DOC_BYTES,'size-limit');chunks.push(text);
+    }
+    run.text=chunks.join('');return run;
+  }
+  async function importDocx(bytes) {
+    const parts=await opc(bytes,DOC_PARTS,['_rels/.rels','word/_rels/document.xml.rels']);
+    relationships(parts,'_rels/.rels','',[
+      ['word/document.xml',R+'/officeDocument'],['docProps/core.xml',PR+'/metadata/core-properties']
+    ],true);
+    relationships(parts,'word/_rels/document.xml.rels','word/',[
+      ['word/styles.xml',R+'/styles'],['word/numbering.xml',R+'/numbering']
+    ],false);
+    const docChildren=only(parts.get('word/document.xml'),W,'document');
+    requireImport(docChildren.length===1&&is(docChildren[0],W,'body'));
+    attributes(docChildren[0]);
+    const children=elements(docChildren[0]), styles=parts.get('word/styles.xml'), nums=parts.get('word/numbering.xml');
+    if(styles)requireImport(sameTree(styles,xml(wordStyles())));
+    const numIds=new Map();
+    if(nums)for(const n of only(nums,W,'numbering')){
+      if(!is(n,W,'num'))continue;
+      const id=parseNumber(attr(n,'numId',W),2048);
+      const def=unique(elements(n),W,'abstractNumId',true);
+      requireImport(!numIds.has(id));numIds.set(id,attr(def,'val',W));
+    }
+    const sections=children.filter(n=>is(n,W,'sectPr'));
+    requireImport(sections.length<=1&&(!sections.length||sections[0]===children.at(-1)));
+    if(sections.length){
+      // The editor does not store arbitrary section/layout data. Only the
+      // known A4/default section may round-trip; no headers/footers/columns.
+      const expected=xml('<w:sectPr xmlns:w="'+W+'"><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>');
+      requireImport(sameTree(sections[0],expected));
+    }
+    const para=children.filter(n=>n!==sections[0]);
+    requireImport(para.length<=2049,'size-limit');
+    let title='',hasTitle=false,runCount=0,previous='';
+    const blocks=[],instances=[];
+    const budget={left:MAX_DOC_BYTES};
+    for(const p of para){
+      const nodes=only(p,W,'p');
+      whitelist(nodes,W,['pPr','r']);
+      const prop=unique(nodes,W,'pPr');let kind='paragraph';
+      if(prop){
+        requireImport(nodes[0]===prop);attributes(prop);
+        const pp=elements(prop);requireImport(pp.length<=1);
+        if(pp.length){
+          const p0=pp[0];
+          if(is(p0,W,'pStyle')){
+            attributes(p0,['val'],W);requireImport(!elements(p0).length);
+            const s=attr(p0,'val',W);requireImport(styles&&['Normal','Title','Heading1','Heading2'].includes(s));
+            kind={Normal:'paragraph',Title:'title',Heading1:'heading1',Heading2:'heading2'}[s];
+          }else{
+            requireImport(is(p0,W,'numPr')&&nums);attributes(p0);
+            const ns=elements(p0);
+            requireImport(ns.length===2&&is(ns[0],W,'ilvl')&&is(ns[1],W,'numId'));
+            for(const n of ns){attributes(n,['val'],W);requireImport(!elements(n).length);}
+            requireImport(attr(ns[0],'val',W)==='0');
+            const id=parseNumber(attr(ns[1],'val',W),2048);
+            // Actual definitions/instance ids are checked against the model
+            // after all paragraphs, preserving list continuity and restart.
+            const numType=numIds.get(id);
+            requireImport(numType==='0'||numType==='1');
+            kind=numType==='0'?'number':'bullet';
+            if(previous!==kind)instances.push(kind);
+            requireImport(id===instances.length);
+          }
+        }
+      }
+      const runs=[];
+      for(const node of nodes){
+        if(node===prop)continue;
+        requireImport(++runCount<=4097,'size-limit');
+        const run=readWordRun(node);textField(run.text,MAX_DOC_BYTES,budget);runs.push(run);
+      }
+      if(kind==='title'){
+        requireImport(p===para[0]&&!hasTitle&&runs.length===1&&Object.keys(runs[0]).length===1);
+        title=runs[0].text;hasTitle=true;runCount--;
+        requireImport(encoder.encode(title).length<=512,'size-limit');
+      }else blocks.push({kind,runs});
+      previous=kind;
+    }
+    requireImport(runCount<=4096&&blocks.length>=1&&blocks.length<=2048,'size-limit');
+    if(nums)requireImport(sameTree(nums,xml(numbering(instances))));
+    const core=parts.get('docProps/core.xml');
+    if(core){
+      requireImport(is(core,CORE,'coreProperties'));
+      const coreTitle=unique(elements(core),DC,'title');
+      if(coreTitle)requireImport(leaf(coreTitle,false).replace(/\r\n|\r/g,'\n')===title);
+    }
+    const model={title,blocks};requireImport(encoder.encode(JSON.stringify(model)).length<=MAX_DOC_BYTES,'size-limit');
+    return model;
+  }
+
+  function cellReference(reference) {
+    const m=/^([A-Z])([1-9][0-9]{0,2})$/.exec(reference||'');
+    requireImport(m&&Number(m[2])<=128,'size-limit');
+    return [Number(m[2])-1,m[1].charCodeAt(0)-65];
+  }
+  function rectangle(reference) {
+    const pair=(reference||'').split(':');requireImport(pair.length===1||pair.length===2);
+    const a=cellReference(pair[0]),b=cellReference(pair.at(-1));
+    requireImport(a[0]<=b[0]&&a[1]<=b[1]);return b;
+  }
+  function optionalMetadata(node,ns,spec) {
+    if(!node)return;
+    attributes(node,spec.attrs||[]);
+    for(const [k,v] of Object.entries(spec.fixed||{}))requireImport(attr(node,k)===v);
+    const children=elements(node);
+    whitelist(children,ns,Object.keys(spec.children||{}));
+    for(const [name,s] of Object.entries(spec.children||{}))optionalMetadata(unique(children,ns,name),ns,s);
+  }
+  function importSheetValue(cell,shared) {
+    const ns=elements(cell),type=attr(cell,'t')||'n';
+    requireImport(['inlineStr','s','n'].includes(type));
+    if(type==='inlineStr'){
+      requireImport(ns.length===1&&is(ns[0],S,'is'));attributes(ns[0]);
+      const t=elements(ns[0]);requireImport(t.length===1&&is(t[0],S,'t'));return leaf(t[0]);
+    }
+    if(!ns.length&&type==='n')return '';
+    requireImport(ns.length===1&&is(ns[0],S,'v'));
+    const value=leaf(ns[0],false);requireImport(value.length<=2048,'size-limit');
+    if(type==='s'){
+      const index=parseNumber(value,shared.length);requireImport(index<shared.length);return shared[index];
+    }
+    requireImport(value===''||/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)&&Number.isFinite(Number(value)));
+    return value;
+  }
+  async function importXlsx(bytes) {
+    const parts=await opc(bytes,SHEET_PARTS,['_rels/.rels','xl/_rels/workbook.xml.rels']);
+    relationships(parts,'_rels/.rels','',[
+      ['xl/workbook.xml',R+'/officeDocument'],['docProps/core.xml',PR+'/metadata/core-properties'],['docProps/app.xml',R+'/extended-properties']
+    ],true);
+    const links=relationships(parts,'xl/_rels/workbook.xml.rels','xl/',[
+      ['xl/worksheets/sheet1.xml',R+'/worksheet'],['xl/sharedStrings.xml',R+'/sharedStrings'],
+      ['xl/styles.xml',R+'/styles'],['xl/theme/theme1.xml',R+'/theme']
+    ],true);
+    const wb=only(parts.get('xl/workbook.xml'),S,'workbook');
+    for(const [path,ns,name] of [['docProps/core.xml',CORE,'coreProperties'],['docProps/app.xml',APP,'Properties'],
+      ['xl/theme/theme1.xml','http://schemas.openxmlformats.org/drawingml/2006/main','theme']]){
+      if(parts.has(path))requireImport(is(parts.get(path),ns,name));
+    }
+    whitelist(wb,S,['sheets','workbookPr','workbookProtection','bookViews','definedNames','calcPr']);
+    optionalMetadata(unique(wb,S,'workbookPr'),S,{});
+    optionalMetadata(unique(wb,S,'workbookProtection'),S,{});
+    optionalMetadata(unique(wb,S,'definedNames'),S,{});
+    optionalMetadata(unique(wb,S,'calcPr'),S,{attrs:['calcId','fullCalcOnLoad']});
+    optionalMetadata(unique(wb,S,'bookViews'),S,{children:{workbookView:{attrs:['visibility','minimized','showHorizontalScroll','showVerticalScroll','showSheetTabs','tabRatio','firstSheet','activeTab','autoFilterDateGrouping'],fixed:{visibility:'visible',firstSheet:'0',activeTab:'0'}}}});
+    const sheets=only(unique(wb,S,'sheets',true),S,'sheets');
+    requireImport(sheets.length===1&&is(sheets[0],S,'sheet'));
+    const sheet=sheets[0];attributes(sheet,['name','sheetId','state',[R,'id']]);
+    requireImport(!!attr(sheet,'name')&&[null,'visible'].includes(attr(sheet,'state'))&&!elements(sheet).length&&links.get(attr(sheet,'id',R))==='xl/worksheets/sheet1.xml');
+    const st=parts.get('xl/styles.xml');
+    if(st){
+      // Import as values/text only. A single General-format default style may
+      // be present, but custom cell formats and style-dependent values may not.
+      const nodes=only(st,S,'styleSheet');
+      const metadataNames=['numFmts','fonts','fills','borders','cellStyleXfs','cellXfs','cellStyles','tableStyles','colors'];
+      whitelist(nodes,S,metadataNames);for(const name of metadataNames)unique(nodes,S,name);
+      optionalMetadata(unique(nodes,S,'numFmts'),S,{attrs:['count'],fixed:{count:'0'}});
+      const xfs=unique(nodes,S,'cellXfs',true);attributes(xfs,['count']);
+      const formats=elements(xfs);
+      requireImport(formats.length===1&&is(formats[0],S,'xf')&&[null,'1'].includes(attr(xfs,'count')));
+      const f=formats[0];attributes(f,['numFmtId','fontId','fillId','borderId','pivotButton','quotePrefix','xfId']);
+      requireImport(attr(f,'numFmtId')==='0'&&!elements(f).length&&['fontId','fillId','borderId','pivotButton','quotePrefix','xfId'].every(k=>[null,'0'].includes(attr(f,k))));
+    }
+    const shared=[],sst=parts.get('xl/sharedStrings.xml');
+    if(sst){
+      const n=only(sst,S,'sst',['count','uniqueCount']);requireImport(n.length<=128*26,'size-limit');
+      const budget={left:MAX_SHEET_BYTES};
+      for(const si of n){
+        const ts=only(si,S,'si');requireImport(ts.length===1&&is(ts[0],S,'t'));
+        shared.push(textField(leaf(ts[0]),2048,budget));
+      }
+      if(attr(sst,'uniqueCount')!==null)requireImport(parseNumber(attr(sst,'uniqueCount'),128*26)===shared.length);
+    }
+    const ws=only(parts.get('xl/worksheets/sheet1.xml'),S,'worksheet');
+    whitelist(ws,S,['sheetPr','dimension','sheetViews','sheetFormatPr','sheetData','pageMargins']);
+    optionalMetadata(unique(ws,S,'sheetPr'),S,{children:{outlinePr:{attrs:['summaryBelow','summaryRight']},pageSetUpPr:{}}});
+    optionalMetadata(unique(ws,S,'sheetViews'),S,{children:{sheetView:{attrs:['workbookViewId'],children:{selection:{attrs:['activeCell','sqref']}}}}});
+    optionalMetadata(unique(ws,S,'sheetFormatPr'),S,{attrs:['baseColWidth','defaultRowHeight']});
+    optionalMetadata(unique(ws,S,'pageMargins'),S,{attrs:['left','right','top','bottom','header','footer']});
+    const dim=unique(ws,S,'dimension');let bounds=null;
+    if(dim){attributes(dim,['ref']);requireImport(!elements(dim).length);bounds=rectangle(attr(dim,'ref'));}
+    const values=new Map(),budget={left:MAX_SHEET_BYTES};
+    let lastRow=-1,maxRow=0,maxCol=0;
+    const rows=only(unique(ws,S,'sheetData',true),S,'sheetData');requireImport(rows.length<=128,'size-limit');
+    for(const row of rows){
+      requireImport(is(row,S,'row'));attributes(row,['r']);
+      const r=parseNumber(attr(row,'r'),128)-1;
+      requireImport(r>=0&&r>lastRow);lastRow=r;maxRow=Math.max(maxRow,r);
+      let lastCol=-1;const cells=elements(row);requireImport(cells.length<=26,'size-limit');
+      for(const c of cells){
+        requireImport(is(c,S,'c'));attributes(c,['r','t','s']);
+        requireImport([null,'0'].includes(attr(c,'s')));
+        const [cr,col]=cellReference(attr(c,'r'));
+        requireImport(cr===r&&col>lastCol);lastCol=col;maxCol=Math.max(maxCol,col);
+        const value=textField(importSheetValue(c,shared),2048,budget);
+        requireImport(!/_x[0-9a-f]{4}_/i.test(value),'reserved-xstring-escape');
+        values.set(r*26+col,value);
+      }
+    }
+    if(bounds){requireImport(maxRow<=bounds[0]&&maxCol<=bounds[1]);[maxRow,maxCol]=bounds;}
+    return Array.from({length:maxRow+1},(_,r)=>Array.from({length:maxCol+1},(_,c)=>values.get(r*26+c)??''));
+  }
+
+  window.LiteRustOfficeFormats = Object.freeze({exportDocx,exportXlsx,importDocx,importXlsx});
 })();

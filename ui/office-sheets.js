@@ -377,7 +377,8 @@
     draw(false);notifyDirty();
     return Object.freeze({
       getSheet(){if(!live)fail('closed');if(!apply())fail('format');return validateSheet(model)},
-      setSheet(next,{force=false}={}){if(!live)fail('closed');const clean=validateSheet(next);if(isDirty()&&force!==true)return false;replace(clean,false);return true},
+      // An explicit host import is a new unsaved sheet; an ordinary host load establishes a clean baseline.
+      setSheet(next,{force=false,unsaved=false}={}){if(!live)fail('closed');const clean=validateSheet(next);if(isDirty()&&force!==true)return false;replace(clean,unsaved===true);return true},
       isDirty(){return live&&isDirty()},
       markSaved(snapshot){return pending&&pending.snapshot===snapshot?finishSave(pending,true):false},
       destroy(){if(!live)return;live=false;loadId++;pending=null;panel.remove()}

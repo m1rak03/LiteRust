@@ -109,6 +109,17 @@ const fixture = {title:'Заявление',blocks:[
     await enBody.click();await enBody.press('Control+End');await p.keyboard.insertText(' amended');
     assert.equal((await doc()).title,'First\r\nLine','body editing must not silently flatten an imported title');
     pass('editing body preserves imported title data');
+    await p.evaluate(d=>editor.setDocument(d,{force:true,unsaved:true}),fixture);
+    assert.equal(await isDirty(),true,'freshly imported document is unsaved before typing');
+    assert.deepEqual(await doc(),fixture);
+    assert.equal(await p.evaluate(d=>editor.setDocument(d),literal),false,'dirty import cannot be replaced accidentally');
+    await p.getByRole('textbox',{name:'Document title'}).fill('Edited imported title');
+    await btn('Undo').click();assert.deepEqual(await doc(),fixture);
+    assert.equal(await isDirty(),true,'undo to import baseline must not mark unpersisted data saved');
+    await btn('Save').click();await p.evaluate(()=>saves.at(-1).ack(false));assert.equal(await isDirty(),true);
+    await btn('Save').click();await p.evaluate(()=>saves.at(-1).ack(true));assert.equal(await isDirty(),false);
+    await p.evaluate(d=>editor.setDocument(d),literal);assert.equal(await isDirty(),false,'ordinary native read defaults clean');
+    pass('imported DOCX stays unsaved before typing, across undo and failed Save; ACK cleans');
     await p.evaluate(d=>editor.setDocument(d,{force:true}),literal);
     const before=(await doc());await p.evaluate(()=>editor.destroy());
     assert.equal(await p.locator('#host').textContent(),'');assert.equal(before.title,literal.title);
@@ -143,6 +154,50 @@ const fixture = {title:'Заявление',blocks:[
     },JSON.parse(await fs.promises.readFile(file,'utf8')));
     assert.deepEqual(reopened,written);await other.close();
     pass('real local JSON save, tab close, offline new-context reopen; Ctrl+P snapshot not ambient print');
+    // Mount through the actual hub, not only the isolated component. Global
+    // browser/theme styles must never wash out the two white paper surfaces.
+    let hub=read('ui/toolbar.html').replace('/* APPEARANCE_SCRIPT */',read('ui/appearance.js'));
+    for(const name of ['editor','print','sheets','formats','host'])hub=hub.replace('/* OFFICE_'+name.toUpperCase()+'_SCRIPT */',read('ui/office-'+name+'.js'));
+    for(const name of ['editor','sheets'])hub=hub.replace('/* OFFICE_'+name.toUpperCase()+'_CSS */',read('ui/office-'+name+'.css'));
+    const integrated=await browser.newPage({viewport:{width:690,height:840}});
+    const hubErrors=[];integrated.on('pageerror',e=>hubErrors.push(e.message));
+    await integrated.setContent(hub);
+    await integrated.evaluate(()=>{
+      window.sent=[];window.ipc={postMessage:s=>sent.push(JSON.parse(s))};
+      window.fixture={tabs:[{id:25,title:'Ordinary'},{id:26,title:'Office'}],active:0,live_ids:[25],url:'https://example.invalid/',print_source:'1:0:25:7:3',hidden_tools:[],window_count:1,settings_tab:false,service_panel:null};
+      browserUpdate(fixture);openPanel('tools');
+    });
+    await integrated.locator('#tool-office').click();
+    await integrated.evaluate(()=>browserUpdate({...fixture,active:1,url:'literust://office',service_panel:'office',print_source:null}));
+    const revision={session:'0123456789abcdef0123456789abcdef',sequence:0};
+    await integrated.evaluate(({doc,revision})=>{
+      const req=sent.find(x=>x.action==='office_load');officeReply({request:req.request,ok:true,revision,document:doc});
+    },{doc:fixture,revision});
+    await integrated.locator('[data-office-action=preview]').click();
+    await integrated.evaluate(revision=>{
+      const req=sent.find(x=>x.action==='office_prepare');officeReply({request:req.request,ok:true,revision:{...revision,sequence:1}});
+    },revision);
+    for(const width of [320,690,1120]){
+      await integrated.setViewportSize({width,height:840});
+      const metrics=await integrated.evaluate(()=>{
+        const e=document.querySelector('.office-editor__body'),p=e.querySelector('p'),head=e.querySelector('h1');
+        const pp=document.querySelector('#office-preview-page p');const bodyStyle=getComputedStyle(e),pStyle=getComputedStyle(p),previewStyle=getComputedStyle(pp);
+        return {editorColor:bodyStyle.color,paragraphColor:pStyle.color,headingColor:getComputedStyle(head).color,paragraphSize:pStyle.fontSize,
+          previewColor:previewStyle.color,previewSize:parseFloat(previewStyle.fontSize),
+          chosen:Array.from(document.querySelectorAll('#office .office-editor__format button')).map(b=>[b.getBoundingClientRect().width,b.getBoundingClientRect().height]),
+          fits:[...document.querySelectorAll('#office-workbench,.office-editor,.office-editor__format,#office-preview-page')].every(e=>e.scrollWidth<=e.clientWidth+1)};
+      });
+      assert.equal(metrics.editorColor,'rgb(29, 35, 40)');
+      assert.equal(metrics.paragraphColor,metrics.editorColor,'editor paragraph must not inherit muted theme foreground');
+      assert.equal(metrics.headingColor,metrics.editorColor);
+      assert.equal(metrics.paragraphSize,'16px');
+      assert.equal(metrics.previewColor,'rgb(23, 23, 23)','preview paragraph must not inherit muted theme foreground');
+      assert.ok(Math.abs(metrics.previewSize-11*4/3)<.02);
+      assert(metrics.chosen.every(([w,h])=>w>=36&&h>=36));
+      assert(metrics.fits);
+    }
+    assert.deepEqual(hubErrors,[]);await integrated.close();
+    pass('real service-page paper styles independent of theme at 320/690/1120');
     console.log(n+'/'+n+' office editor scenarios passed');
   } finally {await browser.close();if(dir){const f=path.join(dir,'document.json');if(fs.existsSync(f))fs.unlinkSync(f);fs.rmdirSync(dir);}}
 })().catch(e=>{console.error(e);process.exitCode=1;});

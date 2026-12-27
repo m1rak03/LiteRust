@@ -22,3 +22,33 @@
 .office-editor__status{flex:1 1 10rem;min-width:0;overflow-wrap:anywhere;color:var(--muted,#a6b2be);font-size:.85rem}
 .office-editor__status:is([data-state=error],[data-state=invalid],[data-state=limit]){font-weight:600;color:var(--text,#e7edf7)}
 @media(max-width:420px){.office-editor__body{min-height:12rem}.office-editor__footer{align-items:stretch}}
+
+/* The app-wide hub styles use muted foreground and 13px P elements. They must
+   not bleed into the actual white document surfaces, even in dark themes.
+   The preview host imports only <main> from the generated print document, so
+   explicitly give that fragment its intended print typography, independent
+   of the surrounding hub. Keep paper styles scoped to the Office service. */
+#office .office-editor__body :is(p,div,h1,h2,li){color:inherit}
+#office .office-editor__body :is(p,div,li){font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+#office .office-editor__body :is(p,div){margin:0 0 .55em}
+#office .office-editor__format button{min-width:36px;min-height:36px}
+#office #office-preview-page main{color:#171717;font:11pt/1.45 system-ui,"Segoe UI",sans-serif}
+#office #office-preview-page :is(h1,h2,p,li){color:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+#office #office-preview-page :is(h1,h2){line-height:1.2}
+#office #office-preview-page h1{font-size:17pt;margin:0 0 .45em}
+#office #office-preview-page h1.title{font-size:22pt;margin:0 0 .6em}
+#office #office-preview-page h2{font-size:14pt;margin:0 0 .4em}
+#office #office-preview-page :is(p,li){font:inherit;min-height:1.45em;margin:0 0 .4em}
+#office #office-preview-page :is(ul,ol){padding-inline-start:1.8em;margin:0 0 .4em}
+#office #office-preview-page li{margin-bottom:.12em}
+@media(max-width:420px){
+  #office .office-editor__format select{flex:1 1 100%;max-width:100%}
+  #office .office-editor__footer button{flex:1 1 auto}
+}
+@media(max-width:420px){
+  #office .utility-heading{gap:8px;margin-bottom:14px}
+  #office .utility-heading h2{font-size:20px;letter-spacing:-.3px;overflow-wrap:anywhere}
+  #office .utility-heading .close-panel{flex:none}
+  #office #office-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  #office #office-actions button{min-width:0;min-height:36px;padding:8px 6px;white-space:normal;line-height:1.25;overflow-wrap:anywhere}
+}

@@ -394,7 +394,13 @@ body.split-active{--page-start:172px}
 #office{padding:22px clamp(16px,4vw,40px) 40px;overflow:auto}
 #office-actions,#office-preview-actions{display:flex;flex-wrap:wrap;gap:8px}
 #office-status{display:block;margin:10px 0;color:var(--muted)}
-#office-preview-page{color:#171717;background:#fff;max-width:794px;margin:12px auto;padding:clamp(16px,5vw,56px);overflow-wrap:anywhere;white-space:pre-wrap;min-height:260px}
+#office-layout{border:1px solid var(--line);border-radius:8px;display:flex;flex-wrap:wrap;gap:12px;padding:8px 12px;margin:12px 0}
+#office-layout label{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+#office-workbench,#office-document,#office-sheet-host{min-width:0;max-width:100%}
+#office-import-docx,#office-import-xlsx{display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;font:inherit;margin:8px 0}
+#office-layout input{width:80px}
+#office-preview-label{color:var(--muted)}
+#office-preview-page{color:#171717;background:#fff;max-width:794px;margin:12px auto;padding:clamp(16px,5vw,56px);overflow-wrap:anywhere;white-space:pre-wrap;min-height:0}
 #office-preview-page h1.title{font-size:22pt}
 </style></head><body>
 <div class="tabstrip"><button id="profile-account" title="Аккаунты Google, Яндекс и другие" aria-label="Аккаунты"><span class="google-g" data-icon="user"></span><span>Аккаунты<small>Google · Яндекс</small></span></button><button type="button" id="workspace-switcher" aria-label="Рабочие пространства" title="Рабочие пространства"><i class="workspace-icon" aria-hidden="true"></i><span id="workspace-label">Пространства</span></button><div class="tabs" id="tabs" aria-label="Вкладки"></div><div id="window-drag-space" aria-hidden="true"></div><div class="window-controls"><button id="window-minimize" aria-label="Свернуть окно">−</button><button id="window-maximize" aria-label="Развернуть окно">□</button><button id="window-close" aria-label="Закрыть окно">×</button></div></div>
@@ -1659,11 +1665,12 @@ const serviceCommands={office:'show_office',settings:'show_settings',passwords:'
 function servicePanel(value){return value.service_panel||(value.settings_tab?'settings':null);}
 let panelName=null,officeHost=null;
 window.officeReply=data=>officeHost?.reply(data);
+window.officeExportChunkReply=data=>officeHost?.chunkReply(data);
 window.officePrepareClose=()=>officeHost?.prepareClose()===true;
 window.officeUnfreeze=()=>officeHost?.unfreeze();
 window.officeReset=()=>{officeHost?.destroy();officeHost=null;};
 window.officeRequestPreview=()=>officeHost?.requestPreview();
-function enterOffice(){if(!officeHost&&window.LiteRustOfficeHost&&!state.private_mode)officeHost=LiteRustOfficeHost.mount(document.getElementById('office-host'),{language:document.documentElement.lang,send});}
+function enterOffice(){if(!officeHost&&window.LiteRustOfficeHost&&!state.private_mode)officeHost=LiteRustOfficeHost.mount(document.getElementById('office-host'),{language:document.documentElement.lang,send,isActive:()=>servicePanel(state)==='office'});}
 let printSource=null, printSourceChanged=false;
 function updatePrintSource(){
   if(printSource && printSource!==state.print_source)printSourceChanged=true;

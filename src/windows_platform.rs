@@ -506,6 +506,28 @@ pub fn choose_office_sheet(view: &wry::WebView) -> windows::core::Result<Option<
     )
 }
 
+pub fn choose_office_export(
+    view: &wry::WebView,
+    kind: literust_browser::office_export::ExportKind,
+) -> windows::core::Result<Option<PathBuf>> {
+    use literust_browser::office_export::ExportKind;
+    match kind {
+        ExportKind::Docx => choose_local_file(
+            view,
+            "LiteRust.docx",
+            "Word document (*.docx)\0*.docx\0\0",
+            windows::core::w!("docx"),
+            true,
+        ),
+        ExportKind::Xlsx => choose_local_file(
+            view,
+            "LiteRust.xlsx",
+            "Excel workbook (*.xlsx)\0*.xlsx\0\0",
+            windows::core::w!("xlsx"),
+            true,
+        ),
+    }
+}
 fn choose_file(
     view: &wry::WebView,
     filename_hint: &str,

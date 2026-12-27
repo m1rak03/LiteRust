@@ -144,6 +144,9 @@ jobs:
       - run: node tools/test-office-sheets.cjs
       - run: node tools/test-office-acceptance.cjs
       - run: node tools/test-office-formats.cjs --readers --browser
+      - run: node tools/test-office-transfer.cjs
+      - run: node tools/test-office-import-host.cjs
+      - run: node tools/test-office-print-native-layout.cjs
       - run: node tools/test-profiles.cjs
       - run: node tools/test-settings-sidebar.cjs
       - run: node tools/test-shortcuts.cjs

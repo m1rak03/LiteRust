@@ -196,6 +196,40 @@ async function browser(){
    console.log('PASS exact dirty notifications, uncommitted edits, failed/stale ACK, cancellation, confirmed discard, hidden async import, standalone download not acknowledged');++passed;
    await context.close();
   }
+  {
+   const context=await b.newContext({viewport:{width:850,height:760},offline:true}),page=await context.newPage();
+   await page.setContent('<main id="s"></main>');await page.addStyleTag({path:'ui/office-sheets.css'});await page.addScriptTag({path:'ui/office-sheets.js'});
+   let downloads=0;page.on('download',()=>downloads++);
+   const imported={version:1,rows:[[text('Итого'),text('15'),text('=SUM(A1:B1)')]]};
+   const newer={version:1,rows:[[text('Новый лист'),text('42'),text('=7+8')]]};
+   await page.evaluate(saved=>{window.dirty=[];window.requests=[];window.changes=[];window.inst=LiteRustOfficeSheets.mount(document.getElementById('s'),{
+      language:'en',sheet:saved,onDirtyChange:v=>dirty.push(v),onChange:v=>changes.push(v),onSave:(snapshot,ack)=>requests.push({snapshot,ack})
+   });},saved);
+   assert.equal(await page.evaluate(next=>inst.setSheet(next,{unsaved:true}),imported),true);
+   assert.equal(await page.evaluate(()=>inst.isDirty()),true,'explicit imported sheet immediately reports unsaved');
+   assert.deepEqual(await page.evaluate(()=>dirty.slice()),[false,true]);
+   assert.deepEqual(await page.evaluate(()=>changes.slice()),[imported]);assert.equal(await page.evaluate(()=>requests.length),0);assert.equal(downloads,0);
+   assert.equal(await page.locator('[data-cell="C1"]').innerText(),'=SUM(A1:B1)'); // values-as-text, not a formula
+   // An import may not silently overwrite dirty sheet, and must not initiate save.
+   assert.equal(await page.evaluate(next=>inst.setSheet(next,{unsaved:true}),newer),false);
+   assert.deepEqual(await page.evaluate(()=>inst.getSheet()),imported);
+   const save=page.locator('[data-action="save-file"]');
+   await save.click();assert.equal(await page.evaluate(()=>requests.length),1);
+   assert.equal(await page.evaluate(()=>requests[0].ack(false)),false);assert.equal(await page.evaluate(()=>inst.isDirty()),true);
+   await save.click();assert.equal(await page.evaluate(()=>requests.length),2);
+   // A later, explicitly confirmed unsaved import invalidates the previous snapshot acknowledgment.
+   assert.equal(await page.evaluate(next=>inst.setSheet(next,{force:true,unsaved:true}),newer),true);
+   assert.equal(await page.evaluate(()=>requests[1].ack(true)),false);assert.equal(await page.evaluate(()=>inst.isDirty()),true);
+   assert.deepEqual(await page.evaluate(()=>inst.getSheet()),newer);
+   await save.click();assert.equal(await page.evaluate(()=>requests.length),3);
+   assert.deepEqual(await page.evaluate(()=>requests[2].snapshot),newer);
+   assert.equal(await page.evaluate(()=>requests[2].ack(true)),true);assert.equal(await page.evaluate(()=>inst.isDirty()),false);
+   assert.deepEqual(await page.evaluate(()=>dirty.slice()),[false,true,false]);
+   assert.equal(await page.evaluate(next=>inst.setSheet(next),imported),true);assert.equal(await page.evaluate(()=>inst.isDirty()),false);
+   assert.deepEqual(await page.evaluate(()=>changes.slice()),[imported,newer]);assert.equal(downloads,0);
+   console.log('PASS explicit host XLSX values-as-text import dirty, replacement guard, failed/stale/exact native ack and clean load default');++passed;
+   await context.close();
+  }
  }finally{await b.close()}
 }
 (async()=>{if(!process.argv.includes('--unit'))await browser();console.log('TOTAL',passed,'PASS')})().catch(e=>{console.error(e);process.exitCode=1});
