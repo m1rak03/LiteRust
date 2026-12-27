@@ -24,6 +24,44 @@ async function run() {
       ];
       window.downloadManagerUpdate(entries);
     });
+    // A tooltip alone does not reveal the real suffix on a narrow window.
+    const endingVisible = await page.evaluate(() => {
+      const saved = entries[0].name;
+      entries[0].name = 'x'.repeat(231) + '.txt';
+      window.downloadManagerUpdate(entries);
+      const title = document.querySelector('[data-download-id="1"] .library-record-title');
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      range.setStart(title.firstChild, title.textContent.length - 4);
+      const end = range.getBoundingClientRect(), box = title.getBoundingClientRect();
+      const fits = end.left >= box.left - 1 && end.right <= box.right + 1 &&
+        end.top >= box.top - 1 && end.bottom <= box.bottom + 1;
+      entries[0].name = saved;
+      window.downloadManagerUpdate(entries);
+      return fits;
+    });
+    assert(endingVisible, 'filename suffix must be visible without a hover');
+    // Exercise the actual standalone library template as well as the toolbar.
+    const library = await browser.newPage({ viewport: { width: 320, height: 600 } });
+    library.on('pageerror', error => errors.push(error.message));
+    await library.setContent(fs.readFileSync('ui/library.html', 'utf8')
+      .replace('__TITLE__', 'Загрузки')
+      .replace('__LEAD__', 'Локальная проверка')
+      .replace('<!-- ENTRIES -->', '<div class="entry"><span class="entry-text"><strong class="download-name">' +
+        'x'.repeat(231) + '.txt</strong><small>https://fixture.example/file</small></span><span class="tag">Готово</span></div>'));
+    for (const width of [320, 690, 1120]) {
+      await library.setViewportSize({ width, height: 600 });
+      assert(await library.evaluate(() => {
+        const title = document.querySelector('.download-name'), range = document.createRange();
+        range.selectNodeContents(title);
+        range.setStart(title.firstChild, title.textContent.length - 4);
+        const end = range.getBoundingClientRect(), box = title.getBoundingClientRect();
+        return end.left >= box.left - 1 && end.right <= box.right + 1 &&
+          end.top >= box.top - 1 && end.bottom <= box.bottom + 1 &&
+          document.documentElement.scrollWidth <= innerWidth;
+      }), 'standalone library suffix must remain visible at ' + width);
+    }
+    await library.close();
     const entry = page.locator('[data-download-id="1"]');
     await page.waitForTimeout(500);
     assert.equal(await page.evaluate(() => sent.some(message => message.action === 'download_refresh')), false);

@@ -1563,8 +1563,7 @@ impl Browser {
                     let live = self.downloads.progress(entry.id);
                     #[cfg(not(windows))]
                     let live: Option<storage::DownloadProgress> = None;
-                    let name = entry.file.rsplit(['\\', '/']).next().unwrap_or_default();
-                    let name: String = name.chars().take(240).collect();
+                    let name = page_tools::download_label(&entry.file);
                     serde_json::json!({
                         "id": entry.id, "name": name, "source": entry.url, "status": entry.state(),
                         "started_at": entry.started_at, "has_folder": Path::new(&entry.file).is_absolute(),
@@ -4191,8 +4190,8 @@ fn render_library(kind: &str, data: &BrowserData, language: storage::Language) -
         DOWNLOADS => ("Загрузки", "Список загрузок. Файлы сохраняет движок WebView2; здесь отображается их статус.",
             data.downloads.iter().rev().take(150).map(|d| {
                 // This page must not expose local file:// links or paths as hrefs.
-                format!("<div class=\"entry\"><span class=\"entry-text\"><strong>{}</strong><small>{}</small></span><span class=\"tag\">{}</span></div>",
-                    escape_html(d.file.rsplit(['\\', '/']).next().unwrap_or(&d.file)),
+                format!("<div class=\"entry\"><span class=\"entry-text\"><strong class=\"download-name\">{}</strong><small>{}</small></span><span class=\"tag\">{}</span></div>",
+                    escape_html(&page_tools::download_label(&d.file)),
                     escape_html(&d.url), escape_html(&literust_browser::i18n::template(&d.status, language)))
             }).collect()),
         _ => ("LiteRust", "", vec![]),
@@ -5574,6 +5573,18 @@ mod tests {
             site_permission_policy(PermissionKind::ClipboardRead),
             PermissionResponse::Deny
         ));
+    }
+    #[test]
+    fn download_library_labels_preserve_suffix_without_exposing_path() {
+        let mut data = BrowserData::default();
+        let file = format!("C:\\private\\{}<name>.txt", "x".repeat(248));
+        data.record_download_start(1, "https://fixture.example/file".into(), file.clone());
+        let doc = render_library(DOWNLOADS, &data, storage::Language::Ru);
+        let label = escape_html(&page_tools::download_label(&file));
+        assert!(doc.contains(&format!("<strong class=\"download-name\">{label}</strong>")));
+        assert!(label.ends_with("&lt;name&gt;.txt"));
+        assert!(!doc.contains("C:\\private"));
+        assert_eq!(data.downloads[0].file, file);
     }
     #[test]
     fn escaped_library_data() {
