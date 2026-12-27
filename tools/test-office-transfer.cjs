@@ -7,12 +7,14 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   for(const name of ['editor','print','sheets','formats','host'])await p.addScriptTag({content:fs.readFileSync('ui/office-'+name+'.js','utf8')});
   await p.evaluate(()=>{window.sent=[];window.host=LiteRustOfficeHost.mount(document.querySelector('#host'),{language:'en',send:(action,data)=>sent.push({action,...data})});});
   const last=()=>p.evaluate(()=>sent.at(-1)),revision={session:'0123456789abcdef0123456789abcdef',sequence:0};
-  const document={title:'Заявление',blocks:[{kind:'paragraph',runs:[{text:'&'.repeat(30000)+'Проверка печати № 71'}]}]};
+  const png=fs.readFileSync('tools/office-image-canvas.fixture.b64','utf8').trim();
+  const document={title:'Заявление',blocks:[{kind:'paragraph',runs:[{text:'&'.repeat(30000)+'Проверка печати № 71'}]},{kind:'table',rows:[[{runs:[{text:'Ячейка'}]},{runs:[{text:'Значение',bold:true}]}]]},{kind:'image',png,alt:'Картинка из локальной PNG'}]};
   let load=await last();
   await p.evaluate(({load,revision,document})=>host.reply({request:load.request,ok:true,revision,document}),{load,revision,document});
-  const expected=Buffer.from(await p.evaluate(document=>Array.from(LiteRustOfficeFormats.exportDocx(document)),document));
+  const expected=Buffer.from(await p.evaluate(async document=>Array.from(await LiteRustOfficeFormats.exportDocxChecked(document)),document));
   assert(expected.length>65536);
   await p.locator('#office-export-docx').click();
+  await p.waitForFunction(()=>sent.some(x=>x.action==='office_export_begin'));
   const begin=await last();assert.equal(begin.action,'office_export_begin');assert.deepEqual(begin.expected,revision);assert.equal(begin.kind,'docx');assert.equal(begin.total_bytes,expected.length);
   const ticket={id:'fedcba9876543210fedcba9876543210',revision,kind:'docx',total_bytes:expected.length,chunks:Math.ceil(expected.length/65536)};
   await p.evaluate(({begin,revision,ticket})=>host.reply({request:begin.request,ok:true,revision,ticket}),{begin,revision,ticket});

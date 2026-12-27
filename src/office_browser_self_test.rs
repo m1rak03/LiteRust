@@ -1,0 +1,423 @@
+//! Integrated Windows Browser + Office toolbar acceptance. Only the destination
+//! normally returned by native file pickers is supplied by this disposable
+//! fixture. All UI requests, replies, preview guards and output completion
+//! events use the real Browser. No printer dialog or existing user file.
+use super::{
+    create_browser, dispatch_browser_event, office_self_test, windows_platform, AppEvent, Browser,
+    Paper, PdfLayout, UiCommand, WindowMessage, WindowOptions,
+};
+use literust_browser::{
+    local_profiles::Catalog,
+    office_document::{OfficeDocument, OfficeRevision, OfficeSession},
+    office_print::{PrintLayout, PrintOrientation, PrintPaper},
+    storage::{self, BrowserData, Language, Tab},
+};
+use serde::Deserialize;
+use std::{
+    fs::OpenOptions,
+    io::Write,
+    sync::{
+        atomic::{AtomicI8, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use tao::{
+    event::Event,
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::run_return::EventLoopExtRunReturn,
+};
+
+#[derive(Deserialize)]
+struct Fixture {
+    title: String,
+    paragraphs: Vec<String>,
+    foreign: String,
+}
+
+impl Fixture {
+    fn same_doc(&self, doc: &OfficeDocument) -> bool {
+        // Compare strict typed documents rather than depending on the
+        // internal Rust representation of paragraph and table blocks.
+        let expected = serde_json::json!({
+            "title": self.title,
+            "blocks": self.paragraphs.iter().map(|text| serde_json::json!({
+                "kind":"paragraph", "runs":[{"text":text}]
+            })).collect::<Vec<_>>()
+        });
+        serde_json::from_value::<OfficeDocument>(expected).is_ok_and(|value| value == *doc)
+    }
+    // Edit the real contenteditable and textarea, and generate their actual
+    // input events. No synthetic native replies or editor-model injection.
+    fn edit_script(&self) -> String {
+        format!(
+            r#"(()=>{{
+const host=document.getElementById('office-editor-host');
+const title=host?.querySelector('.office-editor__title'),body=host?.querySelector('.office-editor__body');
+if(!title||!body||host.inert)return false;
+title.value={title};title.dispatchEvent(new InputEvent('input',{{bubbles:true,inputType:'insertText'}}));
+body.replaceChildren(...{paragraphs}.map(text=>{{const p=document.createElement('p');p.textContent=text;return p;}}));
+body.dispatchEvent(new InputEvent('input',{{bubbles:true,inputType:'insertText'}}));
+const save=host.querySelector('[data-office-action=save]');if(!save||save.disabled)return false;save.click();return true;
+}})()"#,
+            title = serde_json::to_string(&self.title).unwrap(),
+            paragraphs = serde_json::to_string(&self.paragraphs).unwrap()
+        )
+    }
+    fn preview_script(&self) -> String {
+        format!(
+            r#"(()=>{{
+const host=document.getElementById('office-preview'),paper=document.getElementById('office-preview-page');
+const title=paper?.querySelector('h1')?.textContent;
+const paragraphs=Array.from(paper?.querySelectorAll('p')||[],p=>p.textContent);
+return !!host&&!host.hidden&&title==={title}&&JSON.stringify(paragraphs)===JSON.stringify({paragraphs})&&!document.getElementById('office-pdf').disabled;
+}})()"#,
+            title = serde_json::to_string(&self.title).unwrap(),
+            paragraphs = serde_json::to_string(&self.paragraphs).unwrap()
+        )
+    }
+}
+
+const A4: PrintLayout = PrintLayout {
+    paper: PrintPaper::A4,
+    orientation: PrintOrientation::Portrait,
+    margins: 15,
+};
+const LETTER: PrintLayout = PrintLayout {
+    paper: PrintPaper::Letter,
+    orientation: PrintOrientation::Landscape,
+    margins: 23,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Boot,
+    OfficeLoad,
+    Save,
+    PrepareA4,
+    A4Ready,
+    Ordinary,
+    OrdinaryProbe,
+    OfficeBack,
+    OfficeBackProbe,
+    RejectOutput,
+    A4Output,
+    Layout,
+    PrepareLetter,
+    LetterReady,
+    LetterOutput,
+    OrdinaryExport,
+    Complete,
+}
+
+#[derive(Default)]
+struct Job {
+    request: Option<u32>,
+    ack: Option<bool>,
+    verified: Option<OfficeRevision>,
+    pdf: Option<bool>,
+}
+
+impl Job {
+    fn start(&mut self, request: u32) -> Result<(), &'static str> {
+        if self.request.is_some() {
+            return Err("Unexpected duplicate Office request");
+        }
+        self.request = Some(request);
+        Ok(())
+    }
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn eval(view: &wry::WebView, script: &str, flag: &Arc<AtomicI8>) -> Result<(), wry::Error> {
+    flag.store(0, Ordering::Relaxed);
+    let answer = flag.clone();
+    view.evaluate_script_with_callback(script, move |json| {
+        answer.store(if json == "true" { 1 } else { -1 }, Ordering::Relaxed);
+    })
+}
+
+fn check(flag: &Arc<AtomicI8>) -> Result<bool, &'static str> {
+    match flag.load(Ordering::Relaxed) {
+        1 => Ok(true),
+        -1 => Err("Native WebView DOM assertion returned false"),
+        _ => Ok(false),
+    }
+}
+
+fn select(browser: &mut Browser, id: u64) -> Result<(), &'static str> {
+    let index = browser
+        .data
+        .tabs
+        .iter()
+        .position(|tab| tab.id == id)
+        .ok_or("Fixture tab missing")?;
+    browser.handle(UiCommand::SelectTab {
+        index,
+        tab_id: Some(id),
+    });
+    Ok(())
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let root = office_self_test::root()?;
+    // Browser construction may persist settings and create WebView profiles;
+    // insist that LOCALAPPDATA and app root point inside the fresh fixture.
+    let local = std::path::PathBuf::from(
+        std::env::var_os("LOCALAPPDATA").ok_or("Fixture LOCALAPPDATA missing")?,
+    );
+    if local.canonicalize()? != root.canonicalize()? || !super::profile_root().starts_with(&local) {
+        return Err("Integrated Office test requires isolated browser profile".into());
+    }
+    for key in [
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+        "WEBVIEW2_USER_DATA_FOLDER",
+        "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+    ] {
+        std::env::remove_var(key);
+    }
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../tools/office-acceptance.fixture.json"))?;
+    let port = std::env::var("LITERUST_OFFICE_TEST_PORT")?.parse::<u16>()?;
+    if port == 0 {
+        return Err("Fixture port must be allocated".into());
+    }
+    let token = std::env::var("LITERUST_OFFICE_TEST_TOKEN")?;
+    let url = format!("http://127.0.0.1:{port}/{token}");
+    let path = root.join("fixture.literust-office");
+    let rejected_path = root.join("rejected.pdf");
+    let a4_path = root.join("fixture-print.pdf");
+    let letter_path = root.join("letter-landscape.pdf");
+    let normal_path = root.join("ordinary-print.pdf");
+    let mut log = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("results.log"))?;
+    let mut events = EventLoopBuilder::<WindowMessage>::with_user_event().build();
+    let mut data = BrowserData {
+        tabs: vec![Tab::web(&url)],
+        ..BrowserData::default()
+    }
+    .clean();
+    data.account_prompt_seen = true;
+    data.auto_discard = false;
+    data.browser_settings.language = Language::Ru;
+    let ordinary = data.tabs[0].id;
+    let options = WindowOptions {
+        private_mode: false,
+        downloads: Default::default(),
+        local_profiles: Catalog::load(&super::app_root())?,
+        vpn_vault: Default::default(),
+        vpn_port: None,
+        vpn_running: false,
+        system_vpn_active: false,
+    };
+    let mut browser = create_browser(&events, &events.create_proxy(), data, options, None)?;
+    let mut office_id = None;
+    let mut job = Job::default();
+    let mut prepared_request = None;
+    let mut prepared_revision = None;
+    let mut stage = Stage::Boot;
+    let toolbar_probe = Arc::new(AtomicI8::new(0));
+    let page_probe = Arc::new(AtomicI8::new(0));
+    let mut ordinary_pdf = None;
+    let mut ordinary_started = false;
+    let ordinary_busy = std::rc::Rc::new(std::cell::Cell::new(false));
+    let started = Instant::now();
+    let mut result: Result<(), Box<dyn std::error::Error>> =
+        Err("Integrated Office test timed out".into());
+
+    events.run_return(|event,_,flow| {
+        *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(50));
+        if started.elapsed()>=Duration::from_secs(60) {
+            let _=writeln!(log,"FAIL: timed out at {stage:?}; request={:?}, ack={:?}, verified={}, pdf={:?}",job.request,job.ack,job.verified.is_some(),job.pdf);
+            *flow=ControlFlow::Exit;
+            return;
+        }
+
+        // Use actual events posted from the native toolbar. Only substitute
+        // the picker destination; the guarded native export and its callback
+        // must still be exercised. A wrong preview request is injected once
+        // to prove the native guard as well as the host's success path.
+        let event_result=(||->Result<(),Box<dyn std::error::Error>> {
+            if let Event::UserEvent(WindowMessage::Browser{window,event})=event {
+                if window!=browser.window.id(){return Ok(());}
+                match &event {
+                    AppEvent::Ui(UiCommand::OfficeLoad{request}) => {
+                        if stage!=Stage::OfficeLoad {return Err("Unexpected Office load".into());}
+                        job.start(*request)?;
+                        office_id=Some(browser.active_id());
+                        if browser.current_url()!=storage::OFFICE || browser.pages.contains_key(&browser.active_id()) {
+                            return Err("Office did not open as a separate toolbar-only service".into());
+                        }
+                    }
+                    AppEvent::Ui(UiCommand::OfficeSave{request,document,save_as,..}) => {
+                        if stage!=Stage::Save||*save_as||!fixture.same_doc(document) {
+                            return Err("Unexpected editor save payload; refusing unplanned picker".into());
+                        }
+                        job.start(*request)?;
+                        browser.office_fixture_set_path(path.clone());
+                    }
+                    AppEvent::Ui(UiCommand::OfficePrepare{request,document,layout,..}) => {
+                        let expected=match stage{Stage::PrepareA4=>A4,Stage::PrepareLetter=>LETTER,_=>return Err("Unexpected preview command".into())};
+                        if *layout!=expected||!fixture.same_doc(document){return Err("Preview IPC changed content or layout".into());}
+                        job.start(*request)?;
+                    }
+                    AppEvent::OfficePreviewVerified{request,revision} if job.request==Some(*request) => {
+                        if !matches!(stage,Stage::PrepareA4|Stage::PrepareLetter){return Err("Unexpected preview verification event".into());}
+                        job.verified=Some(revision.clone());
+                    }
+                    AppEvent::Ui(UiCommand::OfficeAck{request,dirty,sheet_dirty,..}) if job.request==Some(*request) => {
+                        if *sheet_dirty || *dirty {return Err("Fixture document remained dirty after saved operation".into());}
+                        job.ack=Some(true);
+                    }
+                    AppEvent::OfficePdfFinished{request,success} if job.request==Some(*request)=>{
+                        job.pdf=Some(*success);
+                    }
+                    AppEvent::PdfFinished{path,success} if path==&normal_path=>{
+                        ordinary_pdf=Some(*success);
+                    }
+                    _=>{}
+                }
+                if let AppEvent::Ui(UiCommand::OfficeOutput{request,expected,preview_request,pdf})=&event {
+                    if !*pdf||prepared_request!=Some(*preview_request)||prepared_revision.as_ref()!=Some(expected) {
+                        return Err("Unexpected print source or physical print request".into());
+                    }
+                    job.start(*request)?;
+                    let (target,preview)=match stage{
+                        Stage::RejectOutput=>(rejected_path.clone(),preview_request.checked_add(1).ok_or("Fixture request limit")?),
+                        Stage::A4Output=>(a4_path.clone(),*preview_request),
+                        Stage::LetterOutput=>(letter_path.clone(),*preview_request),
+                        _=>return Err("Unexpected Office output command".into())
+                    };
+                    browser.office_fixture_output(*request,expected.clone(),preview,target);
+                    return Ok(());
+                }
+                // No arbitrary/native file selection or physical dialog in the
+                // fixture. Any unexpected UI command that could open one fails.
+                if matches!(&event,AppEvent::Ui(UiCommand::OfficeOpen{..}|UiCommand::OfficeSheetSave{..}|UiCommand::OfficeExportFinish{..}|UiCommand::PrintNative{..}|UiCommand::PrintPdf{..})) {
+                    return Err("Fixture attempted an unplanned native dialog".into());
+                }
+                dispatch_browser_event(&mut browser,event);
+            }
+            Ok(())
+        })();
+        if let Err(error)=event_result {
+            let _=writeln!(log,"FAIL {stage:?}: {error}");
+            result=Err(error);*flow=ControlFlow::Exit;return;
+        }
+
+        let ready=|browser:&Browser| browser.ready && browser.pages.get(&ordinary).is_some_and(|p|!p.loading&&p.view.url().is_ok_and(|u|u==url));
+        let progress=(||->Result<(),Box<dyn std::error::Error>>{
+            match stage {
+                Stage::Boot if ready(&browser)=>{
+                    if browser.print_source().is_none(){return Err("Ordinary page lacks print source".into());}
+                    browser.toolbar.evaluate_script("document.getElementById('tool-office').click()")?;
+                    stage=Stage::OfficeLoad;
+                }
+                Stage::OfficeLoad if job.ack==Some(true)&&!browser.office.blocked()=>{
+                    if office_id!=Some(browser.active_id())||!browser.office.has_session(){return Err("Office load lost its service session".into());}
+                    job.clear();
+                    eval(&browser.toolbar,&fixture.edit_script(),&toolbar_probe)?;
+                    stage=Stage::Save;
+                }
+                Stage::Save if check(&toolbar_probe)?&&job.ack==Some(true)&&!browser.office.blocked()=>{
+                    let session=OfficeSession::open(&path)?;
+                    if session.is_dirty()||!fixture.same_doc(session.document()){return Err("Actual toolbar save lost content".into());}
+                    writeln!(log,"PASS: real Office service entry, native load/editor input/save IPC and re-read of selected fixture file")?;
+                    job.clear();
+                    browser.toolbar.evaluate_script("document.querySelector('[data-office-action=preview]').click()")?;
+                    stage=Stage::PrepareA4;
+                }
+                Stage::PrepareA4|Stage::PrepareLetter if job.ack==Some(true)&&!browser.office.blocked()=>{
+                    prepared_request=job.request;
+                    prepared_revision=Some(job.verified.clone().ok_or("Preview acknowledged without native DOM marker verification")?);
+                    let next=if stage==Stage::PrepareA4{Stage::A4Ready}else{Stage::LetterReady};
+                    job.clear();
+                    eval(&browser.toolbar,&fixture.preview_script(),&toolbar_probe)?;
+                    stage=next;
+                }
+                Stage::A4Ready if check(&toolbar_probe)?=>{
+                    select(&mut browser,ordinary)?;
+                    stage=Stage::Ordinary;
+                }
+                Stage::Ordinary if browser.active_id()==ordinary&&ready(&browser)=>{
+                    let source=browser.print_source().ok_or("Normal page lost print source while Office preview exists")?;
+                    if source.is_empty(){return Err("Normal page has empty print identity".into());}
+                    let expected=serde_json::to_string(&fixture.foreign)?;
+                    let script=format!("document.querySelector('main')?.textContent==={expected}");
+                    eval(&browser.pages[&ordinary].view,&script,&page_probe)?;
+                    eval(&browser.toolbar,"(()=>{window.openPanel('tools');document.getElementById('tool-print').click();return document.getElementById('office').hidden&&!document.getElementById('print').hidden&&!document.getElementById('print-pdf').disabled;})()",&toolbar_probe)?;
+                    stage=Stage::OrdinaryProbe;
+                }
+                Stage::OrdinaryProbe if check(&toolbar_probe)?&&check(&page_probe)?=>{
+                    select(&mut browser,office_id.ok_or("Office tab missing")?)?;
+                    stage=Stage::OfficeBack;
+                }
+                Stage::OfficeBack if browser.current_url()==storage::OFFICE=>{
+                    if browser.print_source().is_some(){return Err("Office impersonated ordinary print source".into());}
+                    eval(&browser.toolbar,&fixture.preview_script(),&toolbar_probe)?;
+                    stage=Stage::OfficeBackProbe;
+                }
+                Stage::OfficeBackProbe if check(&toolbar_probe)?=>{
+                    writeln!(log,"PASS: real service tab switched to unrelated ordinary page/print panel and back; Office preview retained")?;
+                    browser.toolbar.evaluate_script("document.getElementById('office-pdf').click()")?;
+                    stage=Stage::RejectOutput;
+                }
+                Stage::RejectOutput if job.ack==Some(true)&&!browser.office.blocked()=>{
+                    if rejected_path.exists()||job.pdf.is_some(){return Err("Native bridge accepted incorrect preview request".into());}
+                    writeln!(log,"PASS: native Office output rejected wrong preview identity before writing any PDF")?;
+                    job.clear();
+                    browser.toolbar.evaluate_script("document.getElementById('office-pdf').click()")?;
+                    stage=Stage::A4Output;
+                }
+                Stage::A4Output if job.ack==Some(true)&&!browser.office.blocked()=>{
+                    if job.pdf!=Some(true)||!a4_path.is_file(){return Err("Actual Office A4 PDF export failed".into());}
+                    writeln!(log,"PASS: actual Office native PDF completion and acknowledgement (A4 portrait, 15 mm)")?;
+                    job.clear();
+                    eval(&browser.toolbar,"(()=>{for(const [id,value,event]of [['office-paper','Letter','change'],['office-orientation','landscape','change'],['office-margins','23','input']]){const e=document.getElementById(id);e.value=value;e.dispatchEvent(new Event(event,{bubbles:true}));}return document.getElementById('office-preview').hidden;})()",&toolbar_probe)?;
+                    stage=Stage::Layout;
+                }
+                Stage::Layout if check(&toolbar_probe)?=>{
+                    // Actual Office shortcut branch must create a fresh
+                    // preview, not invoke the ordinary physical print path.
+                    browser.run_shortcut("print");
+                    stage=Stage::PrepareLetter;
+                }
+                Stage::LetterReady if check(&toolbar_probe)?=>{
+                    browser.toolbar.evaluate_script("document.getElementById('office-pdf').click()")?;
+                    stage=Stage::LetterOutput;
+                }
+                Stage::LetterOutput if job.ack==Some(true)&&!browser.office.blocked()=>{
+                    if job.pdf!=Some(true)||!letter_path.is_file(){return Err("Actual Office landscape Letter output failed".into());}
+                    writeln!(log,"PASS: changed page layout invalidated old preview; Office Print shortcut prepared Letter landscape, 23 mm; native PDF completed")?;
+                    job.clear();
+                    select(&mut browser,ordinary)?;
+                    stage=Stage::OrdinaryExport;
+                }
+                Stage::OrdinaryExport if ordinary_pdf.is_some()=>{
+                    if ordinary_pdf!=Some(true)||ordinary_busy.get()||!normal_path.is_file(){return Err("Ordinary output failed".into());}
+                    writeln!(log,"PASS: real ordinary WebView exported separately using ordinary native PDF backend")?;
+                    stage=Stage::Complete;result=Ok(());*flow=ControlFlow::Exit;
+                }
+                Stage::OrdinaryExport if ready(&browser)&&browser.active_id()==ordinary&&!ordinary_started=>{
+                    let source=browser.print_source().ok_or("Ordinary print source missing on return")?;
+                    if !browser.confirm_print_source(&source){return Err("Ordinary print source guard rejected own document".into());}
+                    windows_platform::print_pdf(&browser.pages[&ordinary].view,normal_path.clone(),
+                        windows_platform::PdfOptions{header:"",footer:"",captions:false,backgrounds:false,layout:PdfLayout{paper:Paper::A4,landscape:false,scale_percent:100,margin_mm:15}},
+                        ordinary_busy.clone(),browser.proxy.clone())?;
+                    ordinary_started=true;
+                }
+                _=>{}
+            }
+            Ok(())
+        })();
+        if let Err(error)=progress{
+            let _=writeln!(log,"FAIL {stage:?}: {error}");result=Err(error);*flow=ControlFlow::Exit;
+        }
+    });
+    result
+}

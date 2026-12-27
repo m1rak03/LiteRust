@@ -52,3 +52,35 @@
   #office #office-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   #office #office-actions button{min-width:0;min-height:36px;padding:8px 6px;white-space:normal;line-height:1.25;overflow-wrap:anywhere}
 }
+
+/* Tables are atomic blocks between independent text editing surfaces, never a
+   contenteditable parent with browser-driven structural table mutations. */
+.office-editor__body--structured{display:grid;align-content:start;gap:12px}
+.office-editor__text-island{min-height:2em;min-width:0}
+.office-editor__table{min-width:0;max-width:100%;padding:8px;border:1px solid #aab5bb;border-radius:6px;background:#f6f8f9;color:#1d2328;white-space:normal}
+.office-editor__table-controls{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.office-editor__table-selected{width:100%;font-size:12px;color:#425462}
+.office-editor__table button,#office .office-editor__table button{border-radius:4px;border:1px solid #9caeb9;background:#fff;color:#24333e;font:12px/1.3 system-ui,sans-serif;padding:6px 8px;min-height:30px;margin:0;white-space:normal;overflow-wrap:anywhere}
+.office-editor__table button[data-office-table-action=remove],#office .office-editor__table button[data-office-table-action=remove]{color:#8b2525}
+.office-editor__table-scroll{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+.office-editor__table table{width:100%;min-width:100%;border-collapse:collapse;table-layout:fixed;color:#1d2328;background:#fff}
+.office-editor__table td{min-width:0;width:auto;border:1px solid #aab5bb;padding:0;vertical-align:top}
+.office-editor__table-cell,#office .office-editor__body .office-editor__table-cell{min-width:0;min-height:2.4em;margin:0;padding:6px;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.4 system-ui,sans-serif}
+.office-editor__table-cell[data-selected]{box-shadow:inset 0 0 0 1px #4d826e;background:#f4faf6}
+.office-editor__table-cell:focus-visible,.office-editor__text-island:focus-visible{outline:2px solid #397763!important;outline-offset:-2px!important}
+@media(max-width:420px){
+  .office-editor__table-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .office-editor__table-selected,.office-editor__table-controls [data-office-table-action=remove]{grid-column:1/-1}
+  .office-editor__table-controls button,#office .office-editor__table-controls button{min-width:0;padding:5px}
+}
+
+/* Embedded local image block. Native dimensions are model-derived; CSS may
+   scale display down, but cannot cause page overflow or change saved pixels. */
+.office-editor__image{display:grid;gap:7px;justify-items:start;min-width:0;max-width:100%;padding:8px;border:1px solid #aab5bb;border-radius:6px;background:#f6f8f9;color:#1d2328}
+.office-editor__image img{display:block;max-width:100%;height:auto;object-fit:contain}
+.office-editor__image-alt-label{display:grid;gap:4px;width:100%;min-width:0;color:#425462;font:12px/1.3 system-ui,sans-serif}
+.office-editor__image-alt,#office .office-editor__image-alt{margin:0;background:#fff;color:#1d2328;border:1px solid #9caeb9;font:14px/1.4 system-ui,sans-serif;padding:6px;min-height:30px}
+.office-editor__image-controls{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.office-editor__image button,#office .office-editor__image button{border-radius:4px;border:1px solid #9caeb9;background:#fff;color:#24333e;font:12px/1.3 system-ui,sans-serif;padding:6px 8px;min-height:30px;margin:0;white-space:normal;overflow-wrap:anywhere}
+.office-editor__image button[data-office-image-action=remove],#office .office-editor__image button[data-office-image-action=remove]{color:#8b2525}
+.office-editor__status:is([data-state=imageError],[data-state=staleImage]){font-weight:600}

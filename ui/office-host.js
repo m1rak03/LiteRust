@@ -37,7 +37,7 @@
     const editorHost=el('div',docHost,null,'office-editor-host');
     docHost.insertBefore(editorHost,previewHost);
     function message(ru,eng){status.textContent=t(ru,eng)}
-    function busy(){newBtn.disabled=openBtn.disabled=saveAsBtn.disabled=!!pending||dialogOpen||!!importing;pdf.disabled=print.disabled=!!pending||dialogOpen||!preview;editorHost.inert=!revision||dialogOpen||!!importing||!!pending?.unlock||pending?.action==='office_load';sheetHost.inert=!revision||dialogOpen||!!importing;retryBtn.hidden=!!revision||!!pending;paper.disabled=orientation.disabled=margins.disabled=dialogOpen;}
+    function busy(){newBtn.disabled=openBtn.disabled=saveAsBtn.disabled=!!pending||dialogOpen||!!importing;pdf.disabled=print.disabled=!!pending||dialogOpen||!!importing||!preview;editorHost.inert=!revision||dialogOpen||!!importing||!!pending?.unlock||pending?.action==='office_load';sheetHost.inert=!revision||dialogOpen||!!importing;retryBtn.hidden=!!revision||!!pending;paper.disabled=orientation.disabled=margins.disabled=dialogOpen;}
     function sendRequest(action,extra={},job={}) {
       if(pending||dialogOpen||importing||!alive)return false;
       const id=++request;pending={id,action,...job};busy();
@@ -62,7 +62,20 @@
     editorHost.inert=true;
     let sheetDirty=false;
     btn(sheetHost,'office-export-xlsx',t('Экспорт XLSX · значения как текст','Export XLSX · values as text'),()=>{try{const grid=w.LiteRustOfficeSheets.calculate(sheet.getSheet()).map(row=>row.map(value=>String(value??'')));exportBytes('xlsx',w.LiteRustOfficeFormats.exportXlsx(grid));}catch{message('Не удалось подготовить XLSX.','Unable to prepare XLSX.');}});
-    btn(docHost,'office-export-docx',t('Экспорт DOCX','Export DOCX'),()=>{try{exportBytes('docx',w.LiteRustOfficeFormats.exportDocx(editor.getDocument()));}catch{message('Не удалось подготовить DOCX.','Unable to prepare DOCX.');}});
+    btn(docHost,'office-export-docx',t('Экспорт DOCX','Export DOCX'),async()=>{
+      if(!alive||!revision||pending||dialogOpen||importing||!isActive())return;
+      const snapshot=structuredClone(editor.getDocument());
+      const job={base:structuredClone(revision),kind:'docx-export'};importing=job;busy();
+      try{
+        const bytes=await w.LiteRustOfficeFormats.exportDocxChecked(snapshot);
+        if(!alive||importing!==job)return;
+        importing=null;busy();
+        if(!isActive()||JSON.stringify(revision)!==JSON.stringify(job.base)){
+          message('Вкладка или документ изменились; экспорт отменён.','Tab or document changed; export cancelled.');return;
+        }
+        exportBytes('docx',bytes);
+      }catch{if(alive&&importing===job){importing=null;busy();}if(alive)message('Не удалось подготовить DOCX.','Unable to prepare DOCX.');}
+    });
     function exportBytes(kind,bytes){
       if(!revision||!(bytes instanceof w.Uint8Array)||!bytes.length||bytes.length>32*1024*1024)return;
       if(sendRequest('office_export_begin',{expected:revision,kind,total_bytes:bytes.length},{bytes,kind,base:structuredClone(revision)}))

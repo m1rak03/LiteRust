@@ -10,8 +10,9 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   const source={title:'Old draft',blocks:[{kind:'paragraph',runs:[{text:'Existing draft'}]}]};
   let load=await last();await p.evaluate(({load,revision,source})=>host.reply({request:load.request,ok:true,revision,document:source}),{load,revision,source});
   await p.locator('.office-editor__title').fill('Edited draft');
-  const doc={title:'Заявление',blocks:[{kind:'paragraph',runs:[{text:'Проверка печати № 71',bold:true}]}]};
-  const docx=Buffer.from(await p.evaluate(doc=>Array.from(LiteRustOfficeFormats.exportDocx(doc)),doc));
+  const png=fs.readFileSync('tools/office-image-canvas.fixture.b64','utf8').trim();
+  const doc={title:'Заявление',blocks:[{kind:'paragraph',runs:[{text:'Проверка печати № 71',bold:true}]},{kind:'table',rows:[[{runs:[{text:'Ячейка'}]},{runs:[{text:'Значение',italic:true}]}]]},{kind:'image',png,alt:'Альтернативный текст'}]};
+  const docx=Buffer.from(await p.evaluate(async doc=>Array.from(await LiteRustOfficeFormats.exportDocxChecked(doc)),doc));
   p.once('dialog',d=>d.dismiss());
   await p.locator('#office-import-docx').setInputFiles({name:'sample.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:docx});
   assert.equal(await p.locator('.office-editor__title').inputValue(),'Edited draft');assert.equal(await p.evaluate(()=>sent.filter(x=>x.action==='office_import_document').length),0);

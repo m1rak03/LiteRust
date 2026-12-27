@@ -16,6 +16,19 @@
   const MAX_SHEET_BYTES = 256 * 1024;
   const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
   const kinds = new Set(['paragraph','heading1','heading2','number','bullet']);
+  const TABLE_ROWS=40,TABLE_COLS=8,TABLE_CELLS=1024;
+  // Existing A4 section uses 11906 twips minus two one-inch margins.
+  const TABLE_WIDTH=9026;
+  function tableWidths(cols){
+    const base=Math.floor(TABLE_WIDTH/cols),remainder=TABLE_WIDTH%cols;
+    return Array.from({length:cols},(_,i)=>base+(i<remainder?1:0));
+  }
+  function tableProperties(){
+    const borders=['top','left','bottom','right','insideH','insideV']
+      .map(side=>'<w:'+side+' w:val="single" w:sz="4" w:space="0" w:color="auto"/>').join('');
+    return '<w:tblPr><w:tblW w:w="'+TABLE_WIDTH+'" w:type="dxa"/><w:tblBorders>'+borders+
+      '</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>';
+  }
 
   function error(code) {
     const e = new Error('Office export: ' + code);
@@ -62,7 +75,8 @@
     const entries = parts.map(([name, xml]) => {
       const path = encoder.encode(name);
       if (xml.length > MAX_OUTPUT_BYTES) error('size-limit');
-      const data = encoder.encode(XML + xml);
+      const data = typeof xml==='string'?encoder.encode(XML+xml):xml;
+      if(!(data instanceof Uint8Array))error('unsupported-part');
       const entry = {path, data, crc:checksum(data), offset:localSize};
       localSize += 30 + path.length + data.length;
       directorySize += 46 + path.length;
@@ -86,9 +100,9 @@
     u32(central+12,directorySize);u32(central+16,localSize);
     return output;
   }
-  function types(overrides) {
+  function types(overrides,images=false) {
     return '<Types xmlns="'+CT+'"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'+
-      '<Default Extension="xml" ContentType="application/xml"/>'+overrides.map(([name,type])=>
+      '<Default Extension="xml" ContentType="application/xml"/>'+(images?'<Default Extension="png" ContentType="image/png"/>':'')+overrides.map(([name,type])=>
         '<Override PartName="/'+name+'" ContentType="'+type+'"/>').join('')+'</Types>';
   }
   function rels(entries) {
@@ -130,16 +144,154 @@
       '<w:num w:numId="'+(i+1)+'"><w:abstractNumId w:val="'+(kind==='number'?0:1)+'"/>'+
       '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>').join('')+'</w:numbering>';
   }
-  function exportDocx(doc) {
+  const WP='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+  const A='http://schemas.openxmlformats.org/drawingml/2006/main';
+  const PIC='http://schemas.openxmlformats.org/drawingml/2006/picture';
+  const IMAGE_BYTES=128*1024,ALL_IMAGE_BYTES=256*1024,MAX_IMAGES=4;
+  const BASE64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const imagePaths=Array.from({length:MAX_IMAGES},(_,i)=>'word/media/image'+(i+1)+'.png');
+  function pngBase64(bytes){
+    const groups=[];
+    for(let i=0;i<bytes.length;i+=3){
+      const a=bytes[i],b=bytes[i+1]||0,c=bytes[i+2]||0;
+      groups.push(BASE64[a>>2]+BASE64[((a&3)<<4)|(b>>4)]+
+        (i+1<bytes.length?BASE64[((b&15)<<2)|(c>>6)]:'=')+(i+2<bytes.length?BASE64[c&63]:'='));
+    }
+    return groups.join('');
+  }
+  function decodePngBase64(text){
+    if(typeof text!=='string'||!text.length||text.length%4||text.length>Math.ceil(IMAGE_BYTES/3)*4)error('invalid-png');
+    const pad=text.endsWith('==')?2:text.endsWith('=')?1:0,length=text.length/4*3-pad;
+    if(length>IMAGE_BYTES)error('size-limit');
+    const bytes=new Uint8Array(length);
+    for(let i=0,k=0;i<text.length;i+=4){
+      const a=BASE64.indexOf(text[i]),b=BASE64.indexOf(text[i+1]);
+      const c=text[i+2]==='='?0:BASE64.indexOf(text[i+2]),d=text[i+3]==='='?0:BASE64.indexOf(text[i+3]);
+      if(a<0||b<0||c<0||d<0)error('invalid-png');
+      bytes[k++]=(a<<2)|(b>>4);
+      if(k<length)bytes[k++]=(b<<4)|(c>>2);
+      if(k<length)bytes[k++]=(c<<6)|d;
+    }
+    if(pngBase64(bytes)!==text)error('invalid-png');
+    return bytes;
+  }
+  function pngInfo(bytes){
+    const sig=[137,80,78,71,13,10,26,10];
+    if(!(bytes instanceof Uint8Array)||bytes.length>IMAGE_BYTES||
+      !sig.every((b,i)=>bytes[i]===b))error('invalid-png');
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    let pos=8,width=0,height=0,channels=0,ended=false,idat=false,chunks=0,packed=0,dpi=null;
+    const metadata=new Set(),data=[];
+    while(pos<bytes.length){
+      if(++chunks>512||bytes.length-pos<12)error('invalid-png');
+      const size=v.getUint32(pos),start=pos+8,end=start+size;
+      if(end+4>bytes.length)error('invalid-png');
+      const tag=String.fromCharCode(...bytes.subarray(pos+4,start));
+      if(checksum(bytes.subarray(pos+4,end))!==v.getUint32(end))error('invalid-png');
+      if(!width&&tag!=='IHDR')error('invalid-png');
+      if(tag==='IHDR'){
+        if(width||size!==13)error('invalid-png');
+        width=v.getUint32(start);height=v.getUint32(start+4);
+        const color=bytes[start+9];channels=color===2?3:color===6?4:0;
+        if(!width||width>1024||!height||height>1024||bytes[start+8]!==8||!channels||
+          bytes[start+10]||bytes[start+11]||bytes[start+12])error('invalid-png');
+      }else if(tag==='IDAT'){
+        idat=true;packed+=size;data.push(bytes.subarray(start,end));
+      }else if(tag==='IEND'){
+        if(!idat||size!==0||end+4!==bytes.length)error('invalid-png');
+        ended=true;break;
+      }else{
+        const sizes={sRGB:1,gAMA:4,cHRM:32,pHYs:9};
+        if(idat||!Object.hasOwn(sizes,tag)||size!==sizes[tag]||metadata.has(tag))error('invalid-png');
+        metadata.add(tag);
+        if(tag==='sRGB'&&bytes[start]>3||tag==='gAMA'&&v.getUint32(start)===0)error('invalid-png');
+        if(tag==='pHYs'){
+          const unit=bytes[start+8];if(unit>1)error('invalid-png');
+          if(unit===1){
+            const x=Math.round(v.getUint32(start)*0.0254),y=Math.round(v.getUint32(start+4)*0.0254);
+            if(x&&x===y)dpi=x;
+          }
+        }
+      }
+      pos=end+4;
+    }
+    if(!ended||!packed)error('invalid-png');
+    return {bytes,width,height,channels,data,packed,dpi};
+  }
+  async function verifyPngRaster(info){
+    const data=new Uint8Array(info.packed);let pos=0;
+    for(const part of info.data){data.set(part,pos);pos+=part.length;}
+    const stride=info.width*info.channels+1,size=stride*info.height;
+    let raw;
+    try{raw=await inflate(data,size,'deflate');}catch(e){
+      if(e?.code==='compression-unavailable')throw e;error('invalid-png-raster');
+    }
+    for(let i=0;i<raw.length;i+=stride)if(raw[i]>4)error('invalid-png-raster');
+  }
+  function imageExtent(info){
+    const cx=info.width*9525,cy=info.height*9525;
+    const scale=Math.min(1,TABLE_WIDTH*635/cx,(16838-2880)*635/cy);
+    return [Math.round(cx*scale),Math.round(cy*scale)];
+  }
+  function escapedAttr(text){
+    return escapeText(text).replaceAll('"','&quot;').replaceAll('\n','&#10;').replaceAll('\t','&#9;');
+  }
+  function drawingXml(info,index,alt){
+    const [cx,cy]=imageExtent(info),x=' cx="'+cx+'" cy="'+cy+'"';
+    return '<w:p><w:r><w:drawing><wp:inline xmlns:wp="'+WP+'" xmlns:a="'+A+'" xmlns:pic="'+PIC+'" xmlns:r="'+R+
+      '" distT="0" distB="0" distL="0" distR="0"><wp:extent'+x+'/><wp:effectExtent l="0" t="0" r="0" b="0"/>'+
+      '<wp:docPr id="'+index+'" name="Image '+index+'" descr="'+escapedAttr(alt)+'"/>'+
+      '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>'+
+      '<a:graphicData uri="'+PIC+'"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image'+index+
+      '.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId'+(index+2)+
+      '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext'+
+      x+'/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'+
+      '</wp:inline></w:drawing></w:r></w:p>';
+  }
+
+  function makeDocx(doc,checkedImages) {
     fields(doc,['title','blocks']); list(doc.blocks,2048);
     if (!doc.blocks.length) error('unsupported-model');
     const budget={left:MAX_DOC_BYTES};const title=textField(doc.title,512,budget);
     if (encoder.encode(title).length>512) error('size-limit');
-    const paras=[], instances=[];let previous='', runCount=0;
+    const paras=[], instances=[],images=[];let previous='', runCount=0,cellCount=0,imageBytes=0;
     if (title) paras.push('<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r>'+wordText(title)+'</w:r></w:p>');
+    function renderRuns(runs){
+      list(runs,4096-runCount);runCount+=runs.length;
+      const output=[];for(const run of runs)output.push(wordRun(run,budget));return output.join('');
+    }
     for (const block of doc.blocks) {
+      if(block?.kind==='image'){
+        if(!checkedImages)error('image-validation-required');
+        fields(block,['kind','png','alt']);
+        textField(block.alt,512,budget);if(encoder.encode(block.alt).length>512)error('size-limit');
+        const info=pngInfo(decodePngBase64(block.png));imageBytes+=info.bytes.length;
+        if(images.length>=MAX_IMAGES||imageBytes>ALL_IMAGE_BYTES)error('size-limit');
+        images.push(info);checkedImages.push(info);paras.push(drawingXml(info,images.length,block.alt));
+        previous='image';continue;
+      }
+      if(block?.kind==='table'){
+        fields(block,['kind','rows']);list(block.rows,TABLE_ROWS);
+        if(!block.rows.length)error('unsupported-model');
+        list(block.rows[0],TABLE_COLS);const cols=block.rows[0].length;
+        if(!cols)error('unsupported-model');
+        cellCount+=block.rows.length*cols;if(cellCount>TABLE_CELLS)error('size-limit');
+        const widths=tableWidths(cols),rows=[];
+        for(const row of block.rows){
+          list(row,TABLE_COLS);if(row.length!==cols)error('unsupported-model');
+          const cells=[];
+          for(const [i,cell] of row.entries()){
+            fields(cell,['runs']);
+            cells.push('<w:tc><w:tcPr><w:tcW w:w="'+widths[i]+'" w:type="dxa"/></w:tcPr><w:p>'+
+              renderRuns(cell.runs)+'</w:p></w:tc>');
+          }
+          rows.push('<w:tr>'+cells.join('')+'</w:tr>');
+        }
+        paras.push('<w:tbl>'+tableProperties()+'<w:tblGrid>'+
+          widths.map(width=>'<w:gridCol w:w="'+width+'"/>').join('')+'</w:tblGrid>'+rows.join('')+'</w:tbl>');
+        previous='table';continue;
+      }
       fields(block,['kind','runs']); if (!kinds.has(block.kind)) error('unsupported-model');
-      list(block.runs,4096-runCount);runCount+=block.runs.length;
       let prop='';
       if (block.kind==='heading1'||block.kind==='heading2') {
         prop='<w:pStyle w:val="'+(block.kind==='heading1'?'Heading1':'Heading2')+'"/>';
@@ -148,21 +300,30 @@
         prop='<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+instances.length+'"/></w:numPr>';
       }
       previous=block.kind;
-      const runs=[];for(const run of block.runs) runs.push(wordRun(run,budget));
-      paras.push('<w:p>'+(prop?'<w:pPr>'+prop+'</w:pPr>':'')+runs.join('')+'</w:p>');
+      paras.push('<w:p>'+(prop?'<w:pPr>'+prop+'</w:pPr>':'')+renderRuns(block.runs)+'</w:p>');
     }
-    // Match the native v1 store's compact JSON byte ceiling, not only text size.
+    // Match the native v2 store's compact JSON byte ceiling, not only text size.
     if (encoder.encode(JSON.stringify(doc)).length>MAX_DOC_BYTES) error('size-limit');
     const page='<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
     return pack([
       ['[Content_Types].xml',types([['word/document.xml',DOC+'document.main+xml'],['word/styles.xml',DOC+'styles+xml'],
-        ['word/numbering.xml',DOC+'numbering+xml'],['docProps/core.xml','application/vnd.openxmlformats-package.core-properties+xml']])],
+        ['word/numbering.xml',DOC+'numbering+xml'],['docProps/core.xml','application/vnd.openxmlformats-package.core-properties+xml']],images.length>0)],
       ['_rels/.rels',rels([[R+'/officeDocument','word/document.xml'],[PR+'/metadata/core-properties','docProps/core.xml']])],
       ['docProps/core.xml','<cp:coreProperties xmlns:cp="'+CORE+'" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>'+escapeText(title)+'</dc:title></cp:coreProperties>'],
       ['word/document.xml','<w:document xmlns:w="'+W+'"><w:body>'+paras.join('')+page+'</w:body></w:document>'],
-      ['word/_rels/document.xml.rels',rels([[R+'/styles','styles.xml'],[R+'/numbering','numbering.xml']])],
-      ['word/styles.xml',wordStyles()],['word/numbering.xml',numbering(instances)]
+      ['word/_rels/document.xml.rels',rels([[R+'/styles','styles.xml'],[R+'/numbering','numbering.xml'],
+        ...images.map((_,i)=>[R+'/image','media/image'+(i+1)+'.png'])])],
+      ['word/styles.xml',wordStyles()],['word/numbering.xml',numbering(instances)],
+      ...images.map((info,i)=>[imagePaths[i],info.bytes])
     ]);
+  }
+  function exportDocx(doc){return makeDocx(doc,null);}
+  async function exportDocxChecked(doc){
+    // The archive and PNG copies are constructed synchronously from the
+    // selected model. Nothing is returned until every raster has been checked.
+    const images=[],bytes=makeDocx(doc,images);
+    for(const info of images)await verifyPngRaster(info);
+    return bytes;
   }
   // Exactly one worksheet; input values are LITERAL text, including those
   // starting with '='. The caller must explicitly supply any computed results.
@@ -203,7 +364,7 @@
     const e = new Error('Office import: ' + code);e.code=code;throw e;
   }
   function requireImport(condition,code='unsupported-feature') {if(!condition)reject(code);}
-  async function inflate(data, size) {
+  async function inflate(data, size, format='deflate-raw') {
     if(typeof DecompressionStream!=='function')reject('compression-unavailable');
     let offset=0, written=0;
     const output=new Uint8Array(size);
@@ -216,7 +377,7 @@
     }});
     let reader;
     try{
-      reader=source.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+      reader=source.pipeThrough(new DecompressionStream(format)).getReader();
       while(true){
         const {done,value}=await reader.read();if(done)break;
         if(value.length>size-written){await reader.cancel();reject('zip-size');}
@@ -335,7 +496,7 @@
 
   const DOC_PARTS=new Map([
     ['word/document.xml',DOC+'document.main+xml'],['word/styles.xml',DOC+'styles+xml'],
-    ['word/numbering.xml',DOC+'numbering+xml'],['docProps/core.xml',CORE_TYPE]
+    ['word/numbering.xml',DOC+'numbering+xml'],['docProps/core.xml',CORE_TYPE],...imagePaths.map(p=>[p,'image/png'])
   ]);
   const SHEET_PARTS=new Map([
     ['xl/workbook.xml',SHEET+'sheet.main+xml'],['xl/worksheets/sheet1.xml',SHEET+'worksheet+xml'],
@@ -350,6 +511,7 @@
     const parts=await unpack(bytes,allowed), out=new Map();
     const decoder=new TextDecoder('utf-8',{fatal:true}), budget={left:550000};
     for(const [name,part] of parts){
+      if(types.get(name)==='image/png'){out.set(name,part);continue;}
       let source;try{source=decoder.decode(part);}catch{reject('invalid-xml');}
       out.set(name,xml(source,budget));
     }
@@ -361,7 +523,8 @@
         const ext=attr(part,'Extension'),type=attr(part,'ContentType');
         requireImport(!defaults.has(ext)&&(
           ext==='rels'&&type==='application/vnd.openxmlformats-package.relationships+xml'||
-          ext==='xml'&&type==='application/xml'));
+          ext==='xml'&&type==='application/xml'||
+          ext==='png'&&type==='image/png'&&imagePaths.some(p=>types.has(p)&&parts.has(p))));
         defaults.add(ext);
       }else{
         requireImport(is(part,CT,'Override'));
@@ -372,7 +535,7 @@
       }
     }
     requireImport(defaults.has('rels'));
-    for(const path of parts.keys())if(types.has(path))requireImport(overrides.has(path));
+    for(const path of parts.keys())if(types.has(path))requireImport(overrides.has(path)||types.get(path)==='image/png'&&defaults.has('png'));
     return out;
   }
   function relationships(parts,path,base,rules,required) {
@@ -422,14 +585,161 @@
     }
     run.text=chunks.join('');return run;
   }
+  function readRuns(nodes,prop,budget,counts,max=4096){
+    const runs=[];
+    for(const node of nodes){
+      if(node===prop)continue;
+      requireImport(++counts.runs<=max,'size-limit');
+      const run=readWordRun(node);textField(run.text,MAX_DOC_BYTES,budget);runs.push(run);
+    }
+    return runs;
+  }
+  function basicTableProperties(props){
+    if(!props)return 'default';
+    if(sameTree(props,xml('<w:root xmlns:w="'+W+'">'+tableProperties()+'</w:root>').firstElementChild))return 'fixed';
+    // Also accept the simple unstyled, equal-column table emitted by
+    // python-docx. Its standard auto width/look do not encode custom styling
+    // in the restricted Word style profile used here.
+    const children=only(props,W,'tblPr');
+    if(!children.length)return 'default';
+    const auto=xml('<w:tblW xmlns:w="'+W+'" w:type="auto" w:w="0"/>');
+    requireImport(children.length<=2&&sameTree(children[0],auto));
+    if(children.length===2){
+      const look=xml('<w:tblLook xmlns:w="'+W+'" w:firstColumn="1" w:firstRow="1" w:lastColumn="0" w:lastRow="0" w:noHBand="0" w:noVBand="1" w:val="04A0"/>');
+      requireImport(sameTree(children[1],look));
+    }
+    return 'default';
+  }
+  function readWordTable(table,styles,budget,counts){
+    const children=only(table,W,'tbl');
+    whitelist(children,W,['tblPr','tblGrid','tr']);
+    const props=unique(children,W,'tblPr'),grid=unique(children,W,'tblGrid',true);
+    requireImport(children[props?1:0]===grid&&(!props||children[0]===props));
+    const mode=basicTableProperties(props),cols=only(grid,W,'tblGrid');
+    requireImport(cols.length>=1&&cols.length<=TABLE_COLS,'size-limit');
+    const expected=tableWidths(cols.length),rounded=Math.round(TABLE_WIDTH/cols.length);
+    const widths=cols.map(n=>{
+      requireImport(is(n,W,'gridCol'));attributes(n,['w'],W);requireImport(!elements(n).length);
+      return parseNumber(attr(n,'w',W),TABLE_WIDTH);
+    });
+    requireImport(widths.every((w,i)=>w===expected[i])||
+      mode==='default'&&widths.every(w=>w===rounded));
+    const rows=children.slice(props?2:1);
+    requireImport(rows.length>=1&&rows.length<=TABLE_ROWS,'size-limit');
+    counts.cells+=rows.length*cols.length;requireImport(counts.cells<=TABLE_CELLS,'size-limit');
+    return {kind:'table',rows:rows.map(row=>{
+      const cells=only(row,W,'tr');requireImport(cells.length===cols.length);
+      return cells.map((cell,i)=>{
+        const items=only(cell,W,'tc'),tcPr=unique(items,W,'tcPr');
+        requireImport(items.length===(tcPr?2:1)&&(!tcPr||items[0]===tcPr));
+        if(tcPr){
+          attributes(tcPr);const features=elements(tcPr);
+          requireImport(features.length<=1);
+          if(features.length){
+            const size=features[0];
+            requireImport(is(size,W,'tcW'));attributes(size,['w','type'],W);
+            requireImport(!elements(size).length&&attr(size,'type',W)==='dxa'&&
+              parseNumber(attr(size,'w',W),TABLE_WIDTH)===widths[i]);
+          }
+        }
+        const p=only(items.at(-1),W,'p');whitelist(p,W,['pPr','r']);
+        const prop=unique(p,W,'pPr');
+        if(prop){
+          requireImport(p[0]===prop);attributes(prop);
+          const pp=elements(prop);requireImport(pp.length<=1);
+          if(pp.length){
+            requireImport(styles&&is(pp[0],W,'pStyle'));attributes(pp[0],['val'],W);
+            requireImport(attr(pp[0],'val',W)==='Normal'&&!elements(pp[0]).length);
+          }
+        }
+        return {runs:readRuns(p,prop,budget,counts)};
+      });
+    })};
+  }
+  function exactChildren(node,ns,name,spec,attrs=[]){
+    const children=only(node,ns,name,attrs);
+    requireImport(children.length===spec.length&&spec.every(([n,s],i)=>is(children[i],n,s)));
+    return children;
+  }
+  function emptyNode(node,ns,name,attrs=[]){
+    requireImport(only(node,ns,name,attrs).length===0);return node;
+  }
+  function pictureExtent(node,ns,name){
+    emptyNode(node,ns,name,['cx','cy']);
+    const cx=parseNumber(attr(node,'cx'),150000000),cy=parseNumber(attr(node,'cy'),150000000);
+    requireImport(cx>0&&cy>0);return [cx,cy];
+  }
+  function matchingExtent(got,info){
+    const fitted=imageExtent(info),dpi=info.dpi||72;
+    // A standalone python-docx picture uses native size (PNG DPI or 72).
+    // Other user-selected sizing/cropping is not represented by our model.
+    const natural=[info.width*914400/dpi,info.height*914400/dpi];
+    return [fitted,natural].some(pair=>pair.every((v,i)=>Math.abs(v-got[i])<=1));
+  }
+  function readWordPicture(paragraph,links,pictures,used,ids,budget,counts){
+    const [run]=exactChildren(paragraph,W,'p',[[W,'r']]);
+    const [drawing]=exactChildren(run,W,'r',[[W,'drawing']]);
+    const [inline]=exactChildren(drawing,W,'drawing',[[WP,'inline']]);
+    const pieces=only(inline,WP,'inline',['distT','distB','distL','distR']);
+    requireImport(['distT','distB','distL','distR'].every(k=>[null,'0'].includes(attr(inline,k))));
+    const extent=pictureExtent(pieces[0],WP,'extent');
+    let cursor=1;
+    if(is(pieces[cursor],WP,'effectExtent')){
+      const effect=emptyNode(pieces[cursor++],WP,'effectExtent',['l','t','r','b']);
+      requireImport(['l','t','r','b'].every(k=>attr(effect,k)==='0'));
+    }
+    const docPr=emptyNode(pieces[cursor++],WP,'docPr',['id','name','descr']);
+    const id=parseNumber(attr(docPr,'id'),999999999);
+    requireImport(id>0&&!ids.has(id)&&attr(docPr,'name')?.length>0&&attr(docPr,'name').length<=256);
+    ids.add(id);
+    const alt=attr(docPr,'descr')??'';
+    textField(alt,512,budget);requireImport(encoder.encode(alt).length<=512,'size-limit');
+    if(is(pieces[cursor],WP,'cNvGraphicFramePr')){
+      const locks=only(pieces[cursor++],WP,'cNvGraphicFramePr');
+      requireImport(locks.length<=1);
+      if(locks.length)requireImport(attr(emptyNode(locks[0],A,'graphicFrameLocks',['noChangeAspect']),'noChangeAspect')==='1');
+    }
+    requireImport(pieces.length===cursor+1);
+    const [graphicData]=exactChildren(pieces[cursor],A,'graphic',[[A,'graphicData']]);
+    const [pic]=exactChildren(graphicData,A,'graphicData',[[PIC,'pic']],['uri']);
+    requireImport(attr(graphicData,'uri')===PIC);
+    const [nv,blipFill,spPr]=exactChildren(pic,PIC,'pic',[[PIC,'nvPicPr'],[PIC,'blipFill'],[PIC,'spPr']]);
+    const [cNvPr,cNvPicPr]=exactChildren(nv,PIC,'nvPicPr',[[PIC,'cNvPr'],[PIC,'cNvPicPr']]);
+    emptyNode(cNvPr,PIC,'cNvPr',['id','name','descr']);parseNumber(attr(cNvPr,'id'),999999999);
+    requireImport(attr(cNvPr,'name')?.length>0&&attr(cNvPr,'name').length<=256&&[null,alt].includes(attr(cNvPr,'descr')));
+    emptyNode(cNvPicPr,PIC,'cNvPicPr');
+    const [blip,stretch]=exactChildren(blipFill,PIC,'blipFill',[[A,'blip'],[A,'stretch']]);
+    emptyNode(blip,A,'blip',[[R,'embed']]);
+    const path=links.get(attr(blip,'embed',R)),info=pictures.get(path);
+    requireImport(info,'unsupported-relationship');
+    const [fill]=exactChildren(stretch,A,'stretch',[[A,'fillRect']]);emptyNode(fill,A,'fillRect');
+    const [xfrm,geom]=exactChildren(spPr,PIC,'spPr',[[A,'xfrm'],[A,'prstGeom']]);
+    const [off,ext]=exactChildren(xfrm,A,'xfrm',[[A,'off'],[A,'ext']]);
+    emptyNode(off,A,'off',['x','y']);requireImport(attr(off,'x')==='0'&&attr(off,'y')==='0');
+    const ext2=pictureExtent(ext,A,'ext');requireImport(ext2.every((v,i)=>v===extent[i])&&matchingExtent(extent,info));
+    const options=only(geom,A,'prstGeom',['prst']);requireImport(attr(geom,'prst')==='rect'&&options.length<=1);
+    if(options.length)emptyNode(options[0],A,'avLst');
+    requireImport(++counts.images<=MAX_IMAGES&&(counts.imageBytes+=info.bytes.length)<=ALL_IMAGE_BYTES,'size-limit');
+    used.add(path);return {kind:'image',png:pngBase64(info.bytes),alt};
+  }
+
   async function importDocx(bytes) {
     const parts=await opc(bytes,DOC_PARTS,['_rels/.rels','word/_rels/document.xml.rels']);
     relationships(parts,'_rels/.rels','',[
       ['word/document.xml',R+'/officeDocument'],['docProps/core.xml',PR+'/metadata/core-properties']
     ],true);
-    relationships(parts,'word/_rels/document.xml.rels','word/',[
-      ['word/styles.xml',R+'/styles'],['word/numbering.xml',R+'/numbering']
+    const links=relationships(parts,'word/_rels/document.xml.rels','word/',[
+      ['word/styles.xml',R+'/styles'],['word/numbering.xml',R+'/numbering'],
+      ...imagePaths.map(p=>[p,R+'/image'])
     ],false);
+    const pictures=new Map(),usedImages=new Set(),imageIds=new Set();let storedImageBytes=0;
+    for(const path of imagePaths){
+      if(!parts.has(path))continue;
+      const info=pngInfo(parts.get(path));
+      requireImport((storedImageBytes+=info.bytes.length)<=ALL_IMAGE_BYTES,'size-limit');
+      pictures.set(path,info);
+    }
+    for(const info of pictures.values())await verifyPngRaster(info);
     const docChildren=only(parts.get('word/document.xml'),W,'document');
     requireImport(docChildren.length===1&&is(docChildren[0],W,'body'));
     attributes(docChildren[0]);
@@ -452,10 +762,16 @@
     }
     const para=children.filter(n=>n!==sections[0]);
     requireImport(para.length<=2049,'size-limit');
-    let title='',hasTitle=false,runCount=0,previous='';
+    let title='',hasTitle=false,previous='';const counts={runs:0,cells:0,images:0,imageBytes:0};
     const blocks=[],instances=[];
     const budget={left:MAX_DOC_BYTES};
     for(const p of para){
+      if(is(p,W,'tbl')){
+        blocks.push(readWordTable(p,styles,budget,counts));previous='table';continue;
+      }
+      if(is(p,W,'p')&&p.getElementsByTagNameNS(W,'drawing').length){
+        blocks.push(readWordPicture(p,links,pictures,usedImages,imageIds,budget,counts));previous='image';continue;
+      }
       const nodes=only(p,W,'p');
       whitelist(nodes,W,['pPr','r']);
       const prop=unique(nodes,W,'pPr');let kind='paragraph';
@@ -485,20 +801,16 @@
           }
         }
       }
-      const runs=[];
-      for(const node of nodes){
-        if(node===prop)continue;
-        requireImport(++runCount<=4097,'size-limit');
-        const run=readWordRun(node);textField(run.text,MAX_DOC_BYTES,budget);runs.push(run);
-      }
+      const runs=readRuns(nodes,prop,budget,counts,kind==='title'?4097:4096);
       if(kind==='title'){
         requireImport(p===para[0]&&!hasTitle&&runs.length===1&&Object.keys(runs[0]).length===1);
-        title=runs[0].text;hasTitle=true;runCount--;
+        title=runs[0].text;hasTitle=true;counts.runs--;
         requireImport(encoder.encode(title).length<=512,'size-limit');
       }else blocks.push({kind,runs});
       previous=kind;
     }
-    requireImport(runCount<=4096&&blocks.length>=1&&blocks.length<=2048,'size-limit');
+    requireImport(usedImages.size===pictures.size,'unsupported-part');
+    requireImport(counts.runs<=4096&&blocks.length>=1&&blocks.length<=2048,'size-limit');
     if(nums)requireImport(sameTree(nums,xml(numbering(instances))));
     const core=parts.get('docProps/core.xml');
     if(core){
@@ -622,5 +934,5 @@
     return Array.from({length:maxRow+1},(_,r)=>Array.from({length:maxCol+1},(_,c)=>values.get(r*26+c)??''));
   }
 
-  window.LiteRustOfficeFormats = Object.freeze({exportDocx,exportXlsx,importDocx,importXlsx});
+  window.LiteRustOfficeFormats = Object.freeze({exportDocx,exportDocxChecked,exportXlsx,importDocx,importXlsx});
 })();

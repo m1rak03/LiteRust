@@ -14,6 +14,8 @@ mod office_ui;
 mod startup_trace;
 use startup_trace::Phase as StartupPhase;
 #[cfg(windows)]
+mod office_browser_self_test;
+#[cfg(windows)]
 mod office_self_test;
 #[cfg(windows)]
 mod session_self_test;
@@ -4563,6 +4565,7 @@ fn main() {
                 "split" => session_self_test::split(false),
                 "split-private" => session_self_test::split(true),
                 "office" => office_self_test::run(),
+                "office-browser" => office_browser_self_test::run(),
                 "tab-load" => tab_load_benchmark::run(),
                 phase => session_self_test::run(phase),
             };

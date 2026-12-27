@@ -79,10 +79,7 @@ impl State {
     fn make_blank() -> io::Result<OfficeSession> {
         OfficeSession::new(OfficeDocument {
             title: String::new(),
-            blocks: vec![OfficeBlock {
-                kind: BlockKind::Paragraph,
-                runs: Vec::new(),
-            }],
+            blocks: vec![OfficeBlock::text(BlockKind::Paragraph, Vec::new())],
         })
     }
 }
@@ -648,7 +645,7 @@ impl Browser {
             // DOM marker must be from this specific native snapshot, not an
             // initial blank document or previous preview.
             let _=preview.view.evaluate_script_with_callback(
-                "document.querySelector('main[data-office-preview]')?.getAttribute('data-office-preview') || null",
+                "Array.from(document.images).every(img=>img.complete && img.naturalWidth>0 && img.naturalHeight>0) ? (document.querySelector('main[data-office-preview]')?.getAttribute('data-office-preview') || null) : null",
                 move |json| {
                     let matched=serde_json::from_str::<String>(&json).is_ok_and(|value|value==marker);
                     if matched {proxy.send_event(AppEvent::OfficePreviewVerified{request,revision:revision.clone()});}
@@ -689,6 +686,36 @@ impl Browser {
         preview_request: u32,
         pdf: bool,
     ) {
+        self.office_output_impl(request, expected, preview_request, pdf, None);
+    }
+
+    /// Called only from the explicit disposable Windows self-test entry point.
+    /// No UiCommand accepts a path or can invoke these hooks.
+    #[cfg(windows)]
+    pub(super) fn office_fixture_set_path(&mut self, path: PathBuf) {
+        assert!(self.office_access() && self.office.session.is_some() && !path.exists());
+        self.office.path = Some(path);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn office_fixture_output(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        preview_request: u32,
+        path: PathBuf,
+    ) {
+        self.office_output_impl(request, expected, preview_request, true, Some(path));
+    }
+
+    fn office_output_impl(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        preview_request: u32,
+        pdf: bool,
+        fixture_path: Option<PathBuf>,
+    ) {
         if !self.office_begin(request) {
             return;
         }
@@ -705,7 +732,11 @@ impl Browser {
                 return;
             };
             if pdf {
-                let Ok(Some(path)) = windows_platform::choose_pdf(&preview.view) else {
+                let picked = match fixture_path {
+                    Some(path) => Ok(Some(path)),
+                    None => windows_platform::choose_pdf(&preview.view),
+                };
+                let Ok(Some(path)) = picked else {
                     self.office_reply(request, false, false, None);
                     return;
                 };
@@ -747,7 +778,7 @@ impl Browser {
         }
         #[cfg(not(windows))]
         {
-            let _ = (pdf, preview_request);
+            let _ = (pdf, preview_request, fixture_path);
             self.office_reply(request, false, false, None);
         }
     }

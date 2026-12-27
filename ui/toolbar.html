@@ -402,6 +402,12 @@ body.split-active{--page-start:172px}
 #office-preview-label{color:var(--muted)}
 #office-preview-page{color:#171717;background:#fff;max-width:794px;margin:12px auto;padding:clamp(16px,5vw,56px);overflow-wrap:anywhere;white-space:pre-wrap;min-height:0}
 #office-preview-page h1.title{font-size:22pt}
+#office-preview-page table{border-collapse:collapse;table-layout:fixed;width:100%;margin:0 0 .6em}
+#office-preview-page td{border:1px solid #777;vertical-align:top;padding:min(.2em,.5vw) min(.25em,.5vw);height:1.45em;white-space:pre-wrap;overflow-wrap:anywhere}
+#office-preview-page tr{break-inside:avoid}
+#office-preview-page figure{margin:0 0 .6em;max-width:100%;break-inside:avoid}
+#office-preview-page figure img{display:block;max-width:100%;height:auto;width:auto;object-fit:contain}
+#office-preview-page figcaption{white-space:pre-wrap;overflow-wrap:anywhere;font-size:10pt;color:#444}
 </style></head><body>
 <div class="tabstrip"><button id="profile-account" title="Аккаунты Google, Яндекс и другие" aria-label="Аккаунты"><span class="google-g" data-icon="user"></span><span>Аккаунты<small>Google · Яндекс</small></span></button><button type="button" id="workspace-switcher" aria-label="Рабочие пространства" title="Рабочие пространства"><i class="workspace-icon" aria-hidden="true"></i><span id="workspace-label">Пространства</span></button><div class="tabs" id="tabs" aria-label="Вкладки"></div><div id="window-drag-space" aria-hidden="true"></div><div class="window-controls"><button id="window-minimize" aria-label="Свернуть окно">−</button><button id="window-maximize" aria-label="Развернуть окно">□</button><button id="window-close" aria-label="Закрыть окно">×</button></div></div>
 <div class="controls">

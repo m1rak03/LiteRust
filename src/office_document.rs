@@ -1,7 +1,10 @@
 //! Structured, offline Office documents. Paths must come from a native user
 //! file choice; never accept them from a document or a web page. Text is
 //! literal data, not HTML. A preview must bind to a session and revision.
-use crate::profile::{atomic_write, read_limited, unique_id};
+use crate::{
+    office_image::{validate_png, MAX_ALL_IMAGE_BYTES, MAX_IMAGES},
+    profile::{atomic_write, read_limited, unique_id},
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -14,9 +17,14 @@ pub const MAX_TITLE_BYTES: usize = 512;
 pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
 pub const MAX_BLOCKS: usize = 2048;
 pub const MAX_RUNS: usize = 4096;
+pub const MAX_TABLE_ROWS: usize = 40;
+pub const MAX_TABLE_COLS: usize = 8;
+pub const MAX_TABLE_CELLS: usize = MAX_TABLE_ROWS * MAX_TABLE_COLS;
+pub const MAX_TOTAL_TABLE_CELLS: usize = 1024;
 const MAX_FILE_BYTES: u64 = (MAX_DOCUMENT_BYTES + 4096) as u64;
 const FORMAT: &str = "literust-office";
-const VERSION: u32 = 1;
+const VERSION_TEXT: u32 = 1;
+const VERSION_RICH: u32 = 2;
 
 // All windows in this process check and commit to user-selected paths in
 // sequence. Other applications are not required to cooperate with this lock.
@@ -55,11 +63,76 @@ impl TryFrom<WireDocument> for OfficeDocument {
     }
 }
 
+/// v1 text blocks retain their original JSON shape. A v2 table is a separate
+/// strict variant; cells contain only inline text runs, never nested blocks.
+/// Embedded images are bounded self-contained PNG data with literal alt text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OfficeBlock {
+    Text(TextBlock),
+    Table(TableBlock),
+    Image(ImageBlock),
+}
+
+impl OfficeBlock {
+    pub fn text(kind: BlockKind, runs: Vec<TextRun>) -> Self {
+        Self::Text(TextBlock { kind, runs })
+    }
+
+    pub fn table(rows: Vec<Vec<TableCell>>) -> Self {
+        Self::Table(TableBlock {
+            kind: TableKind::Table,
+            rows,
+        })
+    }
+
+    pub fn image(png: String, alt: String) -> Self {
+        Self::Image(ImageBlock {
+            kind: ImageKind::Image,
+            png,
+            alt,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OfficeBlock {
+pub struct TextBlock {
     pub kind: BlockKind,
     pub runs: Vec<TextRun>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TableKind {
+    Table,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableBlock {
+    pub kind: TableKind,
+    pub rows: Vec<Vec<TableCell>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableCell {
+    pub runs: Vec<TextRun>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageKind {
+    Image,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageBlock {
+    pub kind: ImageKind,
+    pub png: String,
+    pub alt: String,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,14 +197,42 @@ impl OfficeDocument {
             return Err(invalid("Invalid Office block count"));
         }
         let mut runs = 0;
+        let mut cells = 0;
+        let mut images = 0;
+        let mut image_bytes = 0;
         for block in &self.blocks {
-            if block.runs.len() > MAX_RUNS - runs {
-                return Err(invalid("Too many Office text runs"));
-            }
-            runs += block.runs.len();
-            for run in &block.runs {
-                if run.text.len() > MAX_DOCUMENT_BYTES || run.text.contains('\0') {
-                    return Err(invalid("Invalid Office text run"));
+            match block {
+                OfficeBlock::Text(block) => validate_runs(&block.runs, &mut runs)?,
+                OfficeBlock::Table(table) => {
+                    let rows = table.rows.len();
+                    let cols = table.rows.first().map_or(0, Vec::len);
+                    if !(1..=MAX_TABLE_ROWS).contains(&rows)
+                        || !(1..=MAX_TABLE_COLS).contains(&cols)
+                        || table.rows.iter().any(|row| row.len() != cols)
+                    {
+                        return Err(invalid(
+                            "Office table dimensions must be rectangular and bounded",
+                        ));
+                    }
+                    let count = rows * cols;
+                    if count > MAX_TABLE_CELLS || count > MAX_TOTAL_TABLE_CELLS - cells {
+                        return Err(invalid("Too many Office table cells"));
+                    }
+                    cells += count;
+                    for cell in table.rows.iter().flatten() {
+                        validate_runs(&cell.runs, &mut runs)?;
+                    }
+                }
+                OfficeBlock::Image(image) => {
+                    if images >= MAX_IMAGES {
+                        return Err(invalid("Too many embedded Office images"));
+                    }
+                    images += 1;
+                    let info = validate_png(&image.png, &image.alt)?;
+                    if info.bytes > MAX_ALL_IMAGE_BYTES - image_bytes {
+                        return Err(invalid("Embedded Office images exceed decoded byte limit"));
+                    }
+                    image_bytes += info.bytes;
                 }
             }
         }
@@ -141,12 +242,41 @@ impl OfficeDocument {
             .map_err(|_| invalid("Office document exceeds 512 KiB"))
     }
 
+    pub fn has_tables(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, OfficeBlock::Table(_)))
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, OfficeBlock::Image(_)))
+    }
+
+    pub fn requires_v2(&self) -> bool {
+        self.has_tables() || self.has_images()
+    }
+
     pub fn from_json(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() > MAX_DOCUMENT_BYTES {
             return Err(invalid("Office JSON exceeds 512 KiB"));
         }
         serde_json::from_slice(bytes).map_err(bad_json)
     }
+}
+
+fn validate_runs(values: &[TextRun], total: &mut usize) -> io::Result<()> {
+    if values.len() > MAX_RUNS - *total {
+        return Err(invalid("Too many Office text runs"));
+    }
+    *total += values.len();
+    for run in values {
+        if run.text.len() > MAX_DOCUMENT_BYTES || run.text.contains('\0') {
+            return Err(invalid("Invalid Office text run"));
+        }
+    }
+    Ok(())
 }
 
 /// A fresh session id is assigned on every open (including the same file).
@@ -201,8 +331,13 @@ impl OfficeSession {
         let path = selected_path(path)?;
         let bytes = read_selected_file(&path)?;
         let input: Input = serde_json::from_slice(&bytes).map_err(bad_json)?;
-        if input.format != FORMAT || input.version != VERSION {
-            return Err(invalid("Not a supported LiteRust Office v1 document"));
+        if input.format != FORMAT
+            || !matches!(input.version, VERSION_TEXT | VERSION_RICH)
+            || (input.version == VERSION_TEXT && input.document.requires_v2())
+        {
+            return Err(invalid(
+                "Unsupported LiteRust Office document version or block type",
+            ));
         }
         // Input's typed deserialization already validated the complete model.
         Ok(Self {
@@ -270,7 +405,11 @@ impl OfficeSession {
             .map_err(|_| io::Error::other("Office save unavailable"))?;
         let bytes = serde_json::to_vec(&Output {
             format: FORMAT,
-            version: VERSION,
+            version: if self.document.requires_v2() {
+                VERSION_RICH
+            } else {
+                VERSION_TEXT
+            },
             document: &self.document,
         })
         .map_err(bad_json)?;
@@ -509,6 +648,13 @@ mod tests {
         assert!(OfficeDocument::from_json(&bytes).is_err());
     }
 
+    fn text_runs(block: &mut OfficeBlock) -> &mut Vec<TextRun> {
+        match block {
+            OfficeBlock::Text(block) => &mut block.runs,
+            OfficeBlock::Table(_) | OfficeBlock::Image(_) => panic!("Expected text fixture block"),
+        }
+    }
+
     #[test]
     fn bounds_count_utf8_bytes_encoded_bytes_blocks_and_total_runs_without_truncation() {
         let mut d = doc();
@@ -525,21 +671,21 @@ mod tests {
         d.blocks.clear();
         assert!(d.validate().is_err());
         let mut d = doc();
-        let run = d.blocks[0].runs[0].clone();
-        d.blocks[0].runs = vec![run.clone(); 2048];
-        d.blocks[1].runs = vec![run.clone(); 2048];
+        let run = text_runs(&mut d.blocks[0])[0].clone();
+        *text_runs(&mut d.blocks[0]) = vec![run.clone(); 2048];
+        *text_runs(&mut d.blocks[1]) = vec![run.clone(); 2048];
         assert!(d.validate().is_ok());
-        d.blocks[1].runs.push(run);
+        text_runs(&mut d.blocks[1]).push(run);
         assert!(d.validate().is_err());
         let mut d = doc();
-        d.blocks[1].runs[0].text = String::new();
+        text_runs(&mut d.blocks[1])[0].text = String::new();
         let before = serde_json::to_vec(&d).unwrap().len();
-        d.blocks[1].runs[0].text = "x".repeat(512 * 1024 - before);
+        text_runs(&mut d.blocks[1])[0].text = "x".repeat(512 * 1024 - before);
         assert!(d.validate().is_ok());
-        d.blocks[1].runs[0].text.push('x');
+        text_runs(&mut d.blocks[1])[0].text.push('x');
         assert!(d.validate().is_err());
         let mut d = doc();
-        d.blocks[0].runs[0].text = "\n".repeat(260 * 1024);
+        text_runs(&mut d.blocks[0])[0].text = "\n".repeat(260 * 1024);
         assert!(d.validate().is_err());
     }
 
@@ -566,7 +712,7 @@ mod tests {
         let path = dir.path();
         for bytes in [
             serde_json::to_vec(&json!({"format":"other","version":1,"document":fixture()})).unwrap(),
-            serde_json::to_vec(&json!({"format":"literust-office","version":2,"document":fixture()})).unwrap(),
+            serde_json::to_vec(&json!({"format":"literust-office","version":3,"document":fixture()})).unwrap(),
             serde_json::to_vec(&json!({"format":"literust-office","version":1,"document":fixture(),"newFeature":42})).unwrap(),
             br#"{"format":"literust-office","version":1,"document":"#.to_vec(), vec![b' ';600*1024],
         ] {
@@ -700,5 +846,432 @@ mod tests {
         assert!(OfficeSession::open(&dir.0).is_err());
         assert!(s.save_as(&link, &s.revision()).is_err());
         assert_eq!(fs::read(&original).unwrap(), bytes);
+    }
+
+    fn table_fixture() -> Value {
+        let mut d = fixture();
+        d["blocks"].as_array_mut().unwrap().insert(1,json!({"kind":"table","rows":[
+            [{"runs":[{"text":"Описание","bold":true}]},{"runs":[{"text":"Количество","italic":false}]}],
+            [{"runs":[{"text":"Кириллица < & 🧑‍🚀","underline":true}]},{"runs":[]}]
+        ]}));
+        d
+    }
+
+    fn empty_table(rows: usize, cols: usize) -> Value {
+        json!({"kind":"table","rows":vec![vec![json!({"runs":[]});cols];rows]})
+    }
+
+    fn typed(value: Value) -> io::Result<OfficeDocument> {
+        OfficeDocument::from_json(&serde_json::to_vec(&value).unwrap())
+    }
+
+    #[test]
+    fn v2_table_roundtrip_preserves_cyrillic_markup_empty_cells_and_exact_flags() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let input = table_fixture();
+        let value = typed(input.clone()).unwrap();
+        let mut s = OfficeSession::new(value).unwrap();
+        let rev = s.revision();
+        s.save_as(&path, &rev).unwrap();
+        drop(s);
+        let bytes = fs::read(&path).unwrap();
+        let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            envelope,
+            json!({"format":"literust-office","version":2,"document":input})
+        );
+        let mut opened = OfficeSession::open(&path).unwrap();
+        assert_eq!(serde_json::to_value(opened.document()).unwrap(), input);
+        opened.save_as(&path, &opened.revision()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn v1_rejects_table_v2_text_allowed_and_unchanged_version_bytes_preserved() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let invalid = serde_json::to_vec_pretty(
+            &json!({"format":"literust-office","version":1,"document":table_fixture()}),
+        )
+        .unwrap();
+        fs::write(&path, &invalid).unwrap();
+        assert!(OfficeSession::open(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+        let bytes = serde_json::to_vec_pretty(
+            &json!({"format":"literust-office","version":2,"document":fixture()}),
+        )
+        .unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let mut s = OfficeSession::open(&path).unwrap();
+        assert_eq!(s.document(), &doc());
+        s.save_as(&path, &s.revision()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let new = dir.0.join("copy.lrdoc");
+        s.save_as(&new, &s.revision()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(new).unwrap()).unwrap()["version"],
+            1
+        );
+    }
+
+    #[test]
+    fn changing_v1_to_table_then_removing_table_changes_envelope_only_when_saved() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let before = serde_json::to_vec_pretty(
+            &json!({"format":"literust-office","version":1,"document":fixture()}),
+        )
+        .unwrap();
+        fs::write(&path, &before).unwrap();
+        let mut s = OfficeSession::open(&path).unwrap();
+        let initial = s.revision();
+        let table = typed(table_fixture()).unwrap();
+        let r = s.replace(&initial, table.clone()).unwrap();
+        assert_eq!(r.sequence, initial.sequence + 1);
+        assert!(s.is_dirty());
+        assert!(s.document_at(&initial).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        s.save_as(&path, &r).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["version"],
+            2
+        );
+        assert_eq!(OfficeSession::open(&path).unwrap().document(), &table);
+        let r2 = s.replace(&r, doc()).unwrap();
+        s.save_as(&path, &r2).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["version"],
+            1
+        );
+        assert_eq!(OfficeSession::open(&path).unwrap().document(), &doc());
+    }
+
+    #[test]
+    fn tables_strictly_rectangular_bounded_and_total_cells_limited() {
+        assert!(typed(json!({"title":"", "blocks":[empty_table(40,8)]})).is_ok());
+        for t in [
+            empty_table(0, 1),
+            empty_table(1, 0),
+            empty_table(41, 1),
+            empty_table(1, 9),
+            json!({"kind":"table","rows":[[{"runs":[]}],[{"runs":[]},{"runs":[]}]]}),
+        ] {
+            assert!(typed(json!({"title":"", "blocks":[t]})).is_err());
+        }
+        let mut blocks = vec![
+            empty_table(40, 8),
+            empty_table(40, 8),
+            empty_table(40, 8),
+            empty_table(8, 8),
+        ];
+        assert!(typed(json!({"title":"", "blocks":blocks})).is_ok());
+        blocks.push(empty_table(1, 1));
+        assert!(typed(json!({"title":"", "blocks":blocks})).is_err());
+    }
+
+    #[test]
+    fn table_and_text_share_global_run_and_canonical_json_size_limits() {
+        let run = json!({"text":"я"});
+        let mut blocks = vec![
+            json!({"kind":"paragraph","runs":vec![run.clone();2048]}),
+            json!({"kind":"table","rows":[[{"runs":vec![run.clone();2048]}]]}),
+        ];
+        assert!(typed(json!({"title":"", "blocks":blocks})).is_ok());
+        blocks[1]["rows"][0][0]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .push(run);
+        assert!(typed(json!({"title":"", "blocks":blocks})).is_err());
+        let mut doc = typed(
+            json!({"title":"", "blocks":[{"kind":"table","rows":[[{"runs":[{"text":""}]}]]}]}),
+        )
+        .unwrap();
+        let before = serde_json::to_vec(&doc).unwrap().len();
+        let mut value = serde_json::to_value(&doc).unwrap();
+        value["blocks"][0]["rows"][0][0]["runs"][0]["text"] =
+            json!("x".repeat(MAX_DOCUMENT_BYTES - before));
+        doc = typed(value.clone()).unwrap();
+        assert_eq!(serde_json::to_vec(&doc).unwrap().len(), MAX_DOCUMENT_BYTES);
+        value["blocks"][0]["rows"][0][0]["runs"][0]["text"] =
+            json!("x".repeat(MAX_DOCUMENT_BYTES - before + 1));
+        assert!(typed(value).is_err());
+    }
+
+    #[test]
+    fn strict_table_schema_rejects_unknown_nested_and_malformed_cells() {
+        for t in [
+            json!({"kind":"table","runs":[],"rows":[[{"runs":[]}]]}),
+            json!({"kind":"table","rows":[[{"runs":[],"rowspan":2}]]}),
+            json!({"kind":"table","rows":[[{"runs":[{"text":"bad\u{0}text"}]}]]}),
+            json!({"kind":"table","rows":[[{"runs":[{"text":"ok","bold":null}]}]]}),
+            json!({"kind":"table","rows":[[{"kind":"table","rows":[[{"runs":[]}]]}]]}),
+            json!({"kind":"table","rows":[[{"runs":[{"kind":"paragraph","runs":[]}]}]]}),
+            json!({"kind":"table","rows":[[{}]]}),
+            json!({"kind":"table","rows":[["cell"]]}),
+            json!({"kind":"paragraph","rows":[[{"runs":[]}]]}),
+        ] {
+            assert!(typed(json!({"title":"", "blocks":[t]})).is_err());
+        }
+        assert!(OfficeDocument::from_json(
+            br#"{"title":"","blocks":[{"kind":"table","kind":"table","rows":[[{"runs":[]}]]}]}"#
+        )
+        .is_err());
+        assert!(OfficeDocument::from_json(
+            br#"{"title":"","blocks":[{"kind":"table","rows":[[{"runs":[],"runs":[]}]]}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn invalid_table_change_or_conflicting_file_never_clobbers_saved_document() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let table = typed(table_fixture()).unwrap();
+        let mut writer = OfficeSession::new(table.clone()).unwrap();
+        writer.save_as(&path, &writer.revision()).unwrap();
+        let original = fs::read(&path).unwrap();
+        let rev = writer.revision();
+        let bad = OfficeDocument {
+            title: "Invalid".into(),
+            blocks: vec![OfficeBlock::table(vec![
+                vec![TableCell { runs: vec![] }],
+                vec![],
+            ])],
+        };
+        assert!(writer.replace(&rev, bad).is_err());
+        assert_eq!(writer.document(), &table);
+        assert_eq!(writer.revision(), rev);
+        assert!(!writer.is_dirty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let mut peer = OfficeSession::open(&path).unwrap();
+        let foreign = dir.0.join("foreign.lrdoc");
+        fs::write(&foreign, b"OWNER DATA").unwrap();
+        let peer_rev = peer.revision();
+        assert!(peer.save_as(&foreign, &peer_rev).is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"OWNER DATA");
+        let mut edited = table_fixture();
+        edited["blocks"][1]["rows"][1][1]["runs"] = json!([{"text":"42"}]);
+        let new = typed(edited).unwrap();
+        let r = writer.replace(&writer.revision(), new.clone()).unwrap();
+        writer.save_as(&path, &r).unwrap();
+        let after = fs::read(&path).unwrap();
+        assert_ne!(after, original);
+        assert!(peer.save_as(&path, &peer_rev).is_err());
+        assert_eq!(fs::read(&path).unwrap(), after);
+        assert_eq!(OfficeSession::open(&path).unwrap().document(), &new);
+    }
+
+    #[test]
+    fn typed_constructors_emit_the_same_strict_wire_shapes() {
+        assert_eq!(
+            serde_json::to_value(OfficeBlock::text(BlockKind::Paragraph, vec![])).unwrap(),
+            json!({"kind":"paragraph","runs":[]})
+        );
+        assert_eq!(
+            serde_json::to_value(OfficeBlock::table(vec![vec![TableCell { runs: vec![] }]]))
+                .unwrap(),
+            empty_table(1, 1)
+        );
+    }
+
+    fn canvas_image() -> Value {
+        json!({"kind":"image","png":include_str!("../tools/office-image-canvas.fixture.b64").trim(),"alt":"Синтетическое фото < &"})
+    }
+
+    fn image_doc() -> Value {
+        let mut doc = table_fixture();
+        doc["blocks"].as_array_mut().unwrap().push(canvas_image());
+        doc
+    }
+
+    fn noise_png(width: u32, height: u32) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut state = 0x98f2_a17cu32;
+        let pixels: Vec<u8> = (0..width * height * 3)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, width, height);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(&pixels).unwrap();
+        }
+        STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn canvas_png_mixed_document_preserves_v2_exact_model_and_source_bytes() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let model = image_doc();
+        let mut document = OfficeSession::new(typed(model.clone()).unwrap()).unwrap();
+        let rev = document.revision();
+        document.save_as(&path, &rev).unwrap();
+        drop(document);
+        let bytes = fs::read(&path).unwrap();
+        let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            envelope,
+            json!({"format":"literust-office","version":2,"document":model})
+        );
+        let mut opened = OfficeSession::open(&path).unwrap();
+        assert_eq!(serde_json::to_value(opened.document()).unwrap(), model);
+        opened.save_as(&path, &opened.revision()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let pretty = serde_json::to_vec_pretty(&envelope).unwrap();
+        fs::write(&path, &pretty).unwrap();
+        let mut again = OfficeSession::open(&path).unwrap();
+        again.save_as(&path, &again.revision()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), pretty);
+    }
+
+    #[test]
+    fn image_only_file_requires_v2_and_removing_image_writes_v1() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let model = json!({"title":"Изображение","blocks":[canvas_image()]});
+        let v1 =
+            serde_json::to_vec(&json!({"format":"literust-office","version":1,"document":model}))
+                .unwrap();
+        fs::write(&path, &v1).unwrap();
+        assert!(OfficeSession::open(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), v1);
+        let output = dir.0.join("picture.lrdoc");
+        let mut session = OfficeSession::new(typed(model.clone()).unwrap()).unwrap();
+        session.save_as(&output, &session.revision()).unwrap();
+        let envelope: Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
+        assert_eq!(
+            envelope,
+            json!({"format":"literust-office","version":2,"document":model})
+        );
+        let mut opened = OfficeSession::open(&output).unwrap();
+        let r = opened.replace(&opened.revision(), doc()).unwrap();
+        opened.save_as(&output, &r).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(output).unwrap()).unwrap()["version"],
+            1
+        );
+    }
+
+    #[test]
+    fn image_count_and_actual_decoded_total_share_global_bounds() {
+        let image = canvas_image();
+        assert!(typed(json!({"title":"","blocks":vec![image.clone();4]})).is_ok());
+        assert!(typed(json!({"title":"","blocks":vec![image;5]})).is_err());
+        let encoded = noise_png(180, 180);
+        let info = crate::office_image::validate_png(&encoded, "").unwrap();
+        assert!(info.bytes * 2 <= crate::office_image::MAX_ALL_IMAGE_BYTES);
+        assert!(info.bytes * 3 > crate::office_image::MAX_ALL_IMAGE_BYTES);
+        let image = json!({"kind":"image","png":encoded,"alt":""});
+        assert!(typed(json!({"title":"","blocks":vec![image.clone();2]})).is_ok());
+        let too_many = json!({"title":"","blocks":vec![image;3]});
+        assert!(
+            serde_json::to_vec(&too_many).unwrap().len() < MAX_DOCUMENT_BYTES,
+            "Verify aggregate bytes, not JSON ceiling"
+        );
+        assert!(typed(too_many).is_err());
+    }
+
+    #[test]
+    fn image_model_refuses_invalid_canonical_png_sizes_dimensions_alt_and_path_fields() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let source = canvas_image()["png"].as_str().unwrap().to_string();
+        let too_large = noise_png(220, 220);
+        assert!(STANDARD.decode(&too_large).unwrap().len() > crate::office_image::MAX_IMAGE_BYTES);
+        let bad_size = noise_png(1025, 1);
+        for png in [
+            "local.png".into(),
+            "file:///picture.png".into(),
+            "https://example.invalid/picture.png".into(),
+            format!("data:image/png;base64,{source}"),
+            "!!!!".into(),
+            format!("{source}\n"),
+            too_large,
+            bad_size,
+        ] {
+            assert!(
+                typed(json!({"title":"","blocks":[{"kind":"image","png":png,"alt":""}]})).is_err()
+            );
+        }
+        assert!(typed(
+            json!({"title":"","blocks":[{"kind":"image","png":source,"alt":"ё".repeat(256)}]})
+        )
+        .is_ok());
+        for value in [
+            json!({"kind":"image","png":source,"alt":"ё".repeat(257)}),
+            json!({"kind":"image","png":source,"alt":"x\u{0}y"}),
+            json!({"kind":"image","png":source,"alt":null}),
+            json!({"kind":"image","png":source}),
+            json!({"kind":"image","png":source,"alt":"","path":"picture.png"}),
+            json!({"kind":"image","png":source,"alt":"","src":"file:///x.png"}),
+            json!({"kind":"image","png":source,"alt":"","runs":[]}),
+            json!({"kind":"table","rows":[[{"runs":[],"image":canvas_image()}]]}),
+        ] {
+            assert!(typed(json!({"title":"","blocks":[value]})).is_err());
+        }
+    }
+
+    #[test]
+    fn valid_image_and_text_share_canonical_document_limit_without_truncation() {
+        let model =
+            json!({"title":"","blocks":[canvas_image(),{"kind":"paragraph","runs":[{"text":""}]}]});
+        let mut value = serde_json::to_value(typed(model).unwrap()).unwrap();
+        let overhead = serde_json::to_vec(&value).unwrap().len();
+        value["blocks"][1]["runs"][0]["text"] = json!("x".repeat(MAX_DOCUMENT_BYTES - overhead));
+        let parsed = typed(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&parsed).unwrap().len(),
+            MAX_DOCUMENT_BYTES
+        );
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+        value["blocks"][1]["runs"][0]["text"] =
+            json!("x".repeat(MAX_DOCUMENT_BYTES - overhead + 1));
+        assert!(typed(value).is_err());
+    }
+
+    #[test]
+    fn image_document_save_conflict_does_not_replace_existing_path() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let original = b"Owner's existing file";
+        fs::write(&path, original).unwrap();
+        let image = typed(image_doc()).unwrap();
+        let mut session = OfficeSession::new(image.clone()).unwrap();
+        let rev = session.revision();
+        assert_eq!(
+            session.save_as(&path, &rev).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(session.is_dirty());
+        assert_eq!(session.document(), &image);
+        assert_eq!(session.revision(), rev);
+    }
+
+    #[test]
+    fn image_constructor_wire_type_and_version_predicates_are_exact() {
+        let fixture = canvas_image();
+        let block = OfficeBlock::image(
+            fixture["png"].as_str().unwrap().to_owned(),
+            fixture["alt"].as_str().unwrap().to_owned(),
+        );
+        assert_eq!(serde_json::to_value(block.clone()).unwrap(), fixture);
+        let d = OfficeDocument {
+            title: String::new(),
+            blocks: vec![block],
+        };
+        d.validate().unwrap();
+        assert!(d.has_images());
+        assert!(!d.has_tables());
+        assert!(d.requires_v2());
+        assert!(!doc().requires_v2());
     }
 }

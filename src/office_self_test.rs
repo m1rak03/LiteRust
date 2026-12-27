@@ -39,7 +39,7 @@ struct Fixture {
     stale: String,
 }
 
-fn root() -> Result<PathBuf, Box<dyn std::error::Error>> {
+pub(super) fn root() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let parent = PathBuf::from(
         std::env::var_os("LITERUST_OFFICE_TEST_PARENT").ok_or("Fixture parent missing")?,
     );
@@ -85,14 +85,16 @@ fn new_document(fixture: &Fixture) -> OfficeDocument {
         blocks: fixture
             .paragraphs
             .iter()
-            .map(|text| OfficeBlock {
-                kind: BlockKind::Paragraph,
-                runs: vec![TextRun {
-                    text: text.clone(),
-                    bold: None,
-                    italic: None,
-                    underline: None,
-                }],
+            .map(|text| {
+                OfficeBlock::text(
+                    BlockKind::Paragraph,
+                    vec![TextRun {
+                        text: text.clone(),
+                        bold: None,
+                        italic: None,
+                        underline: None,
+                    }],
+                )
             })
             .collect(),
     }

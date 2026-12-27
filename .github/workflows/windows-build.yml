@@ -69,6 +69,8 @@ jobs:
           $env:LITERUST_PDF_TEST_PYTHON = "python"
           node tools/test-office-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native Office fixture failed' }
+          node tools/test-office-browser-windows.cjs (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Integrated Browser Office fixture failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: LiteRust-Windows-unverified-runtime
@@ -147,6 +149,8 @@ jobs:
       - run: node tools/test-office-transfer.cjs
       - run: node tools/test-office-import-host.cjs
       - run: node tools/test-office-print-native-layout.cjs
+      - run: node tools/test-office-print-tables.cjs
+      - run: node tools/test-office-print-images.cjs
       - run: node tools/test-profiles.cjs
       - run: node tools/test-settings-sidebar.cjs
       - run: node tools/test-shortcuts.cjs

@@ -50,3 +50,5 @@ pub mod office_print;
 pub mod office_sheet;
 
 pub mod office_export;
+
+pub mod office_image;
