@@ -467,9 +467,14 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let link_panel = Arc::new(AtomicI32::new(0));
     let mut pdf_result = None;
     let pdf_path = root.join("fixture-print.pdf");
+    // An existing PDF is not a directory. This target must fail without
+    // touching any user file or selecting a physical print device.
+    let failed_pdf_path = pdf_path.join("must-not-exist.pdf");
+    let mut pdf_failure_result = None;
     let renderer_continued = Arc::new(AtomicI32::new(0));
     let page_position = Arc::new(AtomicI32::new(-1));
     let selection_result = Arc::new(std::sync::Mutex::new(None::<String>));
+    let mut previous_translation_document = None;
     let mut since = started;
     let mut result = Err("Split test timed out");
     let scroll = [Arc::new(AtomicI32::new(-1)), Arc::new(AtomicI32::new(-1))];
@@ -494,15 +499,16 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
             }
             if let AppEvent::PdfFinished { path, success } = &event {
                 if path == &pdf_path { pdf_result = Some(*success); }
+                if path == &failed_pdf_path { pdf_failure_result = Some(*success); }
             }
             if let AppEvent::SavePageFinished { saved, .. } = &event {
                 page_saved = Some(*saved);
             }
-            if let AppEvent::TranslationSelected { tab_id, text, .. } = &event {
+            if let AppEvent::TranslationSelected { document, text, .. } = &event {
                 let _ = writeln!(
                     log,
-                    "selection: tab={tab_id}, active={}, tools={}, expected={}",
-                    browser.active_id(),
+                    "selection: tab={}, active={}, tools={}, expected={}",
+                    document.tab, browser.active_id(),
                     browser.panel.as_deref() == Some("tools"),
                     text.as_deref() == Some("First"),
                 );
@@ -789,7 +795,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     browser.handle(UiCommand::AppearancePanel { open: true, name: Some("tools".into()) });
                     browser.request_translation();
                 }
-                8 if browser.translation_selection.as_ref().is_some_and(|(_,_,text)| text == "First") => {
+                8 if browser.translation_selection.as_ref().is_some_and(|(_,text)| text == "First") => {
                     set_fixture_save_destination(&browser.pages[&ids[0]].view, &saved_page)
                         .map_err(|_| "Prepare native Save As destination")?;
                     browser.save_page();
@@ -800,8 +806,27 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     {
                         return Err("The native WebView2 Save As callback or output file failed");
                     }
+                    // A reload reuses the controller and URL, but not the source document.
+                    // Exercise the confirmation gate without opening any translation service.
+                    previous_translation_document = browser.translation_selection.as_ref().map(|(document, _)| *document);
+                    browser.load_page_url(ids[0], &urls[0]);
                 }
-                10 => {
+                10 if loaded(&browser, ids[0], &urls[0]) => {
+                    let document = previous_translation_document.ok_or("Missing fixture translation preview")?;
+                    let current = browser.translation_document().ok_or("Missing reloaded fixture document")?;
+                    if document.tab != current.tab || document.view != current.view || document.navigation == current.navigation {
+                        return Err("Fixture did not reload the same tab and controller into a new document");
+                    }
+                    let request = browser.translation_request;
+                    if browser.take_current_translation().is_some() {
+                        return Err("Reload retained a translation confirmation from the old document");
+                    }
+                    dispatch_browser_event(&mut browser, AppEvent::TranslationSelected {
+                        document, request, text: Some("late fixture".into()),
+                    });
+                    if browser.translation_selection.is_some() {
+                        return Err("Reload accepted a delayed selection from the old document");
+                    }
                     browser.handle(UiCommand::AppearancePanel { open: false, name: None });
                     browser.pages[&ids[0]].view.evaluate_script("window.scrollTo(0,245);")
                         .map_err(|_| "Set scroll restoration fixture")?;
@@ -948,6 +973,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     settings_id = browser.active_id();
                 }
                 24 if browser.panel.as_deref() == Some("settings") => {
+                    if browser.print_source().is_some() { return Err("Toolbar-only Settings exposed a print source"); }
                     browser.handle(UiCommand::ShowSettings);
                     if browser.active_id() != settings_id || browser.pages.contains_key(&settings_id) {
                         return Err("Reopening Settings changed its identity or created a site WebView");
@@ -978,6 +1004,12 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     browser.navigate_internal(&urls[0]);
                 }
                 28 if loaded(&browser, browser.active_id(), &urls[0]) => {
+                    let source = browser.print_source().ok_or("Loaded fixture has no print source")?;
+                    let (_, scoped_document) = source.split_once(':').ok_or("Missing print window identity")?;
+                    let foreign = format!("{}:{scoped_document}", super::next_print_window_instance());
+                    if !browser.confirm_print_source(&source) || browser.confirm_print_source(&foreign) {
+                        return Err("Print source validation accepted a stale source or rejected the active fixture");
+                    }
                     let page = &browser.pages[&browser.active_id()];
                     super::windows_platform::print_pdf(
                         &page.view, pdf_path.clone(),
@@ -989,11 +1021,37 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     ).map_err(|_| "WebView2 rejected PDF export")?;
                 }
                 29 if pdf_result.is_some() => {
+                    use std::io::Read;
+                    let mut magic = [0; 5];
+                    std::fs::File::open(&pdf_path).and_then(|mut f| f.read_exact(&mut magic))
+                        .map_err(|_| "Fixture PDF did not reach disk")?;
+                    if &magic != b"%PDF-" || browser.print_source().is_none() {
+                        return Err("Fixture export is not PDF or the source remained unavailable");
+                    }
                     if pdf_result != Some(true) || browser.pages[&browser.active_id()].printing() {
                         return Err("PDF export failed or the page remained busy");
                     }
+                    let page = &browser.pages[&browser.active_id()];
+                    if super::windows_platform::print_pdf(
+                        &page.view, failed_pdf_path.clone(),
+                        super::windows_platform::PdfOptions {
+                            header: "", footer: "", captions: false, backgrounds: false,
+                            layout: super::PdfLayout::default(),
+                        }, page.printing.clone(), browser.proxy.clone(),
+                    ).is_err() {
+                        // Some runtime versions reject the bad target before registering a callback.
+                        pdf_failure_result = Some(false);
+                    }
+                    browser.sync_toolbar();
                 }
-                30 => {
+                30 if pdf_failure_result.is_some() => {
+                    let state: serde_json::Value = serde_json::from_str(&browser.toolbar_state_cache.borrow())
+                        .map_err(|_| "Missing toolbar state after export failure")?;
+                    let source = browser.print_source().ok_or("Failed PDF export kept the page busy")?;
+                    if pdf_failure_result != Some(false) || failed_pdf_path.exists()
+                        || state["print_source"].as_str() != Some(source.as_str()) {
+                        return Err("Failed PDF export did not restore the active toolbar source");
+                    }
                     vpn_tabs = browser.data.tabs.iter().map(|t| t.id).collect();
                     vpn_active = browser.active_id();
                     browser.toolbar.evaluate_script("document.getElementById('vpn-toolbar').click()").map_err(|_| "VPN click failed")?;
@@ -1204,6 +1262,8 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         log,
         "PASS: note editing and page links, native selection capture, and native Save As HTML"
     )?;
+    writeln!(log, "PASS: stale translation selection and delayed reply rejected after reload of the same WebView")?;
+    writeln!(log, "PASS: print source rejects foreign window and service tab, PDF signature and failed export recovery verified")?;
     writeln!(log, "PASS: process metrics, edited and pinned tab protection, manual release and scroll restoration")?;
     writeln!(
         log,

@@ -223,9 +223,12 @@ enum UiCommand {
     },
     SavePage,
     PrintPage,
-    PrintNative,
+    PrintNative {
+        source: String,
+    },
     OpenCertificates,
     PrintPdf {
+        source: String,
         header: String,
         footer: String,
         captions: bool,
@@ -412,8 +415,7 @@ enum AppEvent {
         result: std::io::Result<(Catalog, ProfileDetails)>,
     },
     TranslationSelected {
-        tab_id: u64,
-        generation: u64,
+        document: TranslationDocument,
         request: u64,
         text: Option<String>,
     },
@@ -498,6 +500,13 @@ impl BrowserProxy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct TranslationDocument {
+    tab: u64,
+    view: u64,
+    navigation: u64,
+}
+
 #[derive(Serialize)]
 struct ToolbarState<'a> {
     settings_tab: bool,
@@ -505,6 +514,7 @@ struct ToolbarState<'a> {
     base_palette: &'a Option<storage::Palette>,
     saved_palettes: &'a std::collections::BTreeMap<String, storage::Palette>,
     service_panel: Option<&'static str>,
+    print_source: Option<String>,
     sidebar: &'a layout::Sidebar,
     local_profiles: Catalog,
     profile_details: Option<&'a ProfileDetails>,
@@ -540,6 +550,7 @@ struct ToolbarState<'a> {
     active: usize,
     url: &'a str,
     loading: bool,
+    translation_document: Option<TranslationDocument>,
     bookmarked: bool,
     bookmarks: usize,
     history: usize,
@@ -625,7 +636,16 @@ struct DrawerAnimation {
     started: std::time::Instant,
 }
 
+// Native window handles can be reused after closure. A process-local instance
+// prevents a delayed print IPC from matching another window with the same tabs.
+fn next_print_window_instance() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 struct Browser {
+    print_window_instance: u64,
     dock_animation: Option<DrawerAnimation>,
     dock_width: std::cell::Cell<f64>,
     dock_expanded: bool,
@@ -671,7 +691,7 @@ struct Browser {
     note_cache: std::cell::RefCell<Option<notes::Notebook>>,
     note_save_at: Option<std::time::Instant>,
     translation_request: u64,
-    translation_selection: Option<(u64, u64, String)>,
+    translation_selection: Option<(TranslationDocument, String)>,
     backup_requested: bool,
     shared_home_changed: bool,
     new_window_requested: bool,
@@ -716,6 +736,7 @@ impl Browser {
             .saturating_add(1)
             .max(1);
         Self {
+            print_window_instance: next_print_window_instance(),
             dock_animation: None,
             dock_width: std::cell::Cell::new(54.0),
             dock_expanded: false,
@@ -1361,6 +1382,7 @@ impl Browser {
         let state = ToolbarState {
             settings_tab: url == storage::SETTINGS,
             service_panel: storage::service_panel(url),
+            print_source: self.print_source(),
             base_palette: &self.data.base_palette,
             saved_palettes: &self.data.saved_palettes,
             password_autosave: self.data.password_autosave && !self.private_mode,
@@ -1473,6 +1495,7 @@ impl Browser {
                 .pages
                 .get(&self.active_id())
                 .is_some_and(|page| page.loading),
+            translation_document: self.translation_document(),
             bookmarked: self.data.bookmarked(url),
             bookmarks: self.data.bookmarks.len(),
             history: self.data.history.len(),
@@ -1614,19 +1637,33 @@ impl Browser {
         }
     }
 
+    fn translation_document(&self) -> Option<TranslationDocument> {
+        let tab = self.active_id();
+        let page = self.pages.get(&tab)?;
+        (valid_web_url(self.current_url())
+            && !page.loading
+            && !page.allow_internal_navigation.get())
+        .then_some(TranslationDocument {
+            tab,
+            view: page.generation,
+            navigation: page.navigation_serial.get(),
+        })
+    }
+
+    fn take_current_translation(&mut self) -> Option<String> {
+        let (document, text) = self.translation_selection.take()?;
+        (self.panel.as_deref() == Some("tools") && self.translation_document() == Some(document))
+            .then_some(text)
+    }
+
     fn request_translation(&mut self) {
         self.translation_selection = None;
         self.translation_request = self.translation_request.wrapping_add(1);
-        let tab_id = self.active_id();
-        let Some(page) = self
-            .pages
-            .get(&tab_id)
-            .filter(|_| valid_web_url(self.current_url()))
-        else {
-            self.translation_preview(None);
+        let Some(document) = self.translation_document() else {
+            self.translation_preview(None, None);
             return;
         };
-        let generation = page.generation;
+        let page = &self.pages[&document.tab];
         let request = self.translation_request;
         let proxy = self.proxy.clone();
         if page
@@ -1642,8 +1679,7 @@ impl Browser {
             })()",
                 move |json| {
                     let _ = proxy.send_event(AppEvent::TranslationSelected {
-                        tab_id,
-                        generation,
+                        document,
                         request,
                         text: page_tools::selected_text(&json),
                     });
@@ -1651,15 +1687,16 @@ impl Browser {
             )
             .is_err()
         {
-            self.translation_preview(None);
+            self.translation_preview(None, Some(document));
         }
     }
 
-    fn translation_preview(&self, text: Option<&str>) {
+    fn translation_preview(&self, text: Option<&str>, document: Option<TranslationDocument>) {
         let payload = literust_browser::home::script_json(&text);
+        let origin = literust_browser::home::script_json(&document);
         let _ = self
             .toolbar
-            .evaluate_script(&format!("window.translationPreview?.({payload});"));
+            .evaluate_script(&format!("window.translationPreview?.({payload},{origin});"));
     }
 
     fn save_page(&self) {
@@ -2268,17 +2305,50 @@ impl Browser {
         !matches!(self.data.appearance.theme % 5, 2 | 3)
     }
 
+    /// Opaque document identity for a print-panel session. A tab ID alone does
+    /// not distinguish reloads, redirects or a recreated page WebView.
+    fn print_source(&self) -> Option<String> {
+        let id = self.active_id();
+        let page = self.pages.get(&id)?;
+        if page.workspace != self.workspace_id() || page.loading || page.printing() {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{id}:{}:{}",
+            self.print_window_instance,
+            page.workspace,
+            page.generation,
+            page.navigation_serial.get()
+        ))
+    }
+
+    fn confirm_print_source(&self, expected: &str) -> bool {
+        if self.print_source().as_deref() == Some(expected) {
+            return true;
+        }
+        self.notice_localized(
+            "Источник печати изменился. Заново откройте печать на нужной странице.",
+        );
+        false
+    }
+
     fn print_page(&self) {
-        if let Some(page) = self
-            .pages
-            .get(&self.active_id())
-            .filter(|page| !page.printing())
-        {
-            #[cfg(windows)]
-            if windows_platform::print_preview(&page.view).is_ok() {
-                return;
-            }
-            let _ = page.view.print();
+        let Some(page) = self.pages.get(&self.active_id()) else {
+            self.notice_localized(
+                "Откройте нужную страницу, дождитесь загрузки и заново откройте печать.",
+            );
+            return;
+        };
+        if page.loading || page.printing() {
+            self.notice_localized("Дождитесь завершения текущей операции.");
+            return;
+        }
+        #[cfg(windows)]
+        if windows_platform::print_preview(&page.view).is_ok() {
+            return;
+        }
+        if page.view.print().is_err() {
+            self.notice_localized("Не удалось открыть окно печати.");
         }
     }
 
@@ -2331,6 +2401,9 @@ impl Browser {
             }
             Ok(())
         });
+        if page.printing() {
+            self.sync_toolbar();
+        }
         if let Err(err) = result {
             self.notice(&format!(
                 "{}: {err}",
@@ -3182,17 +3255,20 @@ impl Browser {
             }
             UiCommand::TranslateSelection => self.request_translation(),
             UiCommand::TranslateOpen { language } => {
-                if let Some((tab_id, generation, text)) = self.translation_selection.take() {
-                    if tab_id == self.active_id() && self.matching_view(tab_id, generation) {
-                        if let Some(url) = page_tools::translation_address(&text, language) {
-                            self.new_tab(Some(&url));
-                        }
-                    }
+                if let Some(url) = self
+                    .take_current_translation()
+                    .and_then(|text| page_tools::translation_address(&text, language))
+                {
+                    self.new_tab(Some(&url));
                 }
             }
             UiCommand::SavePage => self.save_page(),
             UiCommand::PrintPage => self.print_page(),
-            UiCommand::PrintNative => self.print_page(),
+            UiCommand::PrintNative { source } => {
+                if self.confirm_print_source(&source) {
+                    self.print_page();
+                }
+            }
             UiCommand::OpenCertificates =>
             {
                 #[cfg(windows)]
@@ -3207,13 +3283,16 @@ impl Browser {
                 }
             }
             UiCommand::PrintPdf {
+                source,
                 header,
                 footer,
                 captions,
                 backgrounds,
                 layout,
             } => {
-                self.print_pdf(&header, &footer, captions, backgrounds, layout);
+                if self.confirm_print_source(&source) {
+                    self.print_pdf(&header, &footer, captions, backgrounds, layout);
+                }
             }
             UiCommand::SetOnlineSuggestions { enabled } => {
                 if !self.private_mode {
@@ -5161,18 +5240,16 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
             }
         }
         AppEvent::TranslationSelected {
-            tab_id,
-            generation,
+            document,
             request,
             text,
         } => {
             if request == browser.translation_request
-                && tab_id == browser.active_id()
                 && browser.panel.as_deref() == Some("tools")
-                && browser.matching_view(tab_id, generation)
+                && browser.translation_document() == Some(document)
             {
-                browser.translation_preview(text.as_deref());
-                browser.translation_selection = text.map(|text| (tab_id, generation, text));
+                browser.translation_preview(text.as_deref(), Some(document));
+                browser.translation_selection = text.map(|text| (document, text));
             }
         }
         AppEvent::ReleaseAssessed { request, position } => {

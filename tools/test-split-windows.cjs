@@ -58,6 +58,8 @@ async function run() {
         assert.match(report, /PASS: a parked print or download blocks last-tab close without losing the current tab/);
         assert.match(report, /PASS: workspace switching retained the original WebViews/);
         assert.match(report, /PASS: note editing and page links, native selection capture, and native Save As HTML/);
+        assert.match(report, /PASS: stale translation selection and delayed reply rejected after reload of the same WebView/);
+        assert.match(report, /PASS: print source rejects foreign window and service tab, PDF signature and failed export recovery verified/);
         assert.match(report, /PASS: process metrics, edited and pinned tab protection, manual release and scroll restoration/);
         assert.match(report, /PASS: real WebView2 background policy, protected tabs and continued page scripts/);
         assert.match(report, /PASS: diagnostic report, private log isolation and exact preview export/);
