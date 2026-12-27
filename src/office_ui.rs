@@ -202,10 +202,10 @@ impl Browser {
         self.office_reply(request, self.office.session.is_some(), true, None);
     }
     pub(super) fn office_dirty(&mut self, session: String, dirty: bool) {
-        if self.office.revision().is_some_and(|r| r.session == session) {
-            if dirty || self.office.pending.is_none() {
-                self.office.dirty = dirty;
-            }
+        if self.office.revision().is_some_and(|r| r.session == session)
+            && (dirty || self.office.pending.is_none())
+        {
+            self.office.dirty = dirty;
         }
     }
     pub(super) fn office_sheet_dirty(&mut self, session: String, dirty: bool) {

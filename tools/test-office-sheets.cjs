@@ -149,8 +149,23 @@ async function browser(){
    assert.equal(await act('edit').inputValue(),cancelDraft);
    // Both text and file import must confirm discarding the current draft.
    choosing=false;await act('csv-text').fill('11,22');await act('import-text').click();assert.equal(await dialogs.length,1);assert.equal(await act('edit').inputValue(),cancelDraft);
+   // Hold this fixture's read until the test explicitly releases it: previous status is already cancellation.
+   await page.evaluate(()=>{const original=File.prototype.arrayBuffer;window.cancelReadEntered=false;
+     File.prototype.arrayBuffer=async function(){const file=this;window.cancelReadEntered=true;await new Promise(r=>window.resumeCancelRead=r);return original.call(file)};
+     window.restoreCancelRead=()=>{File.prototype.arrayBuffer=original};});
    await act('open-file').setInputFiles({name:'other.csv',mimeType:'text/csv',buffer:Buffer.from('33,44')});
-   await page.waitForFunction(()=>/did not replace/i.test(document.querySelector('[data-action="status"]').innerText));
+   await page.waitForFunction(()=>window.cancelReadEntered);
+   assert.match(await act('status').innerText(),/did not replace/i);assert.equal(dialogs.length,1);
+   // The previous cancel status is identical. A fresh confirm and a new status mutation, not that old text,
+   // must both occur after the selected file has actually been read.
+   const secondPrompt=page.waitForEvent('dialog');
+   await page.evaluate(()=>{const status=document.querySelector('[data-action="status"]');window.freshFileCancel=false;
+     const observer=new MutationObserver(()=>{if(/did not replace/i.test(status.innerText)){window.freshFileCancel=true;observer.disconnect()}});
+     observer.observe(status,{childList:true,subtree:true,characterData:true});
+     resumeCancelRead();restoreCancelRead();});
+   const actualFilePrompt=await secondPrompt;
+   assert.equal(actualFilePrompt.type(),'confirm');assert.equal(actualFilePrompt.message(),dialogs[0]);
+   await page.waitForFunction(()=>window.freshFileCancel);
    assert.equal(dialogs.length,2);assert.equal(await act('edit').inputValue(),cancelDraft);assert.equal(await isDirty(),true);
    // A rejected explicit formula draft cannot be overwritten by typing on another grid cell.
    await act('kind').selectOption('formula');await act('edit').fill('не формула');
