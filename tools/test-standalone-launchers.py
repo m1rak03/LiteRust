@@ -12,14 +12,33 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 PACK = Path(__file__).resolve().parents[1] / 'packaging'
+_WINDOWS_FIXTURE_RETRY = os.name == 'nt'
+
+
+def cleanup_owned_fixture(temp):
+    # The production launcher deliberately spawns an independent process. Its
+    # inert recorder can publish args.bin just before Windows releases the
+    # extracted executable image. Retry only this owned TemporaryDirectory's
+    # transient Windows access/sharing/lock failures for at most five seconds
+    # of waits; all other failures (including persistent locks) remain errors.
+    for attempt in range(51):
+        try:
+            temp.cleanup()
+            return
+        except PermissionError as error:
+            if (not _WINDOWS_FIXTURE_RETRY or getattr(error, 'winerror', None) not in (5, 32, 33)
+                    or attempt == 50):
+                raise
+            time.sleep(.1)
 
 
 class StandaloneLaunchers(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
+        self.addCleanup(cleanup_owned_fixture, temp)
         self.root = Path(temp.name)
         self.pack = self.root / 'packaging'
         shutil.copytree(PACK, self.pack, ignore=shutil.ignore_patterns('*.exe', '*.dll'))
@@ -89,6 +108,70 @@ fn main() {
         self.assertEqual(self.record.read_bytes(), expected)
         self.assertEqual((folder / 'WebView2Loader.dll').read_bytes(), Path(self.env['LITERUST_LOADER_PAYLOAD']).read_bytes())
         self.assertEqual([x.name for x in folder.parent.iterdir()], [folder.name])
+
+
+class OwnedFixtureCleanup(unittest.TestCase):
+    @staticmethod
+    def locked(code):
+        error = PermissionError(f'synthetic WinError {code}')
+        error.winerror = code
+        return error
+
+    def exercise(self, errors, windows=True):
+        class Probe(StandaloneLaunchers):
+            def runTest(self):
+                pass  # Exercise the real fixture's registered cleanup, no launcher.
+
+        # A real outer temp directory owns this isolated test tree. Only its
+        # inner lifecycle probe's cleanup operation is substituted; never
+        # enumerate or close a real process.
+        with tempfile.TemporaryDirectory() as root:
+            owned = mock.Mock()
+            owned.name = root
+            owned.cleanup.side_effect = errors
+            with mock.patch.object(tempfile, 'TemporaryDirectory', return_value=owned), \
+                 mock.patch(__name__ + '._WINDOWS_FIXTURE_RETRY', new=windows, create=True), \
+                 mock.patch.object(time, 'sleep') as sleep:
+                result = unittest.TestResult()
+                Probe().run(result)
+            return result, owned.cleanup.call_count, sleep.call_args_list
+
+    def test_transient_windows_lock_retries_owned_fixture(self):
+        result, calls, delays = self.exercise([self.locked(5), self.locked(32), self.locked(33), None])
+        self.assertTrue(result.wasSuccessful(), result.errors)
+        self.assertEqual(calls, 4)
+        self.assertEqual(delays, [mock.call(.1)] * 3)
+
+    def test_persistent_windows_lock_remains_a_cleanup_failure(self):
+        result, calls, delays = self.exercise(self.locked(5))
+        self.assertFalse(result.wasSuccessful())
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn('synthetic WinError 5', result.errors[0][1])
+        self.assertEqual(calls, 51)
+        self.assertEqual(delays, [mock.call(.1)] * 50)
+
+    def test_other_errors_are_not_retried_or_suppressed(self):
+        for error in [self.locked(1314), PermissionError('no Windows code'), OSError('unrelated I/O')]:
+            with self.subTest(error=error):
+                result, calls, delays = self.exercise(error)
+                self.assertFalse(result.wasSuccessful())
+                self.assertEqual(len(result.errors), 1)
+                self.assertIn(str(error), result.errors[0][1])
+                self.assertEqual(calls, 1)
+                self.assertEqual(delays, [])
+
+    def test_non_windows_permission_error_is_not_retried(self):
+        result, calls, delays = self.exercise(self.locked(5), windows=False)
+        self.assertFalse(result.wasSuccessful())
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(calls, 1)
+        self.assertEqual(delays, [])
+
+    def test_successful_cleanup_needs_no_delay(self):
+        result, calls, delays = self.exercise([None])
+        self.assertTrue(result.wasSuccessful(), result.errors)
+        self.assertEqual(calls, 1)
+        self.assertEqual(delays, [])
 
 
 if __name__ == '__main__':
