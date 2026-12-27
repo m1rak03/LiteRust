@@ -1,0 +1,257 @@
+name: LiteRust Office installer candidate (artifact only)
+on:
+  workflow_dispatch:
+  # A new dispatch workflow is not registered until on default. The existing
+  # Windows Build calls this local workflow after the exact draft's
+  # push or manual-run windows/core/ui jobs pass, without changing Main.
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  candidate-installer:
+    if: github.repository == 'm1rak03/LiteRust' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/dot/0.21.0-office-center'
+    runs-on: windows-latest
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    concurrency:
+      group: office-candidate-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Verify exact checked draft and fresh hosted runner
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/0.21.0-office-center' -or
+              $env:GITHUB_EVENT_NAME -cnotin @('workflow_dispatch', 'push') -or
+              $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Unexpected candidate checkout or runner' }
+          git diff --quiet --cached HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Staged changes differ from exact source' }
+          git diff --quiet --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked files differ from exact source' }
+          $qa = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-office-candidate-evidence"
+          foreach ($pair in @(
+            @('LITERUST_OFFICE_TEST_ARTIFACT_DIR','office-native'),
+            @('LITERUST_OFFICE_BROWSER_TEST_ARTIFACT_DIR','office-browser'),
+            @('LITERUST_PDF_READER_TEST_ARTIFACT_DIR','pdf-reader'),
+            @('LITERUST_OFFICE_DIALOG_ARTIFACT_DIR','dialogs')
+          )) {
+            $dir = New-Item -ItemType Directory -Path (Join-Path $qa.FullName $pair[1])
+            "$($pair[0])=$($dir.FullName)" >> $env:GITHUB_ENV
+          }
+          "CANDIDATE_EVIDENCE=$($qa.FullName)" >> $env:GITHUB_ENV
+          "LITERUST_PDF_TEST_PYTHON=python" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # pinned action
+        with:
+          toolchain: '1.101.0' # same Rust toolchain verified in Windows CI
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: false
+      - name: Standard source and metadata fixtures
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
+          if ($LASTEXITCODE -ne 0) { throw 'Release metadata tests failed' }
+          # test-tab-benchmark.py uses POSIX executable fixtures; the required Ubuntu Core job runs it.
+          foreach ($test in @('test-benchmark.py','test-session-fixture.py','test-standalone-launchers.py')) {
+            python -B "tools/$test"
+            if ($LASTEXITCODE -ne 0) { throw "Fixture failed: $test" }
+          }
+          pwsh -NoLogo -NoProfile -File tools/test-memory-sampling.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Memory sample fixture failed' }
+          node tools/check-source.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Source checks failed' }
+          node tools/test-home-save-bridge.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Home bridge test failed' }
+          pwsh -NoLogo -NoProfile -File tools/test-standalone-build.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone fixture failed' }
+          pwsh -NoLogo -NoProfile -File tools/test-office-candidate-profile-read.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Owned profile read fixture failed' }
+      - id: meta
+        name: Resolve version and filenames from exact package
+        run: |
+          python -B tools/release_metadata.py --github-output "$env:GITHUB_OUTPUT"
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate metadata invalid' }
+      - name: Archive clean source from Git objects
+        run: |
+          python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-office-source"
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
+      - name: Build candidate and verify pinned dependencies/runtime
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-amd64.zip' -OutFile sing-box.zip
+          if ((Get-FileHash sing-box.zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df') { throw 'sing-box checksum mismatch' }
+          Expand-Archive sing-box.zip -DestinationPath sing-box-download
+          Copy-Item sing-box-download/sing-box-1.14.4-windows-amd64/sing-box.exe vendor/sing-box/
+          Copy-Item sing-box-download/sing-box-1.14.4-windows-amd64/libcronet.dll vendor/sing-box/
+          if ((Get-FileHash vendor/xray/xray.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185') { throw 'Vendored Xray differs from reviewed input' }
+          & ./packaging/system-vpn.ps1 -ProxyPort 1080 -ParentId 999 -ConfigOnly | Set-Content tun-check.json -Encoding utf8
+          & ./vendor/sing-box/sing-box.exe check -c tun-check.json
+          if ($LASTEXITCODE -ne 0) { throw 'TUN configuration fixture failed' }
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+          cargo check --locked --all-targets
+          if ($LASTEXITCODE -ne 0) { throw 'Windows compilation failed' }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Clippy failed' }
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed' }
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          $builtHash = (Get-FileHash target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "BUILT_BROWSER_SHA256=$builtHash" >> $env:GITHUB_ENV
+          # Resolve the locked crate's exact member, independent of path separators.
+          $registryRoot = Join-Path $env:CARGO_HOME 'registry/src'
+          $loaders = @(Get-ChildItem -LiteralPath $registryRoot -Directory | ForEach-Object {
+            Join-Path $_.FullName 'webview2-com-sys-0.39.1/x64/WebView2Loader.dll'
+          } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+          if ($loaders.Count -ne 1) { throw 'Expected exactly one pinned x64 WebView2 loader' }
+          $loader = Get-Item -LiteralPath $loaders[0]
+          if ((Get-FileHash -LiteralPath $loader.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne '86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5') {
+            throw 'WebView2 loader differs from locked crate member'
+          }
+          Write-Output 'Verified pinned x64 WebView2 loader'
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile runtime-installer.exe
+          $signature = Get-AuthenticodeSignature ./runtime-installer.exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Runtime installer signature invalid' }
+          $runtime = Start-Process ./runtime-installer.exe -ArgumentList '/silent','/install' -Wait -PassThru
+          Write-Output "Signed WebView2 bootstrapper returned $($runtime.ExitCode); requiring actual runtime next"
+          Copy-Item $loader.FullName target/release/WebView2Loader.dll
+          Copy-Item $loader.FullName packaging/WebView2Loader.dll
+          Copy-Item vendor/xray/xray.exe target/release/xray.exe
+          Copy-Item vendor/sing-box/sing-box.exe target/release/
+          Copy-Item vendor/sing-box/libcronet.dll target/release/
+          Copy-Item packaging/system-vpn.ps1 target/release/
+          $probe = Start-Process target/release/literust-browser.exe -ArgumentList '--check-runtime' -Wait -PassThru
+          if ($probe.ExitCode -ne 0) { throw 'Actual WebView2 runtime unavailable' }
+          $tun = Start-Process target/release/literust-browser.exe -ArgumentList '--tun-self-test' -PassThru
+          if (-not $tun.WaitForExit(90000)) { Stop-Process -Id $tun.Id -Force; throw 'Owned TUN fixture timed out' }
+          Get-Content target/release/tun-self-test.log
+          if ($tun.ExitCode -ne 0) { throw 'Owned TUN fixture failed' }
+          if (Get-NetRoute -DestinationPrefix '198.18.0.0/15' -ErrorAction SilentlyContinue | Where-Object InterfaceAlias -like 'LiteRustVPN-*') { throw 'Owned TUN route not cleaned up' }
+      - name: Test native browser and Office on the exact packaged executable
+        shell: pwsh
+        run: |
+          python -m pip install pypdf==6.21.4
+          if ($LASTEXITCODE -ne 0) { throw 'Independent PDF parser unavailable' }
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          foreach ($test in @(
+            'test-downloads-windows.cjs','test-vpn-switch-windows.cjs','test-split-windows.cjs',
+            'test-office-windows.cjs','test-office-browser-windows.cjs','test-office-pdf-reader-windows.cjs'
+          )) {
+            node "tools/$test" $exe
+            if ($LASTEXITCODE -ne 0) { throw "Native candidate test failed: $test" }
+          }
+          node tools/test-office-dialog-cancel-windows.cjs $exe files
+          if ($LASTEXITCODE -ne 0) { throw 'Actual file dialog cancellation not verified' }
+          node tools/test-office-dialog-cancel-windows.cjs $exe print
+          if ($LASTEXITCODE -ne 0) { throw 'Actual owned system print cancellation not verified; no candidate artifact' }
+          & ./tools/test-window-lifecycle.ps1 -Exe $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Window lifecycle failed' }
+          & ./tools/test-sessions-windows.ps1 -Exe $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native storage fixture failed' }
+          Copy-Item "$env:LOCALAPPDATA/LiteRustSessionTest/results.log" "$env:CANDIDATE_EVIDENCE/session-self-test.log"
+      - name: Verify NSIS fixtures and compile installer
+        env:
+          LITERUST_VERSION: ${{ steps.meta.outputs.version }}
+          INSTALLER_NAME: ${{ steps.meta.outputs.installer }}
+        shell: pwsh
+        run: |
+          rustc --edition=2021 -O -C target-feature=+crt-static -C strip=symbols tools/installer-close.rs -o packaging/close-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper compilation failed' }
+          choco install nsis --version=3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned NSIS installation failed' }
+          $makensis = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
+          $nsisVersion = (& $makensis /VERSION).Trim()
+          if ($LASTEXITCODE -ne 0 -or $nsisVersion -notmatch '^v?3\.13(\.0)?$') { throw "Unexpected NSIS version: $nsisVersion" }
+          python -B tools/test_installer_safety.py --windows
+          if ($LASTEXITCODE -ne 0) { throw 'Native NSIS safety fixture failed' }
+          & $makensis "/DLITERUST_VERSION=$env:LITERUST_VERSION" packaging/setup.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+          $installerHash = (Get-FileHash -LiteralPath "packaging/$env:INSTALLER_NAME" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $browserHash = (Get-FileHash -LiteralPath target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:BUILT_BROWSER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $browserHash -cne $env:BUILT_BROWSER_SHA256) {
+            throw 'Native tests or packaging changed the built executable'
+          }
+          "TESTED_INSTALLER_SHA256=$installerHash" >> $env:GITHUB_ENV
+          "TESTED_BROWSER_SHA256=$browserHash" >> $env:GITHUB_ENV
+          @("installer=$installerHash","browser=$browserHash") | Set-Content -LiteralPath "$env:CANDIDATE_EVIDENCE/pre-upgrade-hashes.txt"
+      - name: Test pinned stable 0.20.0 live upgrade/reinstall/uninstall
+        env:
+          LITERUST_VERSION: ${{ steps.meta.outputs.version }}
+          INSTALLER_NAME: ${{ steps.meta.outputs.installer }}
+        shell: pwsh
+        run: |
+          & ./tools/test-office-candidate-upgrade-windows.ps1 -CandidateInstaller (Resolve-Path "packaging/$env:INSTALLER_NAME") -CandidateExecutable (Resolve-Path target/release/literust-browser.exe) -ExpectedVersion $env:LITERUST_VERSION -EvidenceDirectory $env:CANDIDATE_EVIDENCE
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate upgrade gate failed' }
+      - name: Preserve only synthetic diagnostics (even on failure)
+        if: always() && env.CANDIDATE_EVIDENCE != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: LiteRust-office-qa-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.CANDIDATE_EVIDENCE }}/**
+            target/release/*.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Seal exact successful candidate (no tag or release)
+        env:
+          LITERUST_VERSION: ${{ steps.meta.outputs.version }}
+          INSTALLER_NAME: ${{ steps.meta.outputs.installer }}
+          SOURCE_ARCHIVE: ${{ steps.meta.outputs.source }}
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Candidate checkout changed' }
+          python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-office-source-recheck"
+          if ($LASTEXITCODE -ne 0) { throw 'Source recomputation failed' }
+          $zip = Join-Path "$env:RUNNER_TEMP/literust-office-source" $env:SOURCE_ARCHIVE
+          $fresh = Join-Path "$env:RUNNER_TEMP/literust-office-source-recheck" $env:SOURCE_ARCHIVE
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedHash = (Get-FileHash -LiteralPath $fresh -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recorded = (Get-Content -LiteralPath "${zip}.sha256" -Raw).TrimEnd([char]10,[char]13)
+          if ($zipHash -cne $expectedHash -or $recorded -cne "$zipHash  $env:SOURCE_ARCHIVE") { throw 'Exact committed source ZIP does not match recomputation' }
+          $exe = Join-Path packaging $env:INSTALLER_NAME
+          if ($env:TESTED_INSTALLER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_INSTALLER_SHA256 -or
+              $env:TESTED_BROWSER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -LiteralPath target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256) { throw 'Verified installer or executable changed' }
+          python -B tools/release_checksums.py $exe $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate SHA256 manifest generation failed' }
+          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-office-candidate"
+          Copy-Item -LiteralPath $exe,$zip,'packaging/SHA256SUMS.txt' -Destination $stage.FullName
+          $rows = Get-Content -LiteralPath (Join-Path $stage.FullName 'SHA256SUMS.txt')
+          if ($rows.Count -ne 2) { throw 'Expected exactly two payload checksums' }
+          foreach ($name in @($env:INSTALLER_NAME,$env:SOURCE_ARCHIVE)) {
+            $digest = (Get-FileHash -LiteralPath (Join-Path $stage.FullName $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (@($rows | Where-Object { $_ -ceq "$digest  $name" }).Count -ne 1) { throw "Staged candidate failed checksum: $name" }
+          }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[a-f0-9]{40}$') { throw 'Candidate tree unavailable' }
+          @('LiteRust artifact-only draft candidate. NOT a published release or approval for publication.',
+            "Version: $env:LITERUST_VERSION","Commit: $head","Tree: $tree",
+            "Run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID","Attempt: $env:GITHUB_RUN_ATTEMPT",
+            'Windows native, NSIS and stable upgrade/reinstall/live uninstall gates passed.',
+            'No physical printer was selected or printed to. Verify SHA256SUMS before testing.'
+          ) | Set-Content -LiteralPath (Join-Path $stage.FullName 'CANDIDATE.txt') -Encoding utf8NoBOM
+      - name: Upload verified draft artifact only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: LiteRust-office-candidate-${{ steps.meta.outputs.version }}-${{ github.sha }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/literust-office-candidate/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

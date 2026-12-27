@@ -1,0 +1,86 @@
+/* Scoped styles for the local Office Center; surrounding browser UI stays unchanged. */
+.office-editor{display:grid;gap:12px;width:100%;max-width:58rem;min-width:0;margin:0 auto;color:var(--text,#e7edf7);font:400 14px/1.45 system-ui,sans-serif}
+.office-editor,.office-editor *{box-sizing:border-box}
+.office-editor__title-label{display:grid;gap:5px;color:var(--muted,#a6b2be);font-size:.85rem}
+.office-editor textarea,.office-editor select,.office-editor button{margin:0;min-width:0;max-width:100%;border:1px solid var(--line,#52616f);border-radius:6px;background:var(--bg,#20272e);color:var(--text,#e7edf7);font:inherit}
+.office-editor textarea{width:100%;padding:8px 10px;resize:vertical}
+.office-editor button,.office-editor select{min-height:34px;padding:4px 10px}
+.office-editor button{cursor:pointer}
+.office-editor button:disabled{opacity:.55;cursor:default}
+.office-editor button[aria-pressed=true],.office-editor button[data-office-action=save]{background:var(--accent,#b6d5c6);color:var(--accent-ink,#17241d)}
+.office-editor :is(textarea,button,select,[contenteditable]):focus-visible{outline:2px solid var(--accent,#79a992);outline-offset:2px}
+.office-editor__format,.office-editor__footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.office-editor__format select{max-width:min(100%,14rem)}
+.office-editor__bold,.office-editor__italic,.office-editor__underline{min-width:34px}
+.office-editor__bold{font-weight:700!important}.office-editor__italic{font-style:italic!important}.office-editor__underline{text-decoration:underline}
+.office-editor__sheet{min-width:0;border:1px solid var(--line,#52616f);border-radius:4px;background:#fff;color:#1d2328;box-shadow:0 2px 9px #0002}
+.office-editor__body{color-scheme:light;min-height:18rem;max-height:65vh;overflow:auto;scrollbar-gutter:stable;padding:clamp(12px,4vw,40px);overflow-wrap:anywhere;white-space:pre-wrap;font:16px/1.5 system-ui,sans-serif;text-align:start}
+.office-editor__body p,.office-editor__body div{margin:0 0 .55em}
+.office-editor__body h1,.office-editor__body h2{color:inherit;line-height:1.2;margin:.2em 0 .45em}
+.office-editor__body h1{font-size:1.65em}.office-editor__body h2{font-size:1.3em}
+.office-editor__body ul,.office-editor__body ol{padding-inline-start:1.6em;margin:.2em 0 .55em}
+.office-editor__status{flex:1 1 10rem;min-width:0;overflow-wrap:anywhere;color:var(--muted,#a6b2be);font-size:.85rem}
+.office-editor__status:is([data-state=error],[data-state=invalid],[data-state=limit]){font-weight:600;color:var(--text,#e7edf7)}
+@media(max-width:420px){.office-editor__body{min-height:12rem}.office-editor__footer{align-items:stretch}}
+
+/* The app-wide hub styles use muted foreground and 13px P elements. They must
+   not bleed into the actual white document surfaces, even in dark themes.
+   The preview host imports only <main> from the generated print document, so
+   explicitly give that fragment its intended print typography, independent
+   of the surrounding hub. Keep paper styles scoped to the Office service. */
+#office .office-editor__body :is(p,div,h1,h2,li){color:inherit}
+#office .office-editor__body :is(p,div,li){font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+#office .office-editor__body :is(p,div){margin:0 0 .55em}
+#office .office-editor__format button{min-width:36px;min-height:36px}
+#office #office-preview-page main{color:#171717;font:11pt/1.45 system-ui,"Segoe UI",sans-serif}
+#office #office-preview-page :is(h1,h2,p,li){color:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+#office #office-preview-page :is(h1,h2){line-height:1.2}
+#office #office-preview-page h1{font-size:17pt;margin:0 0 .45em}
+#office #office-preview-page h1.title{font-size:22pt;margin:0 0 .6em}
+#office #office-preview-page h2{font-size:14pt;margin:0 0 .4em}
+#office #office-preview-page :is(p,li){font:inherit;min-height:1.45em;margin:0 0 .4em}
+#office #office-preview-page :is(ul,ol){padding-inline-start:1.8em;margin:0 0 .4em}
+#office #office-preview-page li{margin-bottom:.12em}
+@media(max-width:420px){
+  #office .office-editor__format select{flex:1 1 100%;max-width:100%}
+  #office .office-editor__footer button{flex:1 1 auto}
+}
+@media(max-width:420px){
+  #office .utility-heading{gap:8px;margin-bottom:14px}
+  #office .utility-heading h2{font-size:20px;letter-spacing:-.3px;overflow-wrap:anywhere}
+  #office .utility-heading .close-panel{flex:none}
+  #office #office-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  #office #office-actions button{min-width:0;min-height:36px;padding:8px 6px;white-space:normal;line-height:1.25;overflow-wrap:anywhere}
+}
+
+/* Tables are atomic blocks between independent text editing surfaces, never a
+   contenteditable parent with browser-driven structural table mutations. */
+.office-editor__body--structured{display:grid;align-content:start;gap:12px}
+.office-editor__text-island{min-height:2em;min-width:0}
+.office-editor__table{min-width:0;max-width:100%;padding:8px;border:1px solid #aab5bb;border-radius:6px;background:#f6f8f9;color:#1d2328;white-space:normal}
+.office-editor__table-controls{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.office-editor__table-selected{width:100%;font-size:12px;color:#425462}
+.office-editor__table button,#office .office-editor__table button{border-radius:4px;border:1px solid #9caeb9;background:#fff;color:#24333e;font:12px/1.3 system-ui,sans-serif;padding:6px 8px;min-height:30px;margin:0;white-space:normal;overflow-wrap:anywhere}
+.office-editor__table button[data-office-table-action=remove],#office .office-editor__table button[data-office-table-action=remove]{color:#8b2525}
+.office-editor__table-scroll{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+.office-editor__table table{width:100%;min-width:100%;border-collapse:collapse;table-layout:fixed;color:#1d2328;background:#fff}
+.office-editor__table td{min-width:0;width:auto;border:1px solid #aab5bb;padding:0;vertical-align:top}
+.office-editor__table-cell,#office .office-editor__body .office-editor__table-cell{min-width:0;min-height:2.4em;margin:0;padding:6px;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.4 system-ui,sans-serif}
+.office-editor__table-cell[data-selected]{box-shadow:inset 0 0 0 1px #4d826e;background:#f4faf6}
+.office-editor__table-cell:focus-visible,.office-editor__text-island:focus-visible{outline:2px solid #397763!important;outline-offset:-2px!important}
+@media(max-width:420px){
+  .office-editor__table-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .office-editor__table-selected,.office-editor__table-controls [data-office-table-action=remove]{grid-column:1/-1}
+  .office-editor__table-controls button,#office .office-editor__table-controls button{min-width:0;padding:5px}
+}
+
+/* Embedded local image block. Native dimensions are model-derived; CSS may
+   scale display down, but cannot cause page overflow or change saved pixels. */
+.office-editor__image{display:grid;gap:7px;justify-items:start;min-width:0;max-width:100%;padding:8px;border:1px solid #aab5bb;border-radius:6px;background:#f6f8f9;color:#1d2328}
+.office-editor__image img{display:block;max-width:100%;height:auto;object-fit:contain}
+.office-editor__image-alt-label{display:grid;gap:4px;width:100%;min-width:0;color:#425462;font:12px/1.3 system-ui,sans-serif}
+.office-editor__image-alt,#office .office-editor__image-alt{margin:0;background:#fff;color:#1d2328;border:1px solid #9caeb9;font:14px/1.4 system-ui,sans-serif;padding:6px;min-height:30px}
+.office-editor__image-controls{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.office-editor__image button,#office .office-editor__image button{border-radius:4px;border:1px solid #9caeb9;background:#fff;color:#24333e;font:12px/1.3 system-ui,sans-serif;padding:6px 8px;min-height:30px;margin:0;white-space:normal;overflow-wrap:anywhere}
+.office-editor__image button[data-office-image-action=remove],#office .office-editor__image button[data-office-image-action=remove]{color:#8b2525}
+.office-editor__status:is([data-state=imageError],[data-state=staleImage]){font-weight:600}

@@ -42,3 +42,17 @@ pub mod window_session;
 pub mod workspaces;
 
 pub mod vpn_hot;
+
+pub mod office_document;
+
+pub mod office_print;
+
+pub mod office_sheet;
+
+pub mod office_export;
+
+pub mod office_image;
+
+pub mod office_capture;
+
+pub mod office_clean_export;

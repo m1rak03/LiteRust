@@ -127,7 +127,7 @@ public static class LiteRustBenchmarkWindow {
         $keys
     }
     function Start-Process([string]$FilePath, [string]$ArgumentList, [switch]$PassThru, [hashtable]$Environment) {
-        if ($FilePath -notin @('old-fixture','new-fixture')) { throw "Unexpected executable: $FilePath" }
+        if ($FilePath -notin @('old-fixture','old-modern-fixture','new-fixture')) { throw "Unexpected executable: $FilePath" }
         if ($ArgumentList -ne '--profile main --private --vpn-off' -or !$Environment.LOCALAPPDATA -or $Environment.LOCALAPPDATA -eq $env:LOCALAPPDATA) {
             throw 'run lacks a private isolated fixture profile'
         }
@@ -225,6 +225,48 @@ public static class LiteRustBenchmarkWindow {
             }
             if ([LiteRustBenchmarkWindow]::TotalSent -ne $spec[1]) {
                 $failures += "$($fixture.mode): sent $([LiteRustBenchmarkWindow]::TotalSent) commands, expected $($spec[1])"
+            }
+        }
+        # Use a complete process inventory for contract-focused scenarios.
+        $case='complete'
+        # Compare an independently modelled modern stable release and the
+        # unchanged historical binary. The synthetic executables decide which
+        # log exists; the benchmark is not allowed to discover/fallback to it.
+        foreach ($spec in @(
+            @{Name='modern stable'; Exe='old-modern-fixture'; Options=@{OldBaselineContract='modern'}; Mode='complete'; Sent=24; Error=$null},
+            @{Name='explicit legacy'; Exe='old-fixture'; Options=@{OldBaselineContract='legacy'}; Mode='complete'; Sent=24; Error=$null},
+            @{Name='modern stable with default legacy'; Exe='old-modern-fixture'; Options=@{}; Mode='complete'; Sent=0; Error='startup timed out'},
+            @{Name='legacy with modern contract'; Exe='old-fixture'; Options=@{OldBaselineContract='modern'}; Mode='complete'; Sent=0; Error='startup timed out'},
+            @{Name='invalid contract'; Exe='old-fixture'; Options=@{OldBaselineContract='auto'}; Mode='complete'; Sent=0; Error='OldBaselineContract'},
+            @{Name='modern stable loses foreground'; Exe='old-modern-fixture'; Options=@{OldBaselineContract='modern'}; Mode='lost'; Sent=2; Error='foreground'}
+        )) {
+            $fixture.mode=$spec.Mode; [LiteRustBenchmarkWindow]::TotalSent=0; $errorText=''
+            $rootCount=$fixture.roots.Count
+            $contractOptions=$spec.Options
+            Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue
+            try {
+                & (Join-Path $PSScriptRoot 'benchmark-release-windows.ps1') -OldExe $spec.Exe -NewExe new-fixture -OldVersion 'stable-fixture' -NewVersion 'candidate-fixture' -OutputPath $csv @contractOptions | Out-Null
+            } catch { $errorText=$_.Exception.Message }
+            if ($null -eq $spec.Error) {
+                if ($errorText -or !(Test-Path -LiteralPath $csv)) {
+                    $failures += "$($spec.Name): valid baseline contract failed: $errorText"
+                } else {
+                    $rows=@(Import-Csv -LiteralPath $csv)
+                    if ($rows.Count -ne 18 -or
+                        @($rows | Where-Object Version -ceq 'stable-fixture').Count -ne 9 -or
+                        @($rows | Where-Object Version -ceq 'candidate-fixture').Count -ne 9 -or
+                        @($rows | Where-Object { $_.PrivateMiB -ne '3' -or $_.SumWorkingSetMiB -ne '6' }).Count -ne 0) {
+                        $failures += "$($spec.Name): missing or invalid 18 measured rows"
+                    }
+                }
+            } elseif ($errorText -notmatch $spec.Error -or (Test-Path -LiteralPath $csv)) {
+                $failures += "$($spec.Name): incorrect contract/focus was not rejected: $errorText"
+            }
+            if ([LiteRustBenchmarkWindow]::TotalSent -ne $spec.Sent) {
+                $failures += "$($spec.Name): sent $([LiteRustBenchmarkWindow]::TotalSent) commands, expected $($spec.Sent)"
+            }
+            if ($spec.Name -eq 'invalid contract' -and $fixture.roots.Count -ne $rootCount) {
+                $failures += 'Invalid contract launched a fixture instead of failing parameter validation'
             }
         }
         if ([IO.File]::ReadAllText($fixture.oldLog) -cne 'do not read or remove existing profile') { $failures += 'original profile log changed' }
