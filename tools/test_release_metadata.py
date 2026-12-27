@@ -97,6 +97,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("FullName -match 'webview2-com-sys-", installer,
                          "Do not select the native dependency using a path separator regex")
 
+    def test_office_candidate_uses_modern_benchmark_baseline_contract(self):
+        script = (ROOT / "tools/test-office-candidate-upgrade-windows.ps1").read_text(encoding="utf-8")
+        self.assertIn("$stableVersion = '0.20.0'", script)
+        invocation = next(line for line in script.splitlines() if "benchmark-release-windows.ps1" in line)
+        self.assertIn("-OldBaselineContract modern", invocation,
+                      "0.20.0 private log and caption are modern, unlike 0.16 baseline")
+
     def test_release_publish_arguments_are_separated(self):
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         self.assertIn("prerelease: ${{ steps.meta.outputs.prerelease }}", workflow)

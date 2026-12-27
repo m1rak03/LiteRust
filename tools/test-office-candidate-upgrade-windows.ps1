@@ -143,7 +143,7 @@ try {
     Invoke-VerifiedInstaller $stableInstaller
     Assert-RegisteredVersion $stableVersion
     if (Test-Path -LiteralPath $profileFile) { throw 'Stable fixture profile was not virgin before seeding' }
-    & "$PSScriptRoot/benchmark-release-windows.ps1" -OldExe (Join-Path $folder 'literust-browser.exe') -NewExe $candidate -OldVersion $stableVersion -NewVersion $ExpectedVersion -OutputPath (Join-Path $evidence 'stable-candidate-benchmark.csv')
+    & "$PSScriptRoot/benchmark-release-windows.ps1" -OldExe (Join-Path $folder 'literust-browser.exe') -NewExe $candidate -OldVersion $stableVersion -OldBaselineContract modern -NewVersion $ExpectedVersion -OutputPath (Join-Path $evidence 'stable-candidate-benchmark.csv')
     New-Item -ItemType Directory -Path $profile -Force | Out-Null
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     @{search_engine=$fixturePreference; account_prompt_seen=$true;

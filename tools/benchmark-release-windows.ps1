@@ -1,4 +1,5 @@
-param([Parameter(Mandatory=$true)][string]$OldExe,[Parameter(Mandatory=$true)][string]$NewExe,[string]$OldVersion='reference',[string]$NewVersion='candidate',[string]$OutputPath='packaging/modernization-benchmark.csv')
+param([Parameter(Mandatory=$true)][string]$OldExe,[Parameter(Mandatory=$true)][string]$NewExe,[string]$OldVersion='reference',[string]$NewVersion='candidate',[string]$OutputPath='packaging/modernization-benchmark.csv',
+ [ValidateSet('legacy','modern')][string]$OldBaselineContract='legacy')
 $ErrorActionPreference='Stop'
 $rows=[System.Collections.Generic.List[object]]::new()
 if (-not ('LiteRustBenchmarkWindow' -as [type])) {
@@ -192,15 +193,19 @@ function Get-BenchmarkLogCounts([string]$Log) {
 }
 $keys=New-Object -ComObject WScript.Shell
 $temp=[IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path)
-foreach($version in @(@($OldVersion,$OldExe,'startup.log'),@($NewVersion,$NewExe,'private-startup.log'))){
+# Historical release jobs still compare the pinned 0.16.0-alpha.2 binary.
+# Modern stable comparisons must opt into its reviewed log/caption contract.
+# Select once, never probe alternate paths/titles or infer the contract from a label.
+$oldLogName=if ($OldBaselineContract -eq 'modern') {'private-startup.log'} else {'startup.log'}
+foreach($version in @(@($OldVersion,$OldExe,$oldLogName),@($NewVersion,$NewExe,'private-startup.log'))){
  for($repeat=1;$repeat -le 3;$repeat++){
   # One clean, non-user profile per run, just as for the startup-only benchmark.
   # Start-Process -Environment changes only the child; no shared LOCALAPPDATA edits.
   $runRoot=(New-Item -ItemType Directory -Path (Join-Path $temp ('literust-release-benchmark-' + [Guid]::NewGuid().ToString('N')))).FullName
   $log=Join-Path $runRoot "LiteRustBrowser/diagnostics/$($version[2])"
   $label="version=$($version[0]) repeat=$repeat"
-  # The release workflow compares the pinned 0.16.0-alpha.2 binary and current
-  # candidate. Their exact fixed native private-window captions differ.
+  # Preserve the exact private-window captions for the selected contract.
+  # A modern stable baseline uses the same contract as the candidate.
   [string[]]$titles=if ($version[2] -eq 'startup.log') { @('LiteRust 0.16-alpha.2 — приватное окно') }
       else { @('LiteRust — приватное окно','LiteRust — private window') }
   $app=$null
