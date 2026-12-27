@@ -1019,3 +1019,4 @@ VPN-сервер изменён без перезапуска. Доступно�
 Источник печати изменился. Заново откройте печать на нужной странице.	The print source changed. Reopen Print on the page you want.
 Откройте нужную страницу, дождитесь загрузки и заново откройте печать.	Open the page you want, wait for it to load, then reopen Print.
 Не удалось открыть окно печати.	Could not open the print dialog.
+Не удалось прочитать метаданные профиля. Профиль не перемещён в архив.	Could not read the profile metadata. The profile was not moved to the archive.
