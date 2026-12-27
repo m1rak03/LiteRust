@@ -350,7 +350,7 @@ enum UiCommand {
     ExportBookmarks,
     ClearDownloadHistory,
     ImportBookmarks {
-        html: String,
+        html_base64: String,
     },
     ClearSiteData,
     OpenGooglePasswords,
@@ -3653,12 +3653,12 @@ impl Browser {
                     self.notice_localized("История LiteRust удалена. Cookies и кэш не затронуты.");
                 }
             }
-            UiCommand::ImportBookmarks { html } => {
+            UiCommand::ImportBookmarks { html_base64 } => {
                 if self.private_mode {
                     self.notice_localized("Импорт закладок недоступен в приватном окне.");
                     return;
                 }
-                match import::import_bookmarks(&mut self.data, &html) {
+                match import::import_wire_bookmarks(&mut self.data, &html_base64) {
                     Ok(stats) => {
                         self.persist();
                         if self.current_url() == BOOKMARKS {
@@ -5586,6 +5586,36 @@ mod tests {
         assert!(!doc.contains("C:\\private"));
         assert_eq!(data.downloads[0].file, file);
     }
+    #[test]
+    fn bookmark_import_wire_fits_the_toolbar_ipc_limit() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let source = "<a href='https://fixture.example/'>Закладка</a>";
+        let html = format!("{source}{}", "\n".repeat(1_500_000 - source.len()));
+        let payload = serde_json::json!({
+            "action": "import_bookmarks",
+            "html_base64": STANDARD.encode(html.as_bytes())
+        })
+        .to_string();
+        assert!(payload.len() <= 2_100_000);
+        let UiCommand::ImportBookmarks { html_base64 } =
+            serde_json::from_str::<UiCommand>(&payload).unwrap()
+        else {
+            panic!("wrong command");
+        };
+        let mut data = BrowserData::default();
+        assert_eq!(
+            import::import_wire_bookmarks(&mut data, &html_base64)
+                .unwrap()
+                .added,
+            1
+        );
+        assert_eq!(data.bookmarks[0].title, "Закладка");
+        assert!(
+            serde_json::from_str::<UiCommand>(r#"{"action":"import_bookmarks","html":"old"}"#)
+                .is_err()
+        );
+    }
+
     #[test]
     fn escaped_library_data() {
         let mut data = BrowserData::default();

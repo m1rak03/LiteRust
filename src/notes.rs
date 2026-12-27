@@ -130,20 +130,30 @@ impl Notebook {
 
     pub fn clean(&mut self, legacy: &mut String) {
         let mut ids = HashSet::new();
+        let mut total = 0;
+        let mut highest = self.last_id.min(MAX_ID);
         self.entries.retain_mut(|item| {
-            if !(1..=MAX_ID).contains(&item.id) || !ids.insert(item.id) {
+            if !(1..=MAX_ID).contains(&item.id) {
+                return false;
+            }
+            highest = highest.max(item.id);
+            if ids.len() >= MAX_NOTES || ids.contains(&item.id) {
                 return false;
             }
             let note = Rc::make_mut(item);
             note.title = compact_title(note.title.trim());
             note.body = note.body.chars().take(MAX_BODY).collect();
             note.url = note.url.take().filter(|url| valid_web_url(url));
+            // Migrate whole notes only: a later smaller note can still fit.
+            let size = note.bytes();
+            if size > MAX_NOTE_BYTES - total {
+                return false;
+            }
+            total += size;
+            ids.insert(note.id);
             true
         });
-        self.last_id = self
-            .last_id
-            .min(MAX_ID)
-            .max(ids.into_iter().max().unwrap_or(0));
+        self.last_id = highest;
         if !legacy.is_empty() {
             let body: String = legacy.chars().take(MAX_BODY).collect();
             if self.entries.iter().any(|note| note.body == body)
@@ -158,6 +168,44 @@ impl Notebook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_notebook_obeys_entry_limit_after_rejecting_invalid_ids() {
+        let mut entries = vec![serde_json::json!({"id":0,"title":"","body":""})];
+        entries.extend(
+            (1..=MAX_NOTES + 2)
+                .map(|id| serde_json::json!({"id":id,"title":"kept","body":"ordinary text"})),
+        );
+        let mut notebook: Notebook =
+            serde_json::from_value(serde_json::json!({"entries":entries})).unwrap();
+        notebook.clean(&mut String::new());
+        assert_eq!(notebook.entries().len(), MAX_NOTES);
+        assert_eq!(notebook.entries().last().unwrap().id, MAX_NOTES as u64);
+        assert!(notebook.create(1).is_none());
+        let once = notebook.clone();
+        notebook.clean(&mut String::new());
+        assert_eq!(notebook, once);
+        assert!(notebook.remove(1));
+        assert_eq!(notebook.create(1), Some((MAX_NOTES + 3) as u64));
+    }
+
+    #[test]
+    fn restored_notebook_enforces_total_utf8_budget_without_splitting_notes() {
+        let body = "📝".repeat(MAX_BODY);
+        let fit = MAX_NOTE_BYTES / body.len();
+        let mut entries: Vec<_> = (1..=fit + 1)
+            .map(|id| serde_json::json!({"id":id,"title":"","body":body}))
+            .collect();
+        entries.push(serde_json::json!({"id":50,"title":"later","body":"short"}));
+        let mut notebook: Notebook =
+            serde_json::from_value(serde_json::json!({"entries":entries})).unwrap();
+        notebook.clean(&mut String::new());
+        assert!(notebook.bytes() <= MAX_NOTE_BYTES);
+        assert_eq!(notebook.entries().len(), fit + 1);
+        assert!(notebook.get((fit + 1) as u64).is_none());
+        assert_eq!(notebook.get(1).unwrap().body, body);
+        assert_eq!(notebook.get(50).unwrap().body, "short");
+    }
 
     #[test]
     fn migration_keeps_exact_legacy_content_once() {

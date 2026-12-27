@@ -110,6 +110,28 @@ async function run() {
     await page.locator('#bookmark-folder-delete').click();
     assert.deepEqual(await page.evaluate(() => sent.at(-1)), { action: 'bookmark_folder', previous: 'Work' });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // A valid, whitespace-heavy bookmark export must fit the native message
+    // ceiling after serialization, not just the file picker's byte check.
+    const anchor = '<a href="https://fixture.example/">Пример</a>';
+    const limit = 1_500_000;
+    const fixture = Buffer.concat([Buffer.from(anchor), Buffer.alloc(limit - Buffer.byteLength(anchor), 10)]);
+    const uploads = () => page.evaluate(() => sent.filter(m => m.action === 'import_bookmarks'));
+    const fileInput = page.locator('#bookmark-file');
+    await fileInput.setInputFiles({ name: 'bookmarks.html', mimeType: 'text/html', buffer: fixture });
+    await page.waitForFunction(() => sent.some(m => m.action === 'import_bookmarks'));
+    const [uploaded] = await uploads();
+    assert(Buffer.byteLength(JSON.stringify(uploaded)) <= 2_100_000, 'serialized import exceeds native IPC bound');
+    assert.deepEqual(Buffer.from(uploaded.html_base64, 'base64'), fixture);
+    await fileInput.setInputFiles({ name: 'large.html', mimeType: 'text/html', buffer: Buffer.alloc(limit + 1) });
+    assert.equal((await uploads()).length, 1, 'oversized file must not enter IPC');
+    await fileInput.setInputFiles({ name: 'invalid.html', mimeType: 'text/html', buffer: Buffer.from([0xff]) });
+    await page.waitForFunction(() => document.querySelector('#bookmark-file').value === '');
+    assert.equal((await uploads()).length, 1, 'malformed UTF-8 must not enter IPC');
+    const bomFixture = Buffer.concat([Buffer.from([0xef,0xbb,0xbf]), Buffer.from(anchor)]);
+    await fileInput.setInputFiles({ name: 'bom.html', mimeType: 'text/html', buffer: bomFixture });
+    await page.waitForFunction(() => sent.filter(m => m.action === 'import_bookmarks').length === 2);
+    assert.deepEqual(Buffer.from((await uploads())[1].html_base64, 'base64'), bomFixture);
+
     assert.deepEqual(errors, []);
     console.log('PASS: download controls, filtering and open-folder command; bookmark sorting, editing and folders');
   } finally {
