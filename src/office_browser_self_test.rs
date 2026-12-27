@@ -65,6 +65,17 @@ const save=host.querySelector('[data-office-action=save]');if(!save||save.disabl
             paragraphs = serde_json::to_string(&self.paragraphs).unwrap()
         )
     }
+    fn editor_probe(&self, require_unlocked: bool) -> String {
+        format!(
+            r#"(()=>{{
+const host=document.getElementById('office-editor-host'),title=host?.querySelector('.office-editor__title'),body=host?.querySelector('.office-editor__body');
+return !!title&&!!body&&(!{unlocked}||!host.inert)&&title.value==={title}&&JSON.stringify([...body.querySelectorAll('p')].map(p=>p.textContent))===JSON.stringify({paragraphs});
+}})()"#,
+            unlocked = require_unlocked,
+            title = serde_json::to_string(&self.title).unwrap(),
+            paragraphs = serde_json::to_string(&self.paragraphs).unwrap()
+        )
+    }
     fn preview_script(&self) -> String {
         format!(
             r#"(()=>{{
@@ -108,6 +119,16 @@ enum Stage {
     LetterReady,
     LetterOutput,
     OrdinaryExport,
+    CleanOfficeBack,
+    CleanSave,
+    CleanOpen,
+    CleanReview,
+    CleanConflict,
+    CleanConflictProbe,
+    CleanOutput,
+    CleanOutputProbe,
+    CleanCancel,
+    CleanCancelProbe,
     OtherLoad,
     CaptureSelect,
     CaptureSelected,
@@ -128,6 +149,58 @@ enum CaptureAttempt {
     Stale,
     Cancel,
     Add,
+}
+
+// All sample content is synthetic and used only in the disposable profile.
+const CLEAN_TITLE: &str = "Чистая копия";
+const CLEAN_EMAIL: &str = "Контакт person@example.invalid";
+const CLEAN_TOKEN: &str = "token=dummy-clean-token-71";
+const CLEAN_MANUAL: &str = "Оставить фразу MANUAL-ONLY-LOCAL";
+const CLEAN_RAW: &str =
+    "Чистая копия\n\nКонтакт person@example.invalid\n\ntoken=dummy-clean-token-71\n\nОставить фразу MANUAL-ONLY-LOCAL";
+const CLEAN_REDACTED: &str =
+    "Чистая копия\n\nКонтакт [СКРЫТО]\n\ntoken=[СКРЫТО]\n\nОставить фразу [СКРЫТО]\n\nПроверено вручную";
+const CLEAN_OCCUPIED: &[u8] = b"disposable existing file - do not replace";
+
+fn clean_review_script() -> String {
+    // Click real suggestion controls and manual redaction; an explicit edit
+    // invalidates review, so refresh and confirm again before Save Copy.
+    format!(
+        r#"(()=>{{
+const host=document.getElementById('office-clean-host'),editor=document.getElementById('office-editor-host'),q=key=>host?.querySelector('[data-clean-export="'+key+'"]');
+const text=q('text'),apply=q('apply'),manual=q('manual'),review=q('review'),save=q('export');
+if(!host||host.hidden||!editor.inert||!text||text.value!=={raw}||!save?.disabled)return false;
+const email=[...host.querySelectorAll('[data-clean-kind~="email"] input')],secret=[...host.querySelectorAll('[data-clean-kind~="secret"] input')];
+if(email.length!==1||secret.length!==1||email[0].checked||secret[0].checked)return false;
+email[0].click();secret[0].click();if(apply.disabled)return false;apply.click();
+if(text.value.includes('person@example.invalid')||text.value.includes('dummy-clean-token-71')||!text.value.includes('MANUAL-ONLY-LOCAL'))return false;
+const a=text.value.indexOf('MANUAL-ONLY-LOCAL');text.focus();text.setSelectionRange(a,a+'MANUAL-ONLY-LOCAL'.length);manual.click();
+text.value+='\n\nПроверено вручную';text.dispatchEvent(new InputEvent('input',{{bubbles:true,inputType:'insertText'}}));
+if(text.value!=={redacted}||!save.disabled||review.checked)return false;
+q('refresh').click();review.click();return review.checked&&!save.disabled&&text.value==={redacted};
+}})()"#,
+        raw = serde_json::to_string(CLEAN_RAW).unwrap(),
+        redacted = serde_json::to_string(CLEAN_REDACTED).unwrap()
+    )
+}
+
+const CLEAN_CLICK: &str = "(()=>{const h=document.getElementById('office-clean-host'),save=h.querySelector('[data-clean-export=export]'),text=h.querySelector('[data-clean-export=text]'),cancel=h.querySelector('[data-clean-export=cancel]');if(!save||save.disabled||text.disabled)return false;save.click();return save.disabled&&text.disabled&&cancel.disabled;})()";
+
+fn clean_ack_script(success: bool, original: &Fixture) -> String {
+    format!(
+        r#"(()=>{{
+const host=document.getElementById('office-clean-host'),q=key=>host?.querySelector('[data-clean-export="'+key+'"]');
+return !!host&&!host.hidden&&q('text')?.value==={redacted}&&!q('text').disabled&&!q('export').disabled&&q('review')?.checked&&q('status')?.textContent.includes({status})&&{original};
+}})()"#,
+        redacted = serde_json::to_string(CLEAN_REDACTED).unwrap(),
+        status = serde_json::to_string(if success {
+            "Текстовая копия сохранена."
+        } else {
+            "Копия не сохранена"
+        })
+        .unwrap(),
+        original = original.editor_probe(false),
+    )
 }
 
 const BLANK_SHEET: &str = "(()=>{const root=document.getElementById('office-sheet-host'),cells=[...root.querySelectorAll('[data-cell]')];return !document.querySelector('[data-evidence-preview]')&&cells.length===40&&cells.every(cell=>cell.textContent==='');})()";
@@ -284,6 +357,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let a4_path = root.join("fixture-print.pdf");
     let letter_path = root.join("letter-landscape.pdf");
     let normal_path = root.join("ordinary-print.pdf");
+    let clean_original_path = root.join("clean-original.literust-office");
+    let clean_output_path = root.join("clean-redacted.txt");
+    let clean_conflict_path = root.join("clean-occupied.txt");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&clean_conflict_path)?
+        .write_all(CLEAN_OCCUPIED)?;
+    let clean_fixture = Fixture {
+        title: CLEAN_TITLE.into(),
+        paragraphs: vec![CLEAN_EMAIL.into(), CLEAN_TOKEN.into(), CLEAN_MANUAL.into()],
+        foreign: String::new(),
+    };
     let mut log = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -310,8 +396,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut browser = create_browser(&events, &events.create_proxy(), data, options, None)?;
     let mut office_id = None;
     let mut job = Job::default();
-    let mut prepared_request = None;
-    let mut prepared_revision = None;
+    let mut prepared_request: Option<u32> = None;
+    let mut prepared_revision: Option<OfficeRevision> = None;
+    let mut clean_revision: Option<OfficeRevision> = None;
+    let mut clean_preview_signal = false;
+    let mut clean_writes = 0;
+    let mut original_saved_bytes: Option<Vec<u8>> = None;
+    let mut clean_saved_bytes: Option<Vec<u8>> = None;
     let mut stage = Stage::Boot;
     let toolbar_probe = Arc::new(AtomicI8::new(0));
     let page_probe = Arc::new(AtomicI8::new(0));
@@ -333,7 +424,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     events.run_return(|event,_,flow| {
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(50));
-        if started.elapsed()>=Duration::from_secs(80) {
+        if started.elapsed()>=Duration::from_secs(100) {
             let _=writeln!(log,"FAIL: timed out at {stage:?}; request={:?}, ack={:?}, verified={}, pdf={:?}",job.request,job.ack,job.verified.is_some(),job.pdf);
             *flow=ControlFlow::Exit;
             return;
@@ -355,12 +446,30 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             return Err("Office did not open as a separate toolbar-only service".into());
                         }
                     }
-                    AppEvent::Ui(UiCommand::OfficeSave{request,document,save_as,..}) => {
-                        if stage!=Stage::Save||*save_as||!fixture.same_doc(document) {
-                            return Err("Unexpected editor save payload; refusing unplanned picker".into());
-                        }
+                    AppEvent::Ui(UiCommand::OfficeSave{request,expected,document,save_as}) => {
+                        if *save_as{return Err("Unexpected Save As picker".into());}
+                        let destination=match stage{
+                            Stage::Save if fixture.same_doc(document)=>path.clone(),
+                            Stage::CleanSave if clean_fixture.same_doc(document)&&prepared_revision.as_ref()==Some(expected)=>{
+                                let mut next=expected.clone();
+                                next.sequence=next.sequence.checked_add(1).ok_or("Fixture revision limit")?;
+                                clean_revision=Some(next);
+                                clean_original_path.clone()
+                            }
+                            _=>return Err("Unexpected editor save payload; refusing unplanned picker".into())
+                        };
                         job.start(*request)?;
-                        browser.office_fixture_set_path(path.clone());
+                        browser.office_fixture_set_path(destination);
+                    }
+                    AppEvent::Ui(UiCommand::OfficeCleanPreview{session,open}) => {
+                        if clean_revision.as_ref().map(|v|v.session.as_str())!=Some(session.as_str())
+                            || !matches!((stage,*open),(Stage::CleanOpen,true)|(Stage::CleanCancel,false))
+                            || clean_preview_signal==*open {
+                            return Err("Unexpected clean-preview state or session".into());
+                        }
+                        // Dispatch the actual UI event below; native state must
+                        // block closing while the clean copy preview is open.
+                        clean_preview_signal=*open;
                     }
                     AppEvent::Ui(UiCommand::OfficePrepare{request,document,layout,..}) => {
                         let expected=match stage{Stage::PrepareA4=>A4,Stage::PrepareLetter=>LETTER,_=>return Err("Unexpected preview command".into())};
@@ -379,7 +488,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         capture_started=super::unix_seconds();
                     }
                     AppEvent::Ui(UiCommand::OfficeSheetDirty{session,dirty:true}) => {
-                        if stage!=Stage::AfterAdd||capture_mode!=CaptureAttempt::Add||prepared_revision.as_ref().map(|v|v.session.as_str())!=Some(session.as_str()){
+                        if stage!=Stage::AfterAdd||capture_mode!=CaptureAttempt::Add||clean_revision.as_ref().map(|v|v.session.as_str())!=Some(session.as_str()){
                             return Err("Unexpected sheet dirty event or session".into());
                         }
                         sheet_dirty_signal=true;
@@ -395,6 +504,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ordinary_pdf=Some(*success);
                     }
                     _=>{}
+                }
+                if let AppEvent::Ui(UiCommand::OfficeCleanExport{request,expected,text})=&event {
+                    if clean_revision.as_ref()!=Some(expected)||!clean_preview_signal||!browser.office.blocked()
+                        ||text!=CLEAN_REDACTED {
+                        return Err("Unexpected clean copy request/revision or unsanitized text".into());
+                    }
+                    let target=match stage{
+                        Stage::CleanConflict if clean_writes==0=>clean_conflict_path.clone(),
+                        Stage::CleanOutput if clean_writes==1=>clean_output_path.clone(),
+                        _=>return Err("Unexpected or duplicate clean copy output request".into())
+                    };
+                    clean_writes+=1;
+                    job.start(*request)?;
+                    browser.office_clean_fixture_export(*request,expected.clone(),text.clone(),target);
+                    return Ok(());
                 }
                 if let AppEvent::Ui(UiCommand::OfficeOutput{request,expected,preview_request,pdf})=&event {
                     if !*pdf||prepared_request!=Some(*preview_request)||prepared_revision.as_ref()!=Some(expected) {
@@ -450,7 +574,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let AppEvent::Ui(UiCommand::OfficeSheetSave{expected,sheet,..})=&event{
                     // Only inspect the real typed explicit Save Copy IPC.
                     // Do NOT dispatch to a native picker or claim a write.
-                    if stage!=Stage::SheetInspect||prepared_revision.as_ref()!=Some(expected)||!sheet_dirty_signal||!browser.office.blocked(){
+                    if stage!=Stage::SheetInspect||clean_revision.as_ref()!=Some(expected)||!sheet_dirty_signal||!browser.office.blocked(){
                         return Err("Unexpected sheet save IPC".into());
                     }
                     let evidence=captured_evidence.as_ref().ok_or("Missing captured evidence")?;
@@ -464,7 +588,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // No arbitrary/native file selection or physical dialog in the
                 // fixture. Any unexpected UI command that could open one fails.
-                if matches!(&event,AppEvent::Ui(UiCommand::OfficeOpen{..}|UiCommand::OfficeSheetSave{..}|UiCommand::OfficeExportFinish{..}|UiCommand::PrintNative{..}|UiCommand::PrintPdf{..})) {
+                if matches!(&event,AppEvent::Ui(UiCommand::OfficeOpen{..}|UiCommand::OfficePdfOpen{..}|UiCommand::OfficeCleanExport{..}|UiCommand::OfficeSheetSave{..}|UiCommand::OfficeExportFinish{..}|UiCommand::PrintNative{..}|UiCommand::PrintPdf{..})) {
                     return Err("Fixture attempted an unplanned native dialog".into());
                 }
                 dispatch_browser_event(&mut browser,event);
@@ -567,11 +691,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Stage::OrdinaryExport if ordinary_pdf.is_some()=>{
                     if ordinary_pdf!=Some(true)||ordinary_busy.get()||!normal_path.is_file(){return Err("Ordinary output failed".into());}
                     writeln!(log,"PASS: real ordinary WebView exported separately using ordinary native PDF backend")?;
-                    browser.new_tab(Some(&other_url));
-                    let other=browser.active_id();
-                    if other==ordinary||Some(other)==office_id{return Err("Could not create distinct ordinary source tab".into());}
-                    other_id=Some(other);
-                    stage=Stage::OtherLoad;
+                    original_saved_bytes=Some(std::fs::read(&path)?);
+                    select(&mut browser,office_id.ok_or("Office tab missing")?)?;
+                    stage=Stage::CleanOfficeBack;
                 }
                 Stage::OrdinaryExport if ready(&browser)&&browser.active_id()==ordinary&&!ordinary_started=>{
                     let source=browser.print_source().ok_or("Ordinary print source missing on return")?;
@@ -580,6 +702,87 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         windows_platform::PdfOptions{header:"",footer:"",captions:false,backgrounds:false,layout:PdfLayout{paper:Paper::A4,landscape:false,scale_percent:100,margin_mm:15}},
                         ordinary_busy.clone(),browser.proxy.clone())?;
                     ordinary_started=true;
+                }
+                Stage::CleanOfficeBack if browser.current_url()==storage::OFFICE&&!browser.office.blocked()=>{
+                    job.clear();
+                    eval(&browser.toolbar,&clean_fixture.edit_script(),&toolbar_probe)?;
+                    stage=Stage::CleanSave;
+                }
+                Stage::CleanSave if check(&toolbar_probe)?&&job.ack==Some(true)&&!browser.office.blocked()=>{
+                    let session=OfficeSession::open(&clean_original_path)?;
+                    if session.is_dirty()||!clean_fixture.same_doc(session.document())||
+                        original_saved_bytes.as_ref()!=Some(&std::fs::read(&path)?){
+                        return Err("Synthetic clean source was not saved separately or prior Office fixture changed".into());
+                    }
+                    clean_saved_bytes=Some(std::fs::read(&clean_original_path)?);
+                    job.clear();
+                    browser.toolbar.evaluate_script("document.getElementById('office-clean-export').click()")?;
+                    stage=Stage::CleanOpen;
+                }
+                Stage::CleanOpen if clean_preview_signal&&browser.office.blocked()=>{
+                    // The editor was clean before opening the preview, so the
+                    // native close guard must be specifically due to preview.
+                    let id=office_id.ok_or("Office tab missing")?;
+                    let index=browser.data.tabs.iter().position(|tab|tab.id==id).ok_or("Office tab vanished")?;
+                    let tabs=browser.data.tabs.len();
+                    browser.handle(UiCommand::CloseTab{index,tab_id:Some(id)});
+                    if browser.data.tabs.len()!=tabs||browser.active_id()!=id||browser.current_url()!=storage::OFFICE{
+                        return Err("Native close guard did not protect open clean preview".into());
+                    }
+                    writeln!(log,"PASS: actual clean preview open IPC blocked native tab close with a saved Office source")?;
+                    eval(&browser.toolbar,&clean_review_script(),&toolbar_probe)?;
+                    stage=Stage::CleanReview;
+                }
+                Stage::CleanReview if check(&toolbar_probe)?=>{
+                    eval(&browser.toolbar,CLEAN_CLICK,&toolbar_probe)?;
+                    stage=Stage::CleanConflict;
+                }
+                Stage::CleanConflict if check(&toolbar_probe)?&&job.ack==Some(true)=>{
+                    if clean_writes!=1||!browser.office.blocked()||clean_output_path.exists()||
+                        std::fs::read(&clean_conflict_path)?!=CLEAN_OCCUPIED||
+                        clean_saved_bytes.as_ref()!=Some(&std::fs::read(&clean_original_path)?){
+                        return Err("Clean Save Copy replaced an existing fixture file or changed source".into());
+                    }
+                    eval(&browser.toolbar,&clean_ack_script(false,&clean_fixture),&toolbar_probe)?;
+                    stage=Stage::CleanConflictProbe;
+                }
+                Stage::CleanConflictProbe if check(&toolbar_probe)?=>{
+                    writeln!(log,"PASS: actual reviewed clean copy IPC rejected existing local TXT destination, preserved preview and source; retry enabled")?;
+                    job.clear();
+                    eval(&browser.toolbar,CLEAN_CLICK,&toolbar_probe)?;
+                    stage=Stage::CleanOutput;
+                }
+                Stage::CleanOutput if check(&toolbar_probe)?&&job.ack==Some(true)=>{
+                    if clean_writes!=2||!browser.office.blocked()||
+                        std::fs::read(&clean_output_path)?!=CLEAN_REDACTED.as_bytes()||
+                        clean_saved_bytes.as_ref()!=Some(&std::fs::read(&clean_original_path)?)||
+                        original_saved_bytes.as_ref()!=Some(&std::fs::read(&path)?){
+                        return Err("Clean copy mismatch or original document changed".into());
+                    }
+                    eval(&browser.toolbar,&clean_ack_script(true,&clean_fixture),&toolbar_probe)?;
+                    stage=Stage::CleanOutputProbe;
+                }
+                Stage::CleanOutputProbe if check(&toolbar_probe)?=>{
+                    writeln!(log,"PASS: actual clean Save Copy retry produced exact redacted TXT bytes through native no-clobber path and acknowledged; original editor/file unchanged")?;
+                    job.clear();
+                    browser.toolbar.evaluate_script("document.querySelector('#office-clean-host [data-clean-export=cancel]').click()")?;
+                    stage=Stage::CleanCancel;
+                }
+                Stage::CleanCancel if !clean_preview_signal&&!browser.office.blocked()=>{
+                    let script=format!("(()=>document.getElementById('office-clean-host').hidden&&{})()",clean_fixture.editor_probe(true));
+                    eval(&browser.toolbar,&script,&toolbar_probe)?;
+                    stage=Stage::CleanCancelProbe;
+                }
+                Stage::CleanCancelProbe if check(&toolbar_probe)?=>{
+                    if clean_saved_bytes.as_ref()!=Some(&std::fs::read(&clean_original_path)?)||!browser.office.has_session(){
+                        return Err("Closing clean preview changed saved source or lost Office".into());
+                    }
+                    writeln!(log,"PASS: explicit Cancel closed clean preview and released native close block; original document retained")?;
+                    browser.new_tab(Some(&other_url));
+                    let other=browser.active_id();
+                    if other==ordinary||Some(other)==office_id{return Err("Could not create distinct ordinary source tab".into());}
+                    other_id=Some(other);
+                    stage=Stage::OtherLoad;
                 }
                 Stage::OtherLoad if other_id.is_some_and(|other|browser.active_id()==other&&browser.pages.get(&other).is_some_and(|page|!page.loading&&page.view.url().is_ok_and(|actual|actual==other_url)))=>{
                     select(&mut browser,ordinary)?;

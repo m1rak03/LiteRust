@@ -619,11 +619,35 @@ impl Browser {
         expected: OfficeRevision,
         text: String,
     ) {
+        self.office_clean_export_impl(request, expected, text, None);
+    }
+
+    /// The disposable Browser self-test substitutes only the picker destination.
+    /// No public UI command accepts a path.
+    #[cfg(windows)]
+    pub(super) fn office_clean_fixture_export(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        text: String,
+        path: PathBuf,
+    ) {
+        self.office_clean_export_impl(request, expected, text, Some(path));
+    }
+
+    fn office_clean_export_impl(
+        &mut self,
+        request: u32,
+        expected: OfficeRevision,
+        text: String,
+        fixture_path: Option<PathBuf>,
+    ) {
         if !self.office_begin(request) {
             return;
         }
         if !self.office_access()
             || !self.office.current(&expected)
+            || !self.office.clean_preview
             || self.office.pdf_reader_open()
             || self.office.dialog_open
             || self.office.print_busy()
@@ -634,12 +658,18 @@ impl Browser {
             return;
         }
         #[cfg(windows)]
-        let result = windows_platform::choose_office_clean_text(&self.toolbar)
-            .ok()
-            .flatten()
+        let result = fixture_path
+            .or_else(|| {
+                windows_platform::choose_office_clean_text(&self.toolbar)
+                    .ok()
+                    .flatten()
+            })
             .map(|path| literust_browser::office_clean_export::save_text_copy(&text, &path));
         #[cfg(not(windows))]
-        let result: Option<io::Result<()>> = None;
+        let result: Option<io::Result<()>> = {
+            let _ = fixture_path;
+            None
+        };
         let ok = result.as_ref().is_some_and(Result::is_ok);
         self.office_reply(
             request,

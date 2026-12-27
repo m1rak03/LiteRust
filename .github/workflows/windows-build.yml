@@ -178,3 +178,9 @@ jobs:
       - run: node tools/test-window-controls.cjs
       - run: node tools/test-sidebar.cjs
       - run: node tools/test-incremental-ui.cjs
+  office-candidate-installer:
+    needs: [windows, core, ui]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dot/0.21.0-office-center'
+    uses: ./.github/workflows/office-candidate-installer.yml
+    permissions:
+      contents: read

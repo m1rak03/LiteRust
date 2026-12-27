@@ -37,7 +37,7 @@ async function run(){
       stdio:['ignore','ignore','pipe'],windowsHide:true
     });
     let stderr='';child.stderr.on('data',data=>{stderr+=data;});
-    const timeout=setTimeout(()=>child.kill(),120000);
+    const timeout=setTimeout(()=>child.kill(),150000);
     const [code]=await once(child,'close').finally(()=>clearTimeout(timeout));
     const log=path.join(root,'results.log');
     const report=fs.existsSync(log)?fs.readFileSync(log,'utf8'):'No Office Browser test log';
@@ -49,6 +49,10 @@ async function run(){
       'PASS: actual Office native PDF completion and acknowledgement',
       'PASS: changed page layout invalidated old preview; Office Print shortcut prepared Letter landscape',
       'PASS: real ordinary WebView exported separately',
+      'PASS: actual clean preview open IPC blocked native tab close with a saved Office source',
+      'PASS: actual reviewed clean copy IPC rejected existing local TXT destination, preserved preview and source',
+      'PASS: actual clean Save Copy retry produced exact redacted TXT bytes through native no-clobber path and acknowledged',
+      'PASS: explicit Cancel closed clean preview and released native close block',
       'PASS: actual delayed selection completion rejected after switching to unrelated loaded ordinary document',
       'PASS: native fragment preview shows literal selection, exact source URL and UTC capture timestamp',
       'PASS: explicit Cancel discarded only fragment preview',
@@ -95,9 +99,23 @@ async function run(){
     assert.equal(saved.format,'literust-office');assert.ok([1,2].includes(saved.version),'Unsupported document envelope version');assert.equal(saved.document.title,fixture.title);
     assert.deepEqual(saved.document.blocks.map(block=>block.runs.map(run=>run.text).join('')),fixture.paragraphs);
     console.log('PASS independently read file produced by actual Office editor and native save');
+    // Independent checks of the actual native clean-copy bytes and its
+    // separate, untouched input file. All data is a fictional fixture.
+    const originalClean=JSON.parse(fs.readFileSync(path.join(root,'clean-original.literust-office'),'utf8'));
+    assert.equal(originalClean.format,'literust-office');
+    assert.equal(originalClean.document.title,'Чистая копия');
+    assert.deepEqual(originalClean.document.blocks.map(b=>b.runs.map(r=>r.text).join('')),[
+      'Контакт person@example.invalid','token=dummy-clean-token-71','Оставить фразу MANUAL-ONLY-LOCAL'
+    ]);
+    const expectedClean='Чистая копия\n\nКонтакт [СКРЫТО]\n\ntoken=[СКРЫТО]\n\nОставить фразу [СКРЫТО]\n\nПроверено вручную';
+    const clean=fs.readFileSync(path.join(root,'clean-redacted.txt'));
+    assert.deepEqual(clean,Buffer.from(expectedClean,'utf8'));
+    for(const hidden of ['person@example.invalid','dummy-clean-token-71','MANUAL-ONLY-LOCAL']) assert.ok(!clean.includes(Buffer.from(hidden)));
+    assert.deepEqual(fs.readFileSync(path.join(root,'clean-occupied.txt')),Buffer.from('disposable existing file - do not replace'));
+    console.log('PASS independently read exact native redacted TXT, no synthetic sensitive values, distinct original source and occupied destination unchanged');
     if(process.env.LITERUST_OFFICE_BROWSER_TEST_ARTIFACT_DIR){
       const out=fs.realpathSync(process.env.LITERUST_OFFICE_BROWSER_TEST_ARTIFACT_DIR);
-      for(const name of ['results.log','fixture-print.pdf','letter-landscape.pdf','ordinary-print.pdf','fixture.literust-office']){
+      for(const name of ['results.log','fixture-print.pdf','letter-landscape.pdf','ordinary-print.pdf','fixture.literust-office','clean-redacted.txt','clean-original.literust-office','clean-occupied.txt']){
         fs.copyFileSync(path.join(root,name),path.join(out,name),fs.constants.COPYFILE_EXCL);
       }
     }
