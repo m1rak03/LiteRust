@@ -315,6 +315,8 @@ function gh {
 
     def test_failed_output_replacement_preserves_previous_source_pair(self):
         out = self.source_fixture()
+        # The caller path need not be canonical (Windows TEMP can use an alias).
+        out = out / ".." / out.name
         archive = out / metadata(self.root)["source"]
         checksum = archive.with_suffix(".zip.sha256")
         self.assertEqual(self.package(out).returncode, 0)
@@ -333,14 +335,20 @@ function gh {
                         else:
                             path.unlink(missing_ok=True)
 
+                    injected = []
+                    failed_target = failed.resolve()
+
                     def replace_unless_locked(src, dest):
-                        if dest == failed:
+                        # pack() resolves its output directory before replacement.
+                        if Path(dest).resolve() == failed_target:
+                            injected.append(failed_target)
                             raise PermissionError("fixture output in use")
                         return replace(src, dest)
 
                     with mock.patch.object(Path, "replace", replace_unless_locked):
                         with self.assertRaisesRegex(PermissionError, "fixture output in use"):
                             pack(self.root.resolve(), out)
+                    self.assertEqual(injected, [failed_target])
                     self.assertEqual(set(out.iterdir()), set(prior) if existing else set())
                     if existing:
                         for path, content in prior.items():
