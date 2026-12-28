@@ -5523,12 +5523,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::collections::VecDeque::from(std::mem::take(&mut data.additional_windows));
     let mut restore_failed = false;
     let proxy = event_loop.create_proxy();
-    let mut windows = vec![create_browser(
+    let mut windows = vec![create_browser_with_fixture_toolbar(
         &event_loop,
         &proxy,
         data,
         options.clone(),
         None,
+        #[cfg(windows)]
+        cross_test.as_mut(),
     )?];
     if let Some(url) = launch_url {
         windows[0].new_tab(Some(url));
@@ -5924,6 +5926,25 @@ fn create_browser(
     options: WindowOptions,
     sibling: Option<&Browser>,
 ) -> Result<Browser, Box<dyn std::error::Error>> {
+    create_browser_with_fixture_toolbar(
+        target,
+        event_loop,
+        data,
+        options,
+        sibling,
+        #[cfg(windows)]
+        None,
+    )
+}
+
+fn create_browser_with_fixture_toolbar(
+    target: &EventLoopWindowTarget<WindowMessage>,
+    event_loop: &EventLoopProxy<WindowMessage>,
+    data: BrowserData,
+    options: WindowOptions,
+    sibling: Option<&Browser>,
+    #[cfg(windows)] fixture: Option<&mut history_cross_window_self_test::Fixture>,
+) -> Result<Browser, Box<dyn std::error::Error>> {
     let private_mode = options.private_mode;
     let title = if private_mode {
         data.browser_settings
@@ -5992,55 +6013,11 @@ fn create_browser(
     #[cfg(not(windows))]
     let _ = sibling;
     let toolbar_initial_document = std::cell::Cell::new(true);
-    let toolbar = routed_builder(toolbar_builder, vpn_port)
+    let toolbar_builder = routed_builder(toolbar_builder, vpn_port)
         .with_visible(false)
         .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)
-        .with_html(security::control_document(
-            &literust_browser::i18n::template(
-                &TOOLBAR
-                    .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
-                    .replace(
-                        "/* OFFICE_EDITOR_CSS */",
-                        include_str!("../ui/office-editor.css"),
-                    )
-                    .replace(
-                        "/* OFFICE_SHEETS_CSS */",
-                        include_str!("../ui/office-sheets.css"),
-                    )
-                    .replace(
-                        "/* OFFICE_CLEAN_CSS */",
-                        include_str!("../ui/office-clean-export.css"),
-                    )
-                    .replace(
-                        "/* OFFICE_EDITOR_SCRIPT */",
-                        include_str!("../ui/office-editor.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_PRINT_SCRIPT */",
-                        include_str!("../ui/office-print.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_SHEETS_SCRIPT */",
-                        include_str!("../ui/office-sheets.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_FORMATS_SCRIPT */",
-                        include_str!("../ui/office-formats.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_CLEAN_SCRIPT */",
-                        include_str!("../ui/office-clean-export.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_HOST_SCRIPT */",
-                        include_str!("../ui/office-host.js"),
-                    )
-                    .replace("{{LITERUST_VERSION}}", env!("CARGO_PKG_VERSION")),
-                language,
-            ),
-        )?)
         .with_bounds(rect(0.0, 0.0, size.width, TOOLBAR_HEIGHT))
         .with_navigation_handler(move |_url| {
             let allowed = toolbar_initial_document.replace(false);
@@ -6068,7 +6045,60 @@ fn create_browser(
                     let _ = toolbar_proxy.send_event(AppEvent::Ui(command));
                 }
             }
-        })
+        });
+    let toolbar_html = security::control_document(&literust_browser::i18n::template(
+        &TOOLBAR
+            .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
+            .replace(
+                "/* OFFICE_EDITOR_CSS */",
+                include_str!("../ui/office-editor.css"),
+            )
+            .replace(
+                "/* OFFICE_SHEETS_CSS */",
+                include_str!("../ui/office-sheets.css"),
+            )
+            .replace(
+                "/* OFFICE_CLEAN_CSS */",
+                include_str!("../ui/office-clean-export.css"),
+            )
+            .replace(
+                "/* OFFICE_EDITOR_SCRIPT */",
+                include_str!("../ui/office-editor.js"),
+            )
+            .replace(
+                "/* OFFICE_PRINT_SCRIPT */",
+                include_str!("../ui/office-print.js"),
+            )
+            .replace(
+                "/* OFFICE_SHEETS_SCRIPT */",
+                include_str!("../ui/office-sheets.js"),
+            )
+            .replace(
+                "/* OFFICE_FORMATS_SCRIPT */",
+                include_str!("../ui/office-formats.js"),
+            )
+            .replace(
+                "/* OFFICE_CLEAN_SCRIPT */",
+                include_str!("../ui/office-clean-export.js"),
+            )
+            .replace(
+                "/* OFFICE_HOST_SCRIPT */",
+                include_str!("../ui/office-host.js"),
+            )
+            .replace("{{LITERUST_VERSION}}", env!("CARGO_PKG_VERSION")),
+        language,
+    ))?;
+    #[cfg(windows)]
+    let toolbar = if let Some(fixture) = fixture {
+        fixture.build_a_toolbar(toolbar_builder, &window, &toolbar_html)?
+    } else {
+        toolbar_builder
+            .with_html(toolbar_html)
+            .build_as_child(&window)?
+    };
+    #[cfg(not(windows))]
+    let toolbar = toolbar_builder
+        .with_html(toolbar_html)
         .build_as_child(&window)?;
 
     startup_trace::phase(StartupPhase::ToolbarCreated);

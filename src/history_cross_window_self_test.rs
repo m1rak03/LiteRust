@@ -13,12 +13,13 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use tao::window::Window;
 use webview2_com::{
     take_pwstr, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM,
     ScriptDialogOpeningEventHandler,
 };
 use windows::core::PWSTR;
-use wry::WebViewExtWindows;
+use wry::{WebView, WebViewBuilder, WebViewExtWindows};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const HOME: &str = "document.readyState==='complete' && !!document.getElementById('greeting') && !!document.getElementById('q')";
@@ -53,7 +54,8 @@ pub(super) struct Fixture {
     pos: [f64; 2],
     mouse_done: Option<Rc<Cell<Option<bool>>>>,
     held: Option<AppEvent>,
-    confirmed: Rc<Cell<bool>>,
+    dialog: Rc<Cell<&'static str>>,
+    click_result: Probe,
     confirmation_token: Option<i64>,
     new_window_seen: bool,
     shown: [bool; 2],
@@ -128,13 +130,61 @@ impl Fixture {
             pos: [0.; 2],
             mouse_done: None,
             held: None,
-            confirmed: Default::default(),
+            dialog: Rc::new(Cell::new("not-seen")),
+            click_result: Default::default(),
             confirmation_token: None,
             new_window_seen: false,
             shown: [false; 2],
         }))
     }
+    // WebView2 snapshots this setting at top-level navigation. Wry with_html
+    // navigates during build; configure only the validated fixture's A toolbar
+    // before its sole NavigateToString, with the original HTML and handlers.
+    pub(super) fn build_a_toolbar<'a>(
+        &mut self,
+        builder: WebViewBuilder<'a>,
+        window: &'a Window,
+        html: &str,
+    ) -> Result<WebView> {
+        if self.stage != Stage::HomeA || self.owners[0].is_some() {
+            return Err("Attempted to configure a second dialog fixture toolbar".into());
+        }
+        let toolbar = builder.build_as_child(window)?;
+        unsafe {
+            toolbar
+                .webview()
+                .Settings()?
+                .SetAreDefaultScriptDialogsEnabled(false)?;
+        }
+        self.owners[0] = Some(window.id());
+        toolbar.load_html(html)?;
+        writeln!(
+            self.log,
+            "A toolbar: custom dialog mode set before first document navigation"
+        )?;
+        Ok(toolbar)
+    }
     pub(super) fn fail(&mut self, error: Box<dyn std::error::Error>) -> ! {
+        if self.stage == Stage::AwaitClear {
+            // Never print renderer-controlled text, an address, or the nonce.
+            let click = self
+                .click_result
+                .lock()
+                .ok()
+                .map(|v| match v.as_deref() {
+                    None => "callback-pending",
+                    Some("1") => "wrong-document",
+                    Some("2") => "button-or-handler-unavailable",
+                    Some("3") => "handler-returned",
+                    _ => "unexpected-result",
+                })
+                .unwrap_or("unavailable");
+            let _ = writeln!(
+                self.log,
+                "A clear: click={click}; dialog={}; waiting for owned ClearHistory IPC",
+                self.dialog.get()
+            );
+        }
         let _ = writeln!(self.log, "FAIL {:?}: {error}", self.stage);
         std::process::exit(1)
     }
@@ -155,23 +205,43 @@ impl Fixture {
     fn confirmed_clear(&mut self, a: &Browser) -> Result<()> {
         // Exercise the real toolbar handler, including its native JS-confirm.
         // No JS replacement of confirm(), no global input or other controller.
-        let confirmed = self.confirmed.clone();
+        if self.owners[0] != Some(a.window.id()) || self.confirmation_token.is_some() {
+            return Err("Clear requested on an unprimed or duplicate toolbar".into());
+        }
+        let dialog = self.dialog.clone();
         let handler = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
-            if let Some(args) = args {
-                unsafe {
-                    let mut kind = Default::default();
-                    args.Kind(&mut kind)?;
-                    let mut message = PWSTR::null();
-                    args.Message(&mut message)?;
-                    let message = take_pwstr(message);
-                    if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM
-                        && message == CLEAR_MESSAGE
-                        && !confirmed.get()
-                    {
-                        args.Accept()?;
-                        confirmed.set(true);
-                    }
+            if dialog.replace("inspecting") != "not-seen" {
+                dialog.set("duplicate");
+                return Ok(());
+            }
+            let Some(args) = args else {
+                dialog.set("missing-event");
+                return Ok(());
+            };
+            unsafe {
+                let mut kind = Default::default();
+                args.Kind(&mut kind)?;
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                let mut message = PWSTR::null();
+                args.Message(&mut message)?;
+                let message = take_pwstr(message);
+                if uri != "about:blank" {
+                    dialog.set("wrong-document");
+                    return Ok(());
                 }
+                if kind != COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM {
+                    dialog.set("wrong-dialog-kind");
+                    return Ok(());
+                }
+                if message != CLEAR_MESSAGE {
+                    dialog.set("wrong-confirmation-message");
+                    return Ok(());
+                }
+                dialog.set("accept-pending");
+                args.Accept()?;
+                dialog.set("accepted");
             }
             Ok(())
         }));
@@ -179,11 +249,20 @@ impl Fixture {
         let mut token = 0;
         unsafe {
             view.add_ScriptDialogOpening(&handler, &mut token)?;
-            view.Settings()?.SetAreDefaultScriptDialogsEnabled(false)?;
         }
         self.confirmation_token = Some(token);
-        a.toolbar
-            .evaluate_script("document.getElementById('clear-history').click()")?;
+        writeln!(
+            self.log,
+            "A toolbar: owner-matched dialog handler installed; owner focused={}",
+            a.window.is_focused()
+        )?;
+        let result = self.click_result.clone();
+        a.toolbar.evaluate_script_with_callback(
+            "(()=>{if(location.href!=='about:blank'||document.readyState!=='complete')return 1;const b=document.getElementById('clear-history');if(!b||b.disabled||typeof b.onclick!=='function')return 2;b.click();return 3})()",
+            move |value| {
+                if let Ok(mut slot) = result.lock() { *slot = Some(value); }
+            },
+        )?;
         Ok(())
     }
     pub(super) fn before_dispatch(
@@ -261,7 +340,7 @@ impl Fixture {
             AppEvent::Ui(UiCommand::ClearHistory) => {
                 if self.stage != Stage::AwaitClear
                     || self.owners[0] != Some(window)
-                    || !self.confirmed.get()
+                    || self.dialog.get() != "accepted"
                     || self.held.is_none()
                 {
                     return Err(
@@ -554,9 +633,7 @@ return card.contains(document.elementFromPoint(x,y))?[x,y]:false;}})()"#,
                 let a = &windows[0];
                 if let Some(token) = self.confirmation_token.take() {
                     unsafe {
-                        let view = a.toolbar.webview();
-                        view.remove_ScriptDialogOpening(token)?;
-                        view.Settings()?.SetAreDefaultScriptDialogsEnabled(true)?;
+                        a.toolbar.webview().remove_ScriptDialogOpening(token)?;
                     }
                 }
                 let Some(ok) = self.mouse_done.as_ref().and_then(|c| c.get()) else {
