@@ -1,4 +1,6 @@
 //! Explicit CI-only WebView2 storage test with synthetic data and loopback origin.
+mod save_as;
+
 use std::{
     io::Write,
     time::{Duration, Instant},
@@ -451,7 +453,8 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut stage = 0;
     let mut original_generations = [0; 2];
     let saved_page = root.join("saved-page.html");
-    let mut page_saved = None;
+    let mut save_callback = None;
+    let mut save_waiting = None;
     let mut resources_measured = false;
     let mut dirty_tab = 0;
     let mut pinned_tab = 0;
@@ -487,6 +490,9 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     events.run_return(|event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
         if started.elapsed() >= Duration::from_secs(45) {
+            if stage == 9 {
+                result = Err(save_waiting.unwrap_or("Save As phase did not finish before the fixture deadline"));
+            }
             *flow = ControlFlow::Exit;
             return;
         }
@@ -501,8 +507,8 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 if path == &pdf_path { pdf_result = Some(*success); }
                 if path == &failed_pdf_path { pdf_failure_result = Some(*success); }
             }
-            if let AppEvent::SavePageFinished { saved, .. } = &event {
-                page_saved = Some(*saved);
+            if let AppEvent::SavePageFinished { saved, cancelled } = &event {
+                save_callback = Some((*saved, *cancelled));
             }
             if let AppEvent::TranslationSelected { document, text, .. } = &event {
                 let _ = writeln!(
@@ -800,11 +806,21 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|_| "Prepare native Save As destination")?;
                     browser.save_page();
                 }
-                9 if page_saved.is_some() => {
-                    if page_saved != Some(true) || browser.pages[&ids[0]].printing()
-                        || !std::fs::read_to_string(&saved_page).is_ok_and(|html| html.contains("First"))
-                    {
-                        return Err("The native WebView2 Save As callback or output file failed");
+                9 => {
+                    match save_as::probe(save_callback, browser.pages[&ids[0]].printing(), || {
+                        std::fs::read_to_string(&saved_page)
+                    }) {
+                        save_as::Probe::Ready => {}
+                        save_as::Probe::Failed(reason) => return Err(reason),
+                        save_as::Probe::Waiting(reason) => {
+                            if save_waiting != Some(reason) {
+                                let _ = writeln!(log, "phase 9 waiting: {reason}");
+                                save_waiting = Some(reason);
+                            }
+                            // Reobserve only; never issue another Save As or extend the deadline.
+                            since = Instant::now();
+                            return Ok(false);
+                        }
                     }
                     // A reload reuses the controller and URL, but not the source document.
                     // Exercise the confirmation gate without opening any translation service.

@@ -334,6 +334,18 @@ const fixture = {title:'Заявление',blocks:[
     assert.deepEqual(rendered.blocks.map(b=>b.kind),['paragraph','image','table','paragraph']);
     assert.equal(rendered.blocks[1].alt,'');assert.ok(Buffer.from(rendered.blocks[1].png,'base64').length<=128*1024);
     assert.equal(await pic.locator('[data-office-image] img').getAttribute('src'),'data:image/png;base64,'+rendered.blocks[1].png);
+    // Use the ordinary copy/paste shortcuts with a synthetic local title.
+    // The description is a plain textarea inside the structured editor, not
+    // a rich-text editing island. Its native paste must still reach input.
+    const imgAlt=pic.getByRole('textbox',{name:'Image description'});
+    const copyTitle=pic.getByRole('textbox',{name:'Document title'});
+    await copyTitle.press('Control+a');await copyTitle.press('Control+c');
+    await imgAlt.press('Control+v');
+    assert.equal(await imgAlt.inputValue(),startPic.title,'Ctrl+V pastes into image description');
+    assert.deepEqual(await imgDoc(),{...rendered,blocks:rendered.blocks.map((b,i)=>i===1?{...b,alt:startPic.title}:b)});
+    assert.equal(await pic.locator('[data-office-image] img').getAttribute('alt'),startPic.title);
+    await imgAlt.press('Control+z');assert.deepEqual(await imgDoc(),rendered);
+    pass('keyboard paste updates image description and accessible image text; undo restores document');
     await pic.locator('[data-office-image-alt]').fill('Печать предприятия');assert.equal(await pic.locator('[data-office-action=bold]').isDisabled(),true);assert.equal((await imgDoc()).blocks[1].alt,'Печать предприятия');
     await pic.locator('[data-office-action="undo"]').click();assert.equal((await imgDoc()).blocks[1].alt,'');
     await pic.locator('[data-office-action="redo"]').click();assert.equal((await imgDoc()).blocks[1].alt,'Печать предприятия');

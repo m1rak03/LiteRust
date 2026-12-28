@@ -746,6 +746,7 @@
     });
     on(root,'input',e=>read(e));
     on(body,'paste',e=>{
+      if(imageFor(e.target))return; // Plain description textarea: its input handler validates the result.
       const surface=surfaceFor(e.target);e.preventDefault();const text=e.clipboardData?.getData('text/plain');
       if(!surface||!text)return;
       const sel=owner.getSelection();
