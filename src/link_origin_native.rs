@@ -1,5 +1,6 @@
 //! Only WebView2's custom native command can open an attributed tab.
 //! A popup, page IPC, or merely displaying a context menu never creates an edge.
+use crate::link_menu_probe::{note, Stage};
 use crate::{history_runtime, AppEvent, Browser, BrowserProxy};
 use literust_browser::{
     link_lineage::{eligible_target, Lineage, MenuClock},
@@ -118,25 +119,39 @@ impl Callbacks {
         this: &Rc<Self>,
         sender: Option<ICoreWebView2>,
         args: Option<ICoreWebView2ContextMenuRequestedEventArgs>,
-    ) -> Option<()> {
-        let serial = this.clock.begin()?; // even a non-link menu supersedes an older selection
-        let gate = this.allowed()?;
+    ) -> std::result::Result<(), Stage> {
+        let serial = this.clock.begin().ok_or(Stage::ClockClosed)?; // even a non-link menu supersedes an older selection
+        let gate = this.allowed().ok_or(Stage::GateClosed)?;
         if sender.as_ref() != Some(&this.core) {
-            return None;
+            return Err(Stage::SenderMismatch);
         }
-        let args = args?;
-        let target = args.ContextMenuTarget().ok()?;
+        let args = args.ok_or(Stage::MissingTarget)?;
+        let target = args.ContextMenuTarget().map_err(|_| Stage::MissingTarget)?;
         let (mut main, mut editable, mut link) =
             (BOOL::default(), BOOL::default(), BOOL::default());
-        target.IsRequestedForMainFrame(&mut main).ok()?;
-        target.IsEditable(&mut editable).ok()?;
-        target.HasLinkUri(&mut link).ok()?;
-        if !main.as_bool() || editable.as_bool() || !link.as_bool() {
-            return None;
+        target
+            .IsRequestedForMainFrame(&mut main)
+            .map_err(|_| Stage::UnreadableFlags)?;
+        target
+            .IsEditable(&mut editable)
+            .map_err(|_| Stage::UnreadableFlags)?;
+        target
+            .HasLinkUri(&mut link)
+            .map_err(|_| Stage::UnreadableFlags)?;
+        if !main.as_bool() {
+            return Err(Stage::NotMain);
         }
-        let source = this.source()?;
-        let page = history_runtime::read_native_string(8192, |p| target.PageUri(p))?;
-        let dest = history_runtime::read_native_string(8192, |p| target.LinkUri(p))?;
+        if editable.as_bool() {
+            return Err(Stage::Editable);
+        }
+        if !link.as_bool() {
+            return Err(Stage::NotLink);
+        }
+        let source = this.source().ok_or(Stage::UnverifiedSource)?;
+        let page = history_runtime::read_native_string(8192, |p| target.PageUri(p))
+            .ok_or(Stage::UnreadableTargetUri)?;
+        let dest = history_runtime::read_native_string(8192, |p| target.LinkUri(p))
+            .ok_or(Stage::UnreadableTargetUri)?;
         if !eligible_target(
             main.as_bool(),
             editable.as_bool(),
@@ -145,7 +160,7 @@ impl Callbacks {
             &source,
             &dest,
         ) {
-            return None;
+            return Err(Stage::IneligibleTarget);
         }
         let label: Vec<u16> = gate
             .language
@@ -163,9 +178,10 @@ impl Callbacks {
                 None,
                 COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
             )
-            .ok()?;
+            .map_err(|_| Stage::ItemSetupFailed)?;
         let mut command_id = 0;
-        item.CommandId(&mut command_id).ok()?;
+        item.CommandId(&mut command_id)
+            .map_err(|_| Stage::ItemSetupFailed)?;
         let weak = Rc::downgrade(this);
         let selected = Cell::new(Some(Selected {
             gate,
@@ -193,12 +209,13 @@ impl Callbacks {
             })),
             &mut token,
         )
-        .ok()?;
-        let menu = args.MenuItems().ok()?;
+        .map_err(|_| Stage::ItemSetupFailed)?;
+        let menu = args.MenuItems().map_err(|_| Stage::ItemSetupFailed)?;
         let mut n = 0;
-        menu.Count(&mut n).ok()?;
+        menu.Count(&mut n).map_err(|_| Stage::ItemSetupFailed)?;
         // Do not set Handled or replace / invoke a built-in command.
-        menu.InsertValueAtIndex(n, &item).ok()
+        menu.InsertValueAtIndex(n, &item)
+            .map_err(|_| Stage::AppendFailed)
     }
 }
 pub(crate) struct Guard {
@@ -224,6 +241,7 @@ impl Guard {
         generation: u64,
         proxy: BrowserProxy,
     ) -> Result<Self> {
+        note(Stage::InstallStarted);
         let base = view.webview();
         let core = base.cast::<ICoreWebView2_11>()?;
         let cb = Rc::new(Callbacks {
@@ -243,13 +261,18 @@ impl Guard {
             core.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |sender, args| {
                     if let Some(cb) = weak.upgrade() {
-                        Callbacks::request(&cb, sender, args);
+                        note(
+                            Callbacks::request(&cb, sender, args)
+                                .err()
+                                .unwrap_or(Stage::Appended),
+                        );
                     }
                     Ok(())
                 })),
                 &mut token,
             )?;
         }
+        note(Stage::Installed);
         Ok(Self { core, cb, token })
     }
 }

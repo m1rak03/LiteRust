@@ -83,10 +83,11 @@ unsafe fn launch(exe: &Path, url: &str) -> R<Launched> {
     )?;
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     // An explicit application path and only fixture-validated arguments. No shell, inherited handles or public URL.
-    let mut cmd: Vec<u16> = format!("\"literust-browser.exe\" --profile main --open-url {url}")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let mut cmd: Vec<u16> =
+        format!("\"literust-browser.exe\" --profile main --open-url {url} --l22-menu-evidence")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
     let si = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()

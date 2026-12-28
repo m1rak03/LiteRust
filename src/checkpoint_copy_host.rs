@@ -18,7 +18,7 @@ static OWNED_FIXTURE: Probe = Probe::new();
 pub(super) fn enable_owned_fixture() {
     OWNED_FIXTURE.enable();
 }
-fn enabled() -> bool {
+pub(super) fn enabled() -> bool {
     cfg!(windows) && (RELEASE_ACTIVATION_VERIFIED || OWNED_FIXTURE.enabled())
 }
 /// Only called by the selected disposable acceptance fixture on failure.
@@ -110,6 +110,8 @@ struct Incoming {
     deadline_ms: u64,
 }
 pub(super) struct State {
+    #[cfg(windows)]
+    pub(super) focus: Option<std::rc::Rc<super::checkpoint_copy_focus_windows::Monitor>>,
     host: protocol::Host,
     review_epoch: u64,
     incoming: Option<Incoming>,
@@ -119,6 +121,8 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            focus: None,
             host: Default::default(),
             review_epoch: 1,
             incoming: None,
@@ -128,6 +132,26 @@ impl Default for State {
     }
 }
 impl State {
+    fn native_receipt_ready(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.focus.as_ref().is_some_and(|m| m.receipt_ready())
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+    fn native_focus_revoked(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.focus.as_ref().is_none_or(|m| m.revoked())
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    }
     fn review_boundary(&mut self) {
         if self.review_epoch != 0 {
             self.review_epoch = self.review_epoch.checked_add(1).unwrap_or(0);
@@ -325,9 +349,28 @@ impl Browser {
         let had_copy = {
             let mut state = self.navigation_work.copy.borrow_mut();
             state.review_boundary();
-            if state.incoming.as_ref().is_some_and(|v| v.focus_seen) {
-                OWNED_FIXTURE.mark(Stage::FocusLostPending);
-                state.incoming = None;
+            if let Some(seed) = state.incoming.as_ref().filter(|v| v.focus_seen) {
+                #[cfg(windows)]
+                let keep = {
+                    use tao::platform::windows::WindowExtWindows;
+                    state.focus.as_ref().is_some_and(|m| {
+                        m.consume(
+                            windows::Win32::Foundation::HWND(self.window.hwnd() as _),
+                            seed.first.is_none(),
+                        )
+                    })
+                };
+                #[cfg(not(windows))]
+                let keep = {
+                    let _ = seed;
+                    false
+                };
+                if keep {
+                    OWNED_FIXTURE.mark(Stage::OwnedToolbarHandoff);
+                } else {
+                    OWNED_FIXTURE.mark(Stage::FocusLostPending);
+                    state.incoming = None;
+                }
             }
             let had = state.has_copy;
             state.discard_card();
@@ -394,6 +437,11 @@ impl Browser {
         }
         let current = live_owner(self, false);
         let mut state = self.navigation_work.copy.borrow_mut();
+        if state.native_focus_revoked() {
+            OWNED_FIXTURE.mark(Stage::FocusLostCard);
+            state.discard_card();
+            return None;
+        }
         let result=state.slot.view(current.as_ref().map(Snapshot::owner)).map(|v|{
             let o=current.as_ref().expect("matching live owner");
             json!({"key":format!("copy:{}:{}:{}:{}:{}",o.profile,o.window,o.tab,o.controller,o.navigation),
@@ -438,6 +486,24 @@ pub(super) fn attached(source: &Browser, destination: &Browser, plan: protocol::
         source.cancel_copy_transfer();
         return;
     }
+    #[cfg(windows)]
+    let observed = {
+        use tao::platform::windows::WindowExtWindows;
+        use wry::WebViewExtWindows;
+        state.focus.as_ref().is_some_and(|m| {
+            m.arm(
+                windows::Win32::Foundation::HWND(destination.window.hwnd() as _),
+                destination.toolbar.hwnd(),
+            )
+        })
+    };
+    #[cfg(not(windows))]
+    let observed = false;
+    if !observed {
+        OWNED_FIXTURE.mark(Stage::FocusObservationUnavailable);
+        source.cancel_copy_transfer();
+        return;
+    }
     OWNED_FIXTURE.mark(Stage::Attached);
     state.incoming = Some(Incoming {
         plan,
@@ -466,6 +532,18 @@ pub(super) fn process(windows: &[Browser]) {
     }
     let now = tick();
     for b in windows {
+        let lost_card = {
+            let mut state = b.navigation_work.copy.borrow_mut();
+            let lost = state.has_copy && state.native_focus_revoked();
+            if lost {
+                state.discard_card();
+            }
+            lost
+        };
+        if lost_card {
+            OWNED_FIXTURE.mark(Stage::FocusLostCard);
+            b.sync_toolbar();
+        }
         let changed = b.navigation_work.copy.borrow_mut().host.expire(now);
         if changed {
             OWNED_FIXTURE.mark(Stage::TransferExpired);
@@ -486,6 +564,11 @@ pub(super) fn process(windows: &[Browser]) {
             reject(windows, i, source_idx, &seed.plan);
             continue;
         };
+        if b.navigation_work.copy.borrow().native_focus_revoked() {
+            OWNED_FIXTURE.mark(Stage::NativeFocusRevoked);
+            reject(windows, i, Some(j), &seed.plan);
+            continue;
+        }
         let source = &windows[j];
         let Some(s) = source_snapshot(source, false) else {
             OWNED_FIXTURE.mark(Stage::SourceNotLive);
@@ -542,7 +625,7 @@ pub(super) fn process(windows: &[Browser]) {
             OWNED_FIXTURE.mark(Stage::AwaitLiveOwner);
             continue;
         };
-        if !b.smart_close_foreground() {
+        if !seed.focus_seen || !b.smart_close_foreground() {
             OWNED_FIXTURE.mark(Stage::AwaitForeground);
             continue;
         }
@@ -561,9 +644,31 @@ pub(super) fn process(windows: &[Browser]) {
         let occupied = b.checkpoint_return_occupied();
         let mut from = source.navigation_work.copy.borrow_mut();
         let mut to = b.navigation_work.copy.borrow_mut();
+        // A reentrant native getter can deactivate the frame before Tao's queued event.
+        if to.native_focus_revoked() {
+            OWNED_FIXTURE.mark(Stage::NativeFocusRevoked);
+            to.incoming = None;
+            if from.host.in_flight(&seed.plan) {
+                from.host.cancel();
+            }
+            continue;
+        }
+        if !to.native_receipt_ready() {
+            OWNED_FIXTURE.mark(Stage::AwaitObservedFocus);
+            continue;
+        }
         if to.incoming.as_ref().is_none_or(|x| x.plan != seed.plan)
             || !from.host.in_flight(&seed.plan)
         {
+            continue;
+        }
+        // Native reads and any earlier window's update can cross either deadline.
+        // Use one fresh monotonic sample for the exact seed, approval and install.
+        let receipt_now = tick();
+        if receipt_now >= seed.deadline_ms || from.host.expire(receipt_now) {
+            OWNED_FIXTURE.mark(Stage::TransferExpired);
+            to.incoming = None;
+            from.host.cancel(); // exact in-flight plan matched immediately above
             continue;
         }
         to.incoming = None;
@@ -583,7 +688,7 @@ pub(super) fn process(windows: &[Browser]) {
             receipt,
             Some(d.owner()),
             &mut to.slot,
-            now,
+            receipt_now,
         );
         match &result {
             Ok(()) => {

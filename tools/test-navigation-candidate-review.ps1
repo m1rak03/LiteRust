@@ -45,7 +45,17 @@ if ($count -ne 1) { throw 'Unexpected side effect on refusal' }
 
 # Actual child process transport on disposable synthetic stdout/stderr only.
 # Never launch the native UIA driver or send a close request from this fixture.
+. (Import-FixtureFunction $upgrade 'Get-OwnedReviewProgress')
 . (Import-FixtureFunction $upgrade 'Invoke-OwnedReviewHelper')
+# Detect a new, unclassified production stage rather than silently hiding it.
+$traceStages=[regex]::Matches([IO.File]::ReadAllText($gate),"Trace-CandidateReview '([^']+)'")
+$known=@($traceStages | ForEach-Object { Get-OwnedReviewProgress ("candidate review: "+$_.Groups[1].Value) })
+if (-not $known.Count -or $known -ccontains 'unreported' -or @($known | Sort-Object -Unique).Count -ne $known.Count) {
+    throw 'A production review marker is missing a distinct fixed job-log category'
+}
+if ((Get-OwnedReviewProgress "not a marker`r`ncandidate review: actionable control sample`r`nCandidate review: review Invoke returned") -cne 'actionable') {
+    throw 'Exact-case matching or CRLF handling differs from the child protocol'
+}
 function Synthetic-ReviewSpec([string]$Body) {
     $spec=[Diagnostics.ProcessStartInfo]::new()
     $spec.FileName=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
@@ -71,6 +81,21 @@ try {
     $text=Get-Content -LiteralPath $trace -Raw
     if ($failure -cnotmatch 'helper exit=17' -or $text -cnotmatch 'helper exit=17' -or
         $text -cnotmatch 'synthetic refused owner') { throw 'Nonzero helper result was not distinctly captured' }
+    # Logs may be broadly visible; the failure must contain only an allowlisted
+    # category, never raw control text, exception, path or helper stdout.
+    $bad=Synthetic-ReviewSpec "[Console]::Out.WriteLine('private-test.invalid'); [Console]::Error.WriteLine('candidate review: child started'); [Console]::Error.WriteLine('candidate review: no complete review dialog/control sample'); [Console]::Error.WriteLine('candidate review: private-test.invalid'); exit 17"
+    $failure=$null
+    try { Invoke-OwnedReviewHelper $bad $trace } catch { $failure=$_.Exception.Message }
+    if ($failure -cne 'Owned candidate review helper exit=17; stage=no-controls; see navigation-reviewed-close-driver.txt') {
+        throw 'Helper failure did not expose the last known stage and only fixed text'
+    }
+    $bad=Synthetic-ReviewSpec "[Console]::Error.WriteLine('candidate review: close request dispatched once private-test.invalid'); exit 8"
+    $failure=$null
+    try { Invoke-OwnedReviewHelper $bad $trace } catch { $failure=$_.Exception.Message }
+    if ($failure -cne 'Owned candidate review helper exit=8; stage=unreported; see navigation-reviewed-close-driver.txt') {
+        throw 'Unrecognized helper diagnostics were not kept private'
+    }
+    'PASS: all 10 helper stages classified; only fixed last known stage/exit emitted for real failing children'
     $missing=Synthetic-ReviewSpec "[Console]::Error.WriteLine('synthetic no visible review'); exit 0"
     $failure=$null
     try { Invoke-OwnedReviewHelper $missing $trace } catch { $failure=$_.Exception.Message }

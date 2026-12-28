@@ -26,6 +26,9 @@ HTML=Path(__file__).with_name('pencil-browser-fixture.html').read_bytes()
 READINESS=frozenset(Path(__file__).with_name('pencil-readiness-categories.txt').read_text(encoding='ascii').splitlines())
 
 
+BASELINE_POINTS=((92,112),(140,116),(202,154),(242,170))
+
+
 class BrowserDesktop(draw.PencilDesktop):
     def __init__(self,proc,root,parent,toolbar):
         self.toolbar=toolbar
@@ -44,6 +47,59 @@ class BrowserDesktop(draw.PencilDesktop):
         hit=self.u.WindowFromPoint(p)
         check(hit==self.parent or self.u.IsChild(self.parent,hit),'Point ceased to hit the exact page container')
         return p
+
+    def page_stamp(self):
+        # PENCIL_BASELINE is an identity/DOM receipt, not a presented frame.
+        # Bind all four physical probe locations and hit HWNDs; never adjust
+        # a coordinate, pick a different target, or regain lost focus.
+        check(self.canvas is None and self.focus is not None,'Baseline requires original page focus')
+        focus=self.guard();u=self.u
+        check(u.IsWindowVisible(self.root) and u.GetDpiForWindow(self.parent)==self.dpi,
+              'Baseline visibility or DPI changed')
+        rects=[]
+        for hwnd in (self.root,self.parent,self.toolbar):
+            r=base.w.RECT()
+            check(u.GetWindowRect(hwnd,base.c.byref(r)) and r.right>r.left and r.bottom>r.top,
+                  'Baseline geometry unavailable')
+            rects.append((r.left,r.top,r.right,r.bottom))
+        hits=[]
+        for xy in BASELINE_POINTS:
+            p=self.at(xy,'page');hit=u.WindowFromPoint(p)
+            check((hit==self.parent or u.IsChild(self.parent,hit)) and u.GetAncestor(hit,2)==self.root,
+                  'Baseline point no longer hits the exact page')
+            hits.append((p.x,p.y,hit))
+        self.guard()
+        return (self.root,self.parent,self.toolbar,focus,self.dpi,tuple(rects),tuple(hits))
+
+
+def wait_page_baseline(desktop,deadline):
+    # One budget for ALL four samples, within the original startup deadline.
+    # Only presentation may settle. Never repeat input or accept a tolerance.
+    end=min(deadline,time.monotonic()+3)
+    last='not-sampled'
+    def on_time():
+        check(time.monotonic()<end,'Baseline paint deadline; no input sent; probes='+last)
+    on_time();stamp=desktop.page_stamp()
+    def frame():
+        on_time()
+        check(desktop.page_stamp()==stamp,'Baseline identity changed before samples; no input sent')
+        colors=[]
+        for xy in BASELINE_POINTS:
+            color=desktop.color(xy,'page')
+            check(isinstance(color,int) and 0<=color<=0xffffff,'Baseline invalid pixel; no input sent')
+            colors.append(color)
+        check(desktop.page_stamp()==stamp,'Baseline identity changed during samples; no input sent')
+        return tuple(colors)
+    required=(draw.BLUE,)*len(BASELINE_POINTS)
+    kinds={draw.BLUE:'blue',0xffffff:'white',0:'black',0x211410:'host-background'}
+    while True:
+        colors=frame();last=','.join(kinds.get(c,'other') for c in colors);on_time()
+        if colors==required:
+            # Second complete read immediately before granting the receipt; if
+            # blue regresses, stop rather than retry an unstable acceptance.
+            check(frame()==required,'Baseline regressed before receipt; no input sent')
+            on_time();return
+        time.sleep(min(.025,max(0,end-time.monotonic())))
 
 
 class Reports:
@@ -120,10 +176,11 @@ def drive(exe,action):
             with base.preserve_primary(lambda:base.stop_process(proc),'browser process'):
                 try:
                     report=Reports(root,proc)
+                    baseline_deadline=time.monotonic()+40
                     hwnds=tuple(map(int,report.step(r'PENCIL_BASELINE (\d+) (\d+) (\d+)',40)))
                     d=BrowserDesktop(proc,*hwnds)
-                    a1,a2,b1,b2=(92,112),(140,116),(202,154),(242,170)
-                    for p in (a1,a2,b1,b2):check(d.color(p,'page')==draw.BLUE,'Unexpected baseline, no OS input')
+                    a1,a2,b1,b2=BASELINE_POINTS
+                    wait_page_baseline(d,baseline_deadline)
                     receipt(root,'baseline')
                     (handle,)=report.step(r'PENCIL_DRAW (\d+)');d.canvas=int(handle)
                     d.token=d.u.GetPropW(d.canvas,'LiteRustPencilSurfaceOwner')

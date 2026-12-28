@@ -15,9 +15,15 @@ mod history_observer;
 #[cfg(windows)]
 mod history_runtime;
 use literust_browser::{history_cursor::Intent as NavigationIntent, history_page};
+#[cfg(windows)]
+mod checkpoint_copy_focus;
+#[cfg(windows)]
+mod checkpoint_copy_focus_windows;
 mod checkpoint_copy_host;
 mod checkpoint_return_host;
 mod history_mode_host;
+#[cfg(windows)]
+mod link_menu_probe;
 #[cfg(windows)]
 mod link_origin_native;
 mod navigation_work_ui;
@@ -5564,6 +5570,7 @@ fn main() {
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().collect();
+        link_menu_probe::arm(&args[1..]);
         if let Some(pair) = args.windows(2).find(|a| a[0] == "--session-self-test") {
             let result = match pair[1].as_str() {
                 "extensions" => session_self_test::extensions(),
@@ -5731,6 +5738,8 @@ fn run_browser(
             "startup.log"
         });
         startup_trace::open(&file);
+        #[cfg(windows)]
+        link_menu_probe::note(link_menu_probe::Stage::Armed);
     }
     let journal = (!private_mode && diagnostics.is_dir()).then(|| diagnostics.join("events.jsonl"));
     let _ = DIAGNOSTICS.set(diagnostics::Journal::open(journal));
@@ -6467,8 +6476,11 @@ fn create_browser_with_fixture_toolbar(
         event_loop: event_loop.clone(),
     };
     #[cfg(windows)]
+    let copy_focus = (!private_mode && checkpoint_copy_host::enabled())
+        .then(|| std::rc::Rc::new(checkpoint_copy_focus_windows::Monitor::default()));
+    #[cfg(windows)]
     if !private_mode {
-        windows_platform::install_window_request(&window, proxy.clone())?;
+        windows_platform::install_window_request(&window, proxy.clone(), copy_focus.clone())?;
         windows_platform::register_profile_window(&window, &profile_root())?;
     }
     let catalog = options.local_profiles;
@@ -6753,6 +6765,10 @@ fn create_browser_with_fixture_toolbar(
         #[cfg(windows)]
         options.downloads,
     );
+    #[cfg(windows)]
+    {
+        browser.navigation_work.copy.borrow_mut().focus = copy_focus;
+    }
     if let Some(peer) = sibling {
         browser.work_reminders.session = peer.work_reminders.session.clone();
     }

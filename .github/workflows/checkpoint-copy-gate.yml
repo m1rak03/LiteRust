@@ -12,6 +12,7 @@ on:
       - 'src/navigation_work_ui.rs'
       - 'src/navigation_workflow_test.rs'
       - 'src/main.rs'
+      - 'src/windows_platform.rs'
       - 'ui/task-checkpoint.js'
       - 'ui/task-checkpoint.css'
       - 'ui/toolbar.html'
@@ -21,6 +22,7 @@ on:
       - 'tests/checkpoint_context_transfer.rs'
       - 'tests/checkpoint_copy_protocol.rs'
       - 'tests/checkpoint_copy_stages.rs'
+      - 'tests/checkpoint_copy_focus*.rs'
       - 'Cargo.toml'
       - 'Cargo.lock'
 permissions:
@@ -60,7 +62,7 @@ jobs:
           node --version | Add-Content checkpoint-copy-evidence/tools.txt
           node tools/test-nav-workflow-launcher.cjs 2>&1 | Tee-Object checkpoint-copy-evidence/transport.log
           if ($LASTEXITCODE -ne 0) { throw 'Owned launcher preflight failed' }
-          cargo test --locked --no-default-features --test checkpoint_context_revision --test checkpoint_context_transfer --test checkpoint_copy_protocol --test checkpoint_copy_stages 2>&1 | Tee-Object checkpoint-copy-evidence/model.log
+          cargo test --locked --no-default-features --test checkpoint_context_revision --test checkpoint_context_transfer --test checkpoint_copy_protocol --test checkpoint_copy_stages --test checkpoint_copy_focus --test checkpoint_copy_focus_windows 2>&1 | Tee-Object checkpoint-copy-evidence/model.log
           if ($LASTEXITCODE -ne 0) { throw 'Context-copy model tests failed' }
       - name: Build exact browser candidate and pinned x64 loader
         shell: pwsh

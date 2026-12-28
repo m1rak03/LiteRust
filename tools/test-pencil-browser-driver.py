@@ -5,6 +5,9 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
+from contextlib import ExitStack, redirect_stderr
+from io import StringIO
 import urllib.error
 import urllib.request
 
@@ -15,6 +18,102 @@ class Live:
     def poll(self):return None
 
 class Transport(unittest.TestCase):
+    def test_first_receipt_only_after_all_four_exact_owned_pixels(self):
+        # Exercise the real drive entry up to the receipt. A valid DOM/owner
+        # may precede desktop composition; don't stitch four transient passes.
+        exe=Path('owned-browser.exe'); desktop=Mock(); process=Mock()
+        blue=driver.draw.BLUE
+        frames=[[0xffffff,blue,blue,blue],[blue,0,blue,blue],[blue]*4,[blue]*4]
+        desktop.color.side_effect=[v for frame in frames for v in frame]
+        desktop.page_stamp.return_value=('owned',)
+        report=Mock()
+        class AfterBaseline(Exception):pass
+        report.step.side_effect=[('11','12','13'),AfterBaseline()]
+        elapsed=[0.]
+        with ExitStack() as stack:
+            for obj,key,val in (
+                (driver.base,'hosted',Mock(return_value=True)),
+                (Path,'resolve',Mock(return_value=exe)),
+                (driver,'server_for',Mock(return_value=(Mock(server_address=('127.0.0.1',1234)),Mock(),['pencil']))),
+                (driver.tempfile,'mkdtemp',Mock(return_value='synthetic')),
+                (driver.subprocess,'Popen',Mock(return_value=process)),
+                (driver.threading,'Thread',Mock()),(driver,'Reports',Mock(return_value=report)),
+                (driver,'BrowserDesktop',Mock(return_value=desktop)),
+                (driver.base,'cleanup_profile',Mock()),(driver.base,'stop_process',Mock()),
+                (driver.time,'monotonic',Mock(side_effect=lambda:elapsed[0])),
+                (driver.time,'sleep',Mock(side_effect=lambda s:elapsed.__setitem__(0,elapsed[0]+s)))):
+                stack.enter_context(patch.object(obj,key,val))
+            receipt=stack.enter_context(patch.object(driver,'receipt'))
+            stack.enter_context(redirect_stderr(StringIO()))
+            with self.assertRaises(AfterBaseline):driver.drive(exe,'save')
+        receipt.assert_called_once_with('synthetic','baseline')
+        self.assertEqual([c.args for c in desktop.color.call_args_list],
+                         [(p,'page') for p in [(92,112),(140,116),(202,154),(242,170)]]*4)
+        self.assertEqual(elapsed[0],.05)
+        desktop.send.assert_not_called()
+        desktop.click_at.assert_not_called()
+        desktop.drag.assert_not_called()
+
+    def test_baseline_stops_on_expiry_drift_or_invalid_color_without_dispatch(self):
+        for end,stamps,colors,expected in [
+            (0,[('A',)],[],'deadline'),
+            (40,[('A',),('B',)],[],'identity'),
+            (40,[('A',)]*2,[0xffffffff],'invalid'),
+            (40,[('A',)]*8,[driver.draw.BLUE]*4+[0]*4,'regressed')]:
+            with self.subTest(expected=expected):
+                desktop=Mock()
+                desktop.page_stamp.side_effect=stamps
+                desktop.color.side_effect=colors
+                with (patch.object(driver.time,'monotonic',return_value=0),
+                      patch.object(driver.time,'sleep') as sleep):
+                    with self.assertRaisesRegex(RuntimeError,expected):
+                        driver.wait_page_baseline(desktop,end)
+                sleep.assert_not_called()
+                desktop.send.assert_not_called()
+                desktop.drag.assert_not_called()
+
+    def test_stamp_tracks_real_helper_geometry_and_direct_page_hits(self):
+        # No Win32 calls: exercise the geometry/identity logic with a synthetic
+        # API. Merely hitting a toolbar under the same root is insufficient.
+        d=object.__new__(driver.BrowserDesktop)
+        d.root,d.parent,d.toolbar,d.focus,d.dpi,d.canvas=1,2,3,4,96,None
+        d.guard=Mock(return_value=4);d.u=Mock()
+        d.u.IsWindowVisible.return_value=True;d.u.GetDpiForWindow.return_value=96
+        d.at=lambda xy,kind:driver.base.w.POINT(*xy)
+        rects={1:(0,0,800,620),2:(0,80,800,600),3:(0,0,800,80)}
+        def rect(hwnd,out):
+            r=out._obj;r.left,r.top,r.right,r.bottom=rects[hwnd];return True
+        d.u.GetWindowRect.side_effect=rect
+        d.u.WindowFromPoint.return_value=14
+        d.u.IsChild.side_effect=lambda hwnd,child:hwnd==2 and child in (14,15)
+        d.u.GetAncestor.return_value=1
+        original=d.page_stamp()
+        d.u.WindowFromPoint.return_value=15
+        self.assertNotEqual(original,d.page_stamp())
+        d.u.WindowFromPoint.return_value=14
+        rects[3]=(0,0,800,85)
+        self.assertNotEqual(original,d.page_stamp())
+        d.u.WindowFromPoint.return_value=3
+        with self.assertRaisesRegex(RuntimeError,'exact page'):d.page_stamp()
+        d.u.GetDpiForWindow.return_value=144
+        with self.assertRaisesRegex(RuntimeError,'DPI'):d.page_stamp()
+        d.u.SendInput.assert_not_called()
+
+    def test_baseline_reports_only_fixed_color_categories_at_one_shared_deadline(self):
+        blue=driver.draw.BLUE;desktop=Mock();desktop.page_stamp.return_value=('owner',)
+        import itertools
+        desktop.color.side_effect=itertools.cycle([0x211410,0xffffff,blue,0xbeefaa])
+        for deadline,expected in ((40.,3.),(.04,.04)):
+            elapsed=[0.]
+            def pause(s):elapsed[0]+=s
+            with (patch.object(driver.time,'monotonic',side_effect=lambda:elapsed[0]),
+                  patch.object(driver.time,'sleep',side_effect=pause)):
+                with self.assertRaisesRegex(RuntimeError,'host-background,white,blue,other') as exc:
+                    driver.wait_page_baseline(desktop,deadline)
+            self.assertNotIn('beefaa',str(exc.exception).lower())
+            self.assertEqual(elapsed[0],expected)
+        desktop.send.assert_not_called()
+
     def test_actual_title_contract_is_shared_with_native_begin(self):
         import re
         here=Path(__file__).resolve().parent

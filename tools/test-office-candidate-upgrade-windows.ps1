@@ -185,6 +185,27 @@ function Get-FixtureCloseOrdinal($Saved, [string]$Url) {
     return $seen
 }
 
+function Get-OwnedReviewProgress([string]$Diagnostic) {
+    # Only the exact fixed markers from our helper are eligible. Do not log
+    # child output, exception text, URLs, window labels or executable paths.
+    $stage = 'unreported'
+    foreach ($line in ($Diagnostic -split '\r?\n')) {
+        switch -CaseSensitive -Exact ($line) {
+            'candidate review: child started' { $stage = 'started' }
+            'candidate review: checked host environment' { $stage = 'host-checked' }
+            'candidate review: loaded in-box UIA assemblies' { $stage = 'uia-loaded' }
+            'candidate review: exact foreground image verified; requesting close once' { $stage = 'image-verified' }
+            'candidate review: close request dispatched once' { $stage = 'close-requested' }
+            'candidate review: no complete review dialog/control sample' { $stage = 'no-controls' }
+            'candidate review: waiting for enabled focused review' { $stage = 'waiting-ready' }
+            'candidate review: actionable control sample' { $stage = 'actionable' }
+            'candidate review: matching unchanged review and exact owner verified; invoking once' { $stage = 'before-invoke' }
+            'candidate review: review Invoke returned' { $stage = 'invoke-returned' }
+        }
+    }
+    return $stage
+}
+
 function Invoke-OwnedReviewHelper([Diagnostics.ProcessStartInfo]$Spec, [string]$TracePath) {
     # The windowless child has no guaranteed console. Drain BOTH streams while
     # running; preserve its exact synthetic receipt/diagnostics even on failure.
@@ -214,7 +235,8 @@ function Invoke-OwnedReviewHelper([Diagnostics.ProcessStartInfo]$Spec, [string]$
         }
         @('helper stdout:',$out.Result,'helper stderr:',$err.Result) | Add-Content -LiteralPath $TracePath
         if ($driver.ExitCode -ne 0) {
-            throw "Owned candidate review helper exit=$($driver.ExitCode); see navigation-reviewed-close-driver.txt"
+            $stage = Get-OwnedReviewProgress $err.Result
+            throw "Owned candidate review helper exit=$($driver.ExitCode); stage=$stage; see navigation-reviewed-close-driver.txt"
         }
         if ($out.Result.Trim() -cne 'Confirmed one matching review on the owned installed candidate; process exit checked by caller.') {
             throw 'Owned helper exited without exact explicit visible-review receipt'

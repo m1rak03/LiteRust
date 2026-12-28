@@ -900,6 +900,7 @@ pub fn request_profile_window(root: &std::path::Path) -> bool {
 pub fn install_window_request(
     window: &tao::window::Window,
     proxy: BrowserProxy,
+    copy_focus: Option<Rc<super::checkpoint_copy_focus_windows::Monitor>>,
 ) -> windows::core::Result<()> {
     use tao::platform::windows::WindowExtWindows;
     use windows::{
@@ -916,6 +917,7 @@ pub fn install_window_request(
     struct Relay {
         message: u32,
         proxy: BrowserProxy,
+        copy_focus: Option<Rc<super::checkpoint_copy_focus_windows::Monitor>>,
     }
     unsafe extern "system" fn relay(
         hwnd: HWND,
@@ -926,6 +928,9 @@ pub fn install_window_request(
         data: usize,
     ) -> LRESULT {
         let context = data as *mut Relay;
+        if let Some(m) = unsafe { &*context }.copy_focus.as_ref() {
+            m.observe(hwnd, message, wparam);
+        }
         if message == WM_NCDESTROY {
             // The UI thread owns this context from installation through destruction.
             if unsafe { RemoveWindowSubclass(hwnd, Some(relay), id) }.as_bool() {
@@ -979,7 +984,11 @@ pub fn install_window_request(
     if message == 0 {
         return Err(Error::from_thread());
     }
-    let context = Box::into_raw(Box::new(Relay { message, proxy }));
+    let context = Box::into_raw(Box::new(Relay {
+        message,
+        proxy,
+        copy_focus,
+    }));
     if !unsafe { SetWindowSubclass(HWND(window.hwnd() as _), Some(relay), 1, context as usize) }
         .as_bool()
     {

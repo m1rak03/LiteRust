@@ -2,7 +2,26 @@
 const assert=require('node:assert/strict');
 const {servePositive,checkExact,checkProfile}=require('./link-origin-uia-fixture.cjs');
 const nonce='1'.repeat(32);
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {summarizeStages,fixtureStages}=require('./link-origin-menu-evidence.cjs');
+function diagnosticChecks(){
+  const parse=s=>summarizeStages(Buffer.from(s));
+  assert.equal(parse('browser note: REDACTED\nl22.menu/armed\nl22.menu/installed\nl22.menu/not-link\n'),'armed,installed,not-link');
+  assert.equal(parse('browser note only\n'),'no-observation');
+  assert.equal(parse('l22.menu/untrusted-value\n'),'invalid-observation');
+  assert.equal(parse('l22.menu/armed\n'.repeat(25)),'invalid-observation');
+  assert.equal(parse('x'.repeat(65537)),'invalid-observation');
+  const parent=fs.realpathSync.native(os.tmpdir()), root=fs.mkdtempSync(path.join(parent,'l22-observe-'));
+  try{
+    assert.equal(fixtureStages(root),'unavailable');
+    const d=path.join(root,'LiteRustBrowser','diagnostics'),file=path.join(d,'startup.log');fs.mkdirSync(d,{recursive:true});
+    fs.writeFileSync(file,'not for output\r\nl22.menu/armed\r\nl22.menu/appended\r\n');
+    assert.equal(fixtureStages(root),'armed,appended');
+    fs.writeFileSync(file,Buffer.alloc(65537));assert.equal(fixtureStages(root),'unavailable');
+  }finally{fs.rmSync(root,{recursive:true});}
+}
 (async()=>{
+  diagnosticChecks();
   const f=await servePositive(nonce);
   try{
     const r=await fetch(f.base+'replacement'),html=await r.text();

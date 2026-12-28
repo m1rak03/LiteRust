@@ -46,6 +46,7 @@ async function main(){
     // Counts of known local synthetic paths only: distinguish no navigation
     // from an inaccessible/hidden loaded document, without logging URLs.
     if(f)console.error('Owned loopback receipts on failure: '+['replacement','popup','a','b'].map(route=>route+'='+f.hits.filter(x=>x===route).length).join(', ')+', rejected='+f.rejected);
+    console.error('Owned host menu observations (not selection evidence): '+require('./link-origin-menu-evidence.cjs').fixtureStages(root));
     throw error;
   }finally{
     clearTimeout(timer);rl?.close();if(child?.pid && child.exitCode===null && child.signalCode===null){child.kill();await closed;}
