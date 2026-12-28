@@ -10,7 +10,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 pub const MAX_TITLE_BYTES: usize = 512;
@@ -305,12 +305,12 @@ struct Input {
 struct SavedFile {
     path: PathBuf,
     bytes: Vec<u8>,
-    sequence: u32,
+    document: Arc<OfficeDocument>,
 }
 
 pub struct OfficeSession {
     revision: OfficeRevision,
-    document: OfficeDocument,
+    document: Arc<OfficeDocument>,
     saved: Option<SavedFile>,
 }
 
@@ -322,7 +322,7 @@ impl OfficeSession {
                 session: unique_id()?,
                 sequence: 0,
             },
-            document,
+            document: Arc::new(document),
             saved: None,
         })
     }
@@ -340,16 +340,17 @@ impl OfficeSession {
             ));
         }
         // Input's typed deserialization already validated the complete model.
+        let document = Arc::new(input.document);
         Ok(Self {
             revision: OfficeRevision {
                 session: unique_id()?,
                 sequence: 0,
             },
-            document: input.document,
+            document: Arc::clone(&document),
             saved: Some(SavedFile {
                 path,
                 bytes,
-                sequence: 0,
+                document,
             }),
         })
     }
@@ -369,7 +370,7 @@ impl OfficeSession {
     pub fn is_dirty(&self) -> bool {
         self.saved
             .as_ref()
-            .is_none_or(|s| s.sequence != self.revision.sequence)
+            .is_none_or(|s| !Arc::ptr_eq(&s.document, &self.document))
     }
 
     pub fn replace(
@@ -379,13 +380,17 @@ impl OfficeSession {
     ) -> io::Result<OfficeRevision> {
         self.document_at(expected)?;
         document.validate()?;
-        if self.document != document {
+        if *self.document != document {
             self.revision.sequence = self
                 .revision
                 .sequence
                 .checked_add(1)
                 .ok_or_else(|| invalid("Office revision limit reached"))?;
-            self.document = document;
+            // Undo can restore the saved model, but never an old revision token.
+            self.document = match &self.saved {
+                Some(saved) if *saved.document == document => Arc::clone(&saved.document),
+                _ => Arc::new(document),
+            };
         }
         Ok(self.revision())
     }
@@ -419,7 +424,7 @@ impl OfficeSession {
                     "File changed on disk; reopen it or save to a new name",
                 ));
             }
-            if saved.sequence == expected.sequence {
+            if !self.is_dirty() {
                 // Preserve the exact source bytes (including whitespace).
                 return Ok(self.revision());
             }
@@ -432,7 +437,7 @@ impl OfficeSession {
         self.saved = Some(SavedFile {
             path,
             bytes,
-            sequence: expected.sequence,
+            document: Arc::clone(&self.document),
         });
         Ok(self.revision())
     }
@@ -793,6 +798,54 @@ mod tests {
         assert_eq!(serde_json::to_value(s.document()).unwrap(), v);
         s.save_as(&path, &s.revision()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn undo_to_opened_document_preserves_source_bytes_without_reviving_stale_revisions() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let original = serde_json::to_vec_pretty(
+            &json!({"format":"literust-office","version":2,"document":fixture()}),
+        )
+        .unwrap();
+        fs::write(&path, &original).unwrap();
+        let mut s = OfficeSession::open(&path).unwrap();
+        let opened = s.revision();
+        let mut edit = doc();
+        edit.title.push('!');
+        let edited = s.replace(&opened, edit).unwrap();
+        assert!(s.is_dirty());
+        let undone = s.replace(&edited, doc()).unwrap();
+        assert!(undone.sequence > edited.sequence);
+        assert!(s.document_at(&opened).is_err());
+        assert!(s.save_as(&path, &edited).is_err());
+        s.save_as(&path, &undone).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(OfficeSession::open(&path).unwrap().document(), &doc());
+    }
+
+    #[test]
+    fn undo_is_clean_only_for_the_latest_successfully_saved_document() {
+        let dir = TestDir::new();
+        let path = dir.path();
+        let mut s = OfficeSession::new(doc()).unwrap();
+        let mut updated = doc();
+        updated.title.push('!');
+        s.replace(&s.revision(), updated.clone()).unwrap();
+        s.replace(&s.revision(), doc()).unwrap();
+        assert!(s.is_dirty(), "new documents have no saved baseline");
+        s.save_as(&path, &s.revision()).unwrap();
+        s.replace(&s.revision(), updated.clone()).unwrap();
+        s.save_as(&path, &s.revision()).unwrap();
+        s.replace(&s.revision(), doc()).unwrap();
+        assert!(s.is_dirty(), "an earlier save is not the current baseline");
+        let occupied = dir.0.join("occupied.lrdoc");
+        fs::write(&occupied, b"unrelated").unwrap();
+        assert!(s.save_as(&occupied, &s.revision()).is_err());
+        s.replace(&s.revision(), updated.clone()).unwrap();
+        assert!(!s.is_dirty(), "undo restored the last successful save");
+        assert_eq!(OfficeSession::open(&path).unwrap().document(), &updated);
+        assert_eq!(fs::read(occupied).unwrap(), b"unrelated");
     }
 
     #[test]
