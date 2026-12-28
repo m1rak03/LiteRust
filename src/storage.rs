@@ -90,12 +90,14 @@ fn normalise_host(input: &str) -> Option<String> {
         || input.is_empty()
         || input
             .chars()
-            .any(|c| matches!(c, '/' | '@' | ':' | '*' | '?' | '#' | '\\'))
+            .any(|c| matches!(c, '/' | '@' | '*' | '?' | '#' | '\\'))
     {
         return None;
     }
     let candidate = format!("https://{input}/");
     let host = site_host(&candidate)?;
+    // Colons inside an IPv6 host are part of the address. A port is not
+    // part of host_str(), so a stored host:port still cannot match here.
     if host != input.to_ascii_lowercase() {
         return None;
     }
@@ -2089,6 +2091,35 @@ mod tests {
         );
     }
     #[test]
+    fn ipv6_site_exception_survives_reopen_and_backup_recovery() {
+        let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        let lock = crate::profile::ProfileLock::acquire(&root).unwrap();
+        let path = root.join("browser-data.json");
+        let mut data = BrowserData::default();
+        let page = "https://[2001:db8::1]/first";
+        let same_host = "http://[2001:0db8:0:0:0:0:0:1]:8080/second";
+        assert_eq!(data.toggle_adblock_exception(page), Some(true));
+        assert!(data.adblock_exception_for(same_host));
+        data.save(&path).unwrap();
+        data.save(&path).unwrap(); // create the normal previous-state backup
+
+        let reopened = BrowserData::load_for_startup(&path, true).unwrap();
+        assert!(reopened.adblock_exception_for(same_host));
+        assert!(!reopened.adblock_exception_for("https://[2001:db8::2]/"));
+
+        fs::remove_file(&path).unwrap();
+        let mut recovered = BrowserData::load_for_startup(&path, true).unwrap();
+        assert!(recovered.adblock_exception_for(page));
+        assert_eq!(recovered.toggle_adblock_exception(same_host), Some(false));
+        recovered.save(&path).unwrap();
+        assert!(!BrowserData::load_for_startup(&path, true)
+            .unwrap()
+            .adblock_exception_for(page));
+
+        drop(lock);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn old_settings_and_host_validation() {
         let mut d: BrowserData = serde_json::from_str(r#"{"network_blocking":true}"#).unwrap();
         assert!(d.adblock_exceptions.is_empty());
@@ -2098,6 +2129,9 @@ mod tests {
             "google.com@evil.example".into(),
             "example.org/path".into(),
             "*.other.org".into(),
+            "example.org:443".into(),
+            "[2001:db8::1]:443".into(),
+            "2001:db8::1".into(),
         ];
         let clean = d.clean();
         assert_eq!(clean.adblock_exceptions, vec!["example.org"]);

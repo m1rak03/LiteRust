@@ -11,6 +11,52 @@ async function run() {
     page.on('dialog', dialog => dialog.accept());
     const html = fs.readFileSync('ui/toolbar.html', 'utf8')
       .replace('/* APPEARANCE_SCRIPT */', fs.readFileSync('ui/appearance.js', 'utf8'));
+    // The native bookmark commands are unavailable in private windows. Both
+    // settings categories must say so before offering a pointless file picker.
+    const findings = [];
+    for (const privateMode of [true, false]) {
+      const settings = await browser.newPage({ viewport: { width: 960, height: 760 }, offline: true });
+      try {
+        settings.on('pageerror', error => errors.push(error.message));
+        await settings.setContent(html);
+        await settings.evaluate(privateMode => {
+          window.sent = [];
+          window.ipc = { postMessage: message => sent.push(JSON.parse(message)) };
+          window.browserUpdate({ ...state, private_mode: privateMode });
+          window.openPanel('settings');
+        }, privateMode);
+        for (const [category, selector] of [['accounts', '[data-menu="%s"]'], ['browser', '#%s']]) {
+          await settings.locator('[data-settings-category=' + category + ']').click();
+          const importer = settings.locator(selector.replace('%s', 'import-bookmarks'));
+          const exporter = settings.locator(selector.replace('%s', 'export-bookmarks'));
+          assert(await importer.isVisible() && await exporter.isVisible());
+          if (await importer.isDisabled() !== privateMode || await exporter.isDisabled() !== privateMode)
+            findings.push(category + ': wrong bookmark transfer state, private=' + privateMode);
+          if (category === 'accounts' && privateMode) {
+            for (const control of [importer, exporter]) {
+              if (!(await control.locator('small').innerText()).includes('недоступен в приватном окне'))
+                findings.push('private action lacks a visible reason');
+            }
+          }
+          if (!await importer.isDisabled()) {
+            const [chooser] = await Promise.all([settings.waitForEvent('filechooser'), importer.click()]);
+            await chooser.setFiles([]); // Cancel without reading any file.
+            if (privateMode) findings.push(category + ': private import opened the file chooser');
+          }
+          if (!await exporter.isDisabled()) await exporter.click();
+        }
+        assert.equal(await settings.evaluate(() => sent.filter(m => m.action === 'export_bookmarks').length), privateMode ? 0 : 2);
+        assert.equal(await settings.evaluate(() => sent.some(m => m.action === 'import_bookmarks')), false);
+        await settings.locator('[data-settings-category=accounts]').click();
+        const manager = settings.locator('[data-menu=google-passwords-menu]');
+        if (!(await manager.locator('small').textContent()).includes('LiteRust'))
+          findings.push('Google Password Manager description does not name its LiteRust tab');
+        await manager.click(); // Inspect the UI command; no website is opened by this fixture.
+        assert.equal(await settings.evaluate(() => sent.at(-1).action), 'open_google_passwords');
+      } finally { await settings.close(); }
+    }
+    assert.deepEqual(findings, []);
+    console.log('PASS: regular/private bookmark transfer controls and chooser cancellation; password manager destination');
     await page.setContent(html);
     await page.evaluate(() => {
       window.sent = [];
