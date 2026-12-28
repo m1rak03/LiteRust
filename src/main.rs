@@ -4580,6 +4580,18 @@ impl Browser {
         {
             return;
         }
+        // The native successful HTML completion may have an empty Source on
+        // some runtimes. Never dispatch profile batches into an unidentified
+        // live document; verify its current app-owned top-level source first.
+        #[cfg(windows)]
+        if !page
+            .view
+            .url()
+            .is_ok_and(|url| history_runtime::html_url(&url))
+        {
+            self.fail_history_shell(tab_id, generation);
+            return;
+        }
         for script in
             history_page::batch_scripts(&self.data.history, self.data.history_tree.nodes(), token)
         {

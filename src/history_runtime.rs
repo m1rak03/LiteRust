@@ -102,8 +102,11 @@ fn canonical(url: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.into())
 }
 
-fn html_url(url: &str) -> bool {
-    url == "about:blank" || url.starts_with("data:text/html")
+pub(super) fn html_url(url: &str) -> bool {
+    url == "about:blank"
+        || url
+            .strip_prefix("data:text/html")
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with([';', ',']))
 }
 
 impl Runtime {
@@ -281,8 +284,15 @@ impl Runtime {
     pub(super) fn start(&mut self, id: u64, requested: &str, redirected: bool, kind: Kind) -> bool {
         self.last_event = "start";
         self.last_start_kind = Some(kind);
-        let html = html_url(requested);
+        // NavigateToString may supply an empty URI. Its actual native ID is
+        // trustworthy only for the one already-issued app-owned HTML request,
+        // not an outstanding web intent or an unsolicited navigation.
+        let html = html_url(requested)
+            || (requested.is_empty() && !redirected && self.expected == Some(Expected::Html));
         let Some(url) = canonical(requested).or_else(|| html.then(String::new)) else {
+            if requested.is_empty() || requested.starts_with("data:") {
+                self.missing_metadata();
+            }
             // Normal Wry rejects external/custom schemes. They must not steal
             // a history-page click's trusted serial or consume a web intent.
             return false;
@@ -391,7 +401,10 @@ impl Runtime {
             self.cursor.confirm_idle(self.scope);
         }
         let url = canonical(&source);
-        let html = flight.html && html_url(&source);
+        // An empty successful native Source is allowed only for a matched
+        // app-owned HTML flight. The host independently checks the live source
+        // before handing local profile data to an internal renderer.
+        let html = flight.html && (html_url(&source) || (flight.host && source.is_empty()));
         let valid = success && (html || !flight.html && url.as_ref() == Some(&flight.url));
         self.ready = Some(flight.sequence);
         self.last_finish_graph = Some(flight.graph);
@@ -416,6 +429,7 @@ impl Runtime {
             barrier_invalidated: !current_scope,
             recordable: current_scope
                 && valid
+                && !html
                 && !self.unresolved
                 && self.expected.is_none()
                 && self.recording,
@@ -812,6 +826,57 @@ mod tests {
         assert!(r.capture_title(A, "old".into()).is_none());
     }
 
+    #[test]
+    fn owned_inline_empty_uri_start_settles_without_poisoning_next_web_visit() {
+        let mut r = Runtime::new(1, true);
+        r.issue(Intent::Restore, "literust://newtab");
+        // WebView2 can expose an empty URI for the accepted NavigateToString
+        // command. The native ID is still available. It is never a web visit.
+        assert!(r.start(90, "", false, Kind::Unknown));
+        let home = r
+            .finish(90, true, "about:blank".into(), String::new())
+            .unwrap();
+        assert!(home.success && home.html && home.html_ready && home.host);
+        assert!(r.consume(&home, |_| panic!("internal HTML cannot be a graph visit")));
+        assert!(!r.needs_rebind());
+        nav(&mut r, 91, Intent::New, A, |c| {
+            assert_eq!(
+                c,
+                Commit::Create {
+                    parent: None,
+                    url: A
+                }
+            );
+            Some(1)
+        });
+    }
+    #[test]
+    fn empty_or_invalid_inline_start_never_attributed_to_web_intent() {
+        for invalid in ["", "data:text/htmlx"] {
+            let mut r = Runtime::new(1, true);
+            r.issue(Intent::New, A);
+            assert!(!r.start(1, invalid, false, Kind::Unknown));
+            assert!(r.finish(1, true, A.into(), String::new()).is_none());
+            assert!(r.current_id().is_none());
+            assert!(r.needs_rebind());
+        }
+        let mut r = Runtime::new(1, true);
+        r.issue(Intent::Restore, "literust://history");
+        assert!(!r.start(2, "data:text/htmlx", false, Kind::Unknown));
+        assert!(r
+            .finish(2, true, "about:blank".into(), String::new())
+            .is_none());
+    }
+    #[test]
+    fn owned_inline_empty_completion_never_records_web_and_requires_host_live_source_gate() {
+        let mut r = Runtime::new(1, true);
+        r.issue(Intent::Restore, "literust://history");
+        assert!(r.start(11, "data:text/html", false, Kind::New));
+        let done = r.finish(11, true, String::new(), String::new()).unwrap();
+        assert!(done.html && done.html_ready);
+        assert!(r.consume(&done, |_| panic!("internal history shell never recorded")));
+        assert!(!r.needs_rebind());
+    }
     #[test]
     fn two_unstarted_host_requests_cannot_be_discharged_by_one_completion() {
         let mut r = Runtime::new(1, true);
