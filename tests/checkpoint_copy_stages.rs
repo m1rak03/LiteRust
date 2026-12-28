@@ -93,16 +93,19 @@ mod initial_focus {
     fn only_confirmed_copy_plan_selects_deferral_all_other_window_paths_preserved() {
         // Non-copy Restore, automatic session restore, ordinary New Window and
         // startup (including private processes) keep the existing focus default.
+        // include_str! preserves checkout line endings. Normalize CRLF only;
+        // keep the exact multiline argument/default assertions on every OS.
+        let main = MAIN.replace("\r\n", "\n");
         let call = between(
-            MAIN,
+            &main,
             "if let Some((session,checkpoint_id,copy_plan))",
             "Ok(mut browser)=>",
         );
         assert!(call.contains("target,&proxy,data,lens,Some(source),copy_plan.is_some(),"));
-        assert!(MAIN.contains("match create_browser(target, &proxy, data, options, Some(source))"));
-        assert!(MAIN.contains("match create_browser(target, &proxy, data, lens, Some(source))"));
+        assert!(main.contains("match create_browser(target, &proxy, data, options, Some(source))"));
+        assert!(main.contains("match create_browser(target, &proxy, data, lens, Some(source))"));
         let wrapper = between(
-            MAIN,
+            &main,
             "fn create_browser(",
             "fn create_browser_with_fixture_toolbar(",
         );
@@ -110,12 +113,12 @@ mod initial_focus {
         assert!(!wrapper.contains("copy_restore: bool"));
         assert!(call.contains("match create_browser_with_fixture_toolbar("));
         let initial = between(
-            MAIN,
+            &main,
             "let mut windows = vec![create_browser_with_fixture_toolbar(",
             ")?];",
         );
         assert!(initial.contains("None,\n        false,"));
-        let private_launch = between(MAIN, "UiCommand::NewWindow => {", "UiCommand::NextWindow");
+        let private_launch = between(&main, "UiCommand::NewWindow => {", "UiCommand::NextWindow");
         assert!(private_launch.contains("if self.private_mode"));
         assert!(private_launch.contains(".arg(\"--new-window\")"));
         assert!(private_launch.contains(".spawn()"));

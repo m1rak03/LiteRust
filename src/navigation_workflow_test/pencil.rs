@@ -104,6 +104,27 @@ pub(super) fn plan() -> Vec<super::Step> {
     p.push(("exact saved or discarded state", Op::Pencil(Step::Finished)));
     p
 }
+/// Fixed synthetic stage only. Never print the selector, path or native error.
+pub(super) fn failure_phase(op: &Op) -> &'static str {
+    match op {
+        Op::Host(Check::Begin) => "startup",
+        Op::Pencil(Step::Baseline) => "baseline",
+        Op::Click(super::Surface::Toolbar, "#pencil-toggle", 1) => "toggle",
+        Op::Click(super::Surface::Toolbar, "#pencil-begin", 1) => "begin-toolbar",
+        Op::Pencil(Step::Draw) => "draw",
+        Op::Click(super::Surface::Toolbar, "#pencil-undo", 1) => "undo-toolbar",
+        Op::Pencil(Step::Undo) => "undo",
+        Op::Click(super::Surface::Toolbar, "#pencil-done", 1) => "done-toolbar",
+        Op::Pencil(Step::Review) => "review",
+        Op::Click(super::Surface::Toolbar, "#pencil-save", 1) => "save-toolbar",
+        Op::Click(super::Surface::Toolbar, "#pencil-dismiss", 1) => "dismiss-toolbar",
+        Op::Click(super::Surface::Toolbar, "#pencil-confirm-discard", 1) => "discard-toolbar",
+        Op::Click(super::Surface::Toolbar, "#reload", 1) => "reload-toolbar",
+        Op::Pencil(Step::Revoked) => "revoked",
+        Op::Pencil(Step::Finished) => "finished",
+        _ => "unknown-phase",
+    }
+}
 #[derive(Default)]
 pub(super) struct State {
     owner: Option<NativeSnapshot>,

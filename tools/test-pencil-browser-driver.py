@@ -283,6 +283,91 @@ class Transport(unittest.TestCase):
                 log.write_text('pencil-draw-wait: draw-create-child draw-'+cause+'\nPENCIL_DRAW 33\n')
                 with self.assertRaisesRegex(RuntimeError,'Invalid'):
                     driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',.06)
+    def test_receipt_final_name_is_invisible_during_open_and_complete_at_commit(self):
+        # Reproduce the Rust poller running just after the writer opens a new
+        # file, before Python's buffered bytes reach it. The final receipt must
+        # be absent all the way to atomic publish, never present with len==0.
+        with tempfile.TemporaryDirectory() as root:
+            final=Path(root)/'pencil-draw.receipt'
+            observed=[];real_open=Path.open
+            def opening(path,*args,**kwargs):
+                f=real_open(path,*args,**kwargs)
+                if args and args[0]=='xb':
+                    observed.append(final.read_bytes() if final.exists() else None)
+                return f
+            real_link=driver.os.link
+            def linking(src,dst):
+                self.assertEqual(Path(dst),final)
+                self.assertFalse(final.exists())
+                self.assertEqual(Path(src).read_bytes(),b'ok\n')
+                real_link(src,dst)
+                self.assertEqual(final.read_bytes(),b'ok\n')
+            with patch.object(Path,'open',opening), patch.object(driver.os,'link',linking):
+                driver.receipt(root,'draw')
+            self.assertEqual(observed,[None],'Reader must never observe a partial final receipt')
+            self.assertEqual(final.read_bytes(),b'ok\n')
+            self.assertEqual(list(Path(root).iterdir()),[final])
+    def test_receipt_commit_exclusive_and_failed_staging_owned_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            final=Path(root)/'pencil-draw.receipt';stage=Path(root)/'pencil-draw.receipt.pending'
+            final.write_bytes(b'observed-invalid')
+            with self.assertRaises(FileExistsError):driver.receipt(root,'draw')
+            self.assertEqual(final.read_bytes(),b'observed-invalid')
+            self.assertFalse(stage.exists())
+            final.unlink();stage.write_bytes(b'prior-owner')
+            with self.assertRaises(FileExistsError):driver.receipt(root,'draw')
+            self.assertEqual(stage.read_bytes(),b'prior-owner')
+            self.assertFalse(final.exists())
+            stage.unlink()
+            with patch.object(driver.os,'link',side_effect=OSError('synthetic commitment failure')) as commit:
+                with self.assertRaises(OSError):driver.receipt(root,'draw')
+            commit.assert_called_once()
+            self.assertFalse(stage.exists());self.assertFalse(final.exists())
+    def test_receipt_cleanup_never_unlinks_a_replaced_stage(self):
+        with tempfile.TemporaryDirectory() as root:
+            stage=Path(root)/'pencil-draw.receipt.pending'
+            old=Path(root)/'displaced-owned-file'
+            final=Path(root)/'pencil-draw.receipt'
+            def replaced(src,dst):
+                self.assertEqual(Path(src),stage)
+                stage.rename(old)
+                stage.write_bytes(b'not-owned')
+                raise OSError('synthetic replacement')
+            with patch.object(driver.os,'link',replaced):
+                with self.assertRaises((OSError,RuntimeError)):driver.receipt(root,'draw')
+            self.assertEqual(stage.read_bytes(),b'not-owned')
+            self.assertEqual(old.read_bytes(),b'ok\n')
+            self.assertFalse(final.exists())
+    def test_fatal_fixture_category_never_acts_as_received_phase(self):
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            for phase,cause in (('draw','receipt-invalid'),
+                                ('undo-toolbar','hit-origin-occluded'),
+                                ('undo','child-replaced')):
+                log.write_text('pencil-fail: '+phase+' '+cause+'\nPENCIL_UNDO\n')
+                with self.assertRaisesRegex(RuntimeError,'phase='+phase+'; cause='+cause):
+                    driver.Reports(root,Live()).step(r'PENCIL_UNDO',.08)
+            for phase,cause in (('draw','private.invalid/secret'),('secret-phase','receipt-invalid'),
+                                ('receipt-invalid','draw'),('undo','receipt-invalid extra')):
+                log.write_text('pencil-fail: '+phase+' '+cause+'\nPENCIL_UNDO\n')
+                with self.assertRaisesRegex(RuntimeError,'Invalid') as err:
+                    driver.Reports(root,Live()).step(r'PENCIL_UNDO',.08)
+                self.assertNotIn('secret',str(err.exception))
+                self.assertNotIn('private.invalid',str(err.exception))
+    def test_fatal_vocabulary_matches_rust_and_stage_is_not_raw(self):
+        import re
+        root=Path(__file__).resolve().parents[1]
+        stage=(root/'src/navigation_workflow_test/pencil.rs').read_text(encoding='utf-8').split('fn failure_phase',1)[1].split('#[derive(Default)]',1)[0]
+        causes=(root/'src/navigation_workflow_test/pencil_failure.rs').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'=> "([a-z-]+)"',stage)),driver.FAILURE_PHASES)
+        self.assertEqual(set(re.findall(r'=>\s*(?:\{\s*)?"([a-z-]+)"',causes))|{'filesystem','json','native-call','unclassified'},driver.FAILURE_CAUSES)
+        # Reject a partial diagnostic record just as existing phase records.
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log';log.write_text('pencil-fail: undo')
+            report=driver.Reports(root,Live())
+            with self.assertRaisesRegex(RuntimeError,'deadline'):report.step(r'PENCIL_UNDO',.03)
+            with log.open('a') as f:f.write(' child-replaced\n')
+            with self.assertRaisesRegex(RuntimeError,'phase=undo; cause=child-replaced'):report.step(r'PENCIL_UNDO',.05)
     def test_receipts_exclusive_and_fixed_names(self):
         with tempfile.TemporaryDirectory() as root:
             driver.receipt(root,'baseline')

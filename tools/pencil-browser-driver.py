@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,19 @@ DRAW_CAUSES=frozenset(("awaiting host-unavailable host-busy host-changed host-in
                        "surface-toolbar-owner surface-focus surface-window-class surface-existing-child "
                        "surface-create surface-marker surface-native-association surface-layered-attributes surface-show "
                        "surface-owner-recheck").split())
+
+FAILURE_PHASES=frozenset(("startup baseline toggle begin-toolbar draw undo-toolbar undo done-toolbar "
+                          "review save-toolbar dismiss-toolbar discard-toolbar reload-toolbar revoked finished unknown-phase").split())
+FAILURE_CAUSES=frozenset(("fixture-deadline receipt-invalid receipt-scope prior-sidecar owner-changed "
+                          "source-changed viewport-changed window-count child-replaced child-missing "
+                          "path-count-missing path-count-unexpected command-order wrong-ack "
+                          "review-child-not-destroyed reload-not-revoked stored-invalid "
+                          "trace-missing invalid-readiness input-owner-changed input-rejected "
+                          "input-foreground-lost hit-document hit-motion hit-candidate hit-peek "
+                          "hit-unavailable hit-center-occluded hit-origin-occluded hit-replaced "
+                          "hit-controller hit-panel-owner hit-dock-resizing hit-dock-peek "
+                          "hit-invalid hit-position-horizontal hit-position-vertical hit-position-both "
+                          "hit-focus-lost callback-invalid filesystem json native-call unclassified").split())
 
 BASELINE_POINTS=((92,112),(140,116),(202,154),(242,170))
 
@@ -126,6 +140,11 @@ class Reports:
                     line=lines[self.index]
                     if not line.endswith('\n'):break
                     self.index+=1;line=line.rstrip('\r\n')
+                    if line.startswith('pencil-fail:'):
+                        m=re.fullmatch(r'pencil-fail: ([a-z-]{1,40}) ([a-z-]{1,40})',line,re.ASCII)
+                        if not m or m[1] not in FAILURE_PHASES or m[2] not in FAILURE_CAUSES:
+                            raise RuntimeError('Invalid fixture failure category (raw record omitted)')
+                        raise RuntimeError(f'Native browser fixture failed; phase={m[1]}; cause={m[2]}; readiness={self.readiness}')
                     if line.startswith('pencil-draw-wait:'):
                         m=re.fullmatch(r'pencil-draw-wait: draw-([a-z-]{1,40}) draw-([a-z-]{1,40})',line,re.ASCII)
                         if not m or m[1] not in DRAW_STAGES or m[2] not in DRAW_CAUSES:
@@ -150,7 +169,36 @@ class Reports:
 
 def receipt(root,name):
     check(name in ('baseline','draw','undo','review'),'Unknown receipt')
-    with (Path(root)/f'pencil-{name}.receipt').open('xb') as f:f.write(b'ok\n')
+    final=Path(root)/f'pencil-{name}.receipt'
+    staged=final.with_suffix('.receipt.pending')
+    # Rust rejects a visible partial/malformed receipt immediately. Open only
+    # our exclusive staging name, close all buffered data, then atomically
+    # publish the complete file on the same filesystem without replacement.
+    # Windows' CreateHardLink (os.link) and POSIX link both reject an existing
+    # destination; neither exposes an empty destination between steps.
+    f=staged.open('xb')
+    created=None
+    def owned(info):
+        return bool(created and created.st_ino and stat.S_ISREG(info.st_mode) and os.path.samestat(created,info))
+    def cleanup():
+        # A failed exclusive open cannot reach this block. If file identity
+        # was unavailable or changed, never delete that pathname; the outer
+        # disposable profile cleanup retains responsibility for its root.
+        if created is not None and created.st_ino:
+            check(owned(staged.lstat()),'Pencil receipt staging owner changed')
+            staged.unlink()
+    with base.preserve_primary(cleanup,'pencil receipt'):
+        with f:
+            created=os.fstat(f.fileno())
+            check(owned(created) and created.st_size==0,'Pencil receipt staging identity unavailable')
+            check(f.write(b'ok\n')==3,'Pencil receipt write incomplete')
+        info=staged.lstat()
+        check(owned(info) and info.st_size==3,'Pencil receipt staging changed')
+        os.link(staged,final)
+        check(owned(final.lstat()),'Pencil receipt commit changed owner')
+        with final.open('rb') as published:
+            check(owned(os.fstat(published.fileno())) and published.read(4)==b'ok\n','Pencil receipt commit invalid')
+        check(owned(final.lstat()),'Pencil receipt commit changed owner')
 
 
 def server_for(nonce):

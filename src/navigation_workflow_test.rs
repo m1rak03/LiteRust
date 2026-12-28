@@ -7,6 +7,7 @@ mod goal;
 mod layout;
 mod live;
 mod pencil;
+mod pencil_failure;
 mod pencil_title;
 mod queue;
 mod snapshot;
@@ -1450,6 +1451,27 @@ impl Driver {
         match self.advance(w) {
             Ok(finished) => finished,
             Err(e) => {
+                if self.phase == "pencil" {
+                    let phase = self
+                        .plan
+                        .get(self.i)
+                        .map(|(_, op)| pencil::failure_phase(op))
+                        .unwrap_or("unknown-phase");
+                    let category = pencil_failure::cause(&e.to_string()).unwrap_or_else(|| {
+                        if e.is::<std::io::Error>() {
+                            "filesystem"
+                        } else if e.is::<serde_json::Error>() {
+                            "json"
+                        } else if e.is::<windows::core::Error>() {
+                            "native-call"
+                        } else {
+                            "unclassified"
+                        }
+                    });
+                    let _ = writeln!(self.log, "pencil-fail: {phase} {category}");
+                    let _ = self.log.flush();
+                    std::process::exit(1)
+                }
                 if self.phase == "context-copy" {
                     let _ = writeln!(
                         self.log,
