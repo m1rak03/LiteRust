@@ -11,7 +11,16 @@ async function verifyProfile(root,base,name){
   const end=Date.now()+8000;
   for(;;)try{checkProfile(fixtureProfile(root),base,name);return;}catch(e){if(Date.now()>=end)throw e;await new Promise(r=>setTimeout(r,150));}
 }
-async function main(){
+function driverArguments(exe,url,mode,env,platform){
+  assert.ok(mode==='uia'||mode==='right-click','Unknown link-menu diagnostic mode');
+  if(mode==='uia')return [exe,url];
+  const valid={GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',GITHUB_REPOSITORY:'m1rak03/LiteRust',L22_RIGHT_CLICK_DIAGNOSTIC:'1',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/dot/0.22.0-navigation'};
+  assert.ok(platform==='win32'&&Object.entries(valid).every(([k,v])=>env[k]===v),'Right-click diagnostic requires explicit hosted Windows CI');
+  return [exe,url,'--owned-right-click'];
+}
+async function main(mode='uia'){
+  // The opt-in gates run before creating the ephemeral listener or candidate.
+  driverArguments('','',mode,process.env,process.platform);
   assert.equal(process.platform,'win32','Real interactive Windows/WebView2 required');
   assert.equal(process.argv.length,5,'Expected candidate EXE, recorded candidate SHA256, and independently built UIA driver');
   const exe=fs.realpathSync.native(process.argv[2]),sha=process.argv[3].toLowerCase(),driver=fs.realpathSync.native(process.argv[4]);
@@ -23,7 +32,7 @@ async function main(){
     f=await servePositive(nonce);
     const env={...process.env};for(const k of Object.keys(env))if(/^WEBVIEW2_|^LITERUST_|^LOCALAPPDATA$/i.test(k))delete env[k];
     env.LOCALAPPDATA=root;
-    child=spawn(driver,[exe,f.base+'replacement'],{env,stdio:['pipe','pipe','inherit'],windowsHide:true});
+    child=spawn(driver,driverArguments(exe,f.base+'replacement',mode,env,process.platform),{env,stdio:['pipe','pipe','inherit'],windowsHide:true});
     closed=once(child,'close');closed.catch(()=>{});child.stdin.on('error',()=>{}); // exit/ack sequence is checked below
     timer=setTimeout(()=>child.kill(),150000);
     rl=createInterface({input:child.stdout,crlfDelay:Infinity});
@@ -41,7 +50,7 @@ async function main(){
     }
     const [code,signal]=await closed;assert.equal(code,0,'real UIA driver did not complete');assert.equal(signal,null);assert.equal(phase,3,'incomplete native evidence');
     checkExact(f);checkProfile(fixtureProfile(root),f.base,title);
-    console.log('PASS: owned WebView2 menu/custom items A+B, ordered preview, durable group after clean exit, four exact requests. EXE SHA256 '+sha);
+    console.log((mode==='right-click'?'PASS (separate synthetic pointer diagnostic): ':'PASS: ')+'owned WebView2 menu/custom items A+B, ordered preview, durable group after clean exit, four exact requests. EXE SHA256 '+sha);
   }catch(error){
     // Counts of known local synthetic paths only: distinguish no navigation
     // from an inaccessible/hidden loaded document, without logging URLs.
@@ -55,3 +64,5 @@ async function main(){
   }
 }
 if(require.main===module)main().catch(e=>{console.error(e.message);process.exitCode=1;});
+
+module.exports={driverArguments,runRightClickDiagnostic:()=>main('right-click')};

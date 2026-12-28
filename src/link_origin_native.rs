@@ -139,6 +139,20 @@ impl Callbacks {
             .HasLinkUri(&mut link)
             .map_err(|_| Stage::UnreadableFlags)?;
         if !main.as_bool() {
+            // Observation only. In particular, equal page/frame URIs must
+            // never override WebView2's negative main-frame classification.
+            crate::link_menu_probe::observe_not_main(link.as_bool(), editable.as_bool(), || {
+                [
+                    history_runtime::read_native_string(256, |p| this.core.Source(p)),
+                    history_runtime::read_native_string(256, |p| target.PageUri(p)),
+                    history_runtime::read_native_string(256, |p| target.FrameUri(p)),
+                    if link.as_bool() {
+                        history_runtime::read_native_string(256, |p| target.LinkUri(p))
+                    } else {
+                        None
+                    },
+                ]
+            });
             return Err(Stage::NotMain);
         }
         if editable.as_bool() {

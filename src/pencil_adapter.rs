@@ -78,6 +78,9 @@ impl std::fmt::Debug for Event {
 pub struct FixturePermit {
     source: String,
     lock: std::sync::Weak<()>,
+    // Shared by the owning hosted fixture only. Survives adapter teardown;
+    // do not recreate a lease, repeat a native probe, or retain native data.
+    begin: Rc<Cell<(&'static str, &'static str)>>,
 }
 impl FixturePermit {
     pub fn admit(lock: &crate::profile::ProfileLock, source: &str) -> Option<Self> {
@@ -128,8 +131,38 @@ impl FixturePermit {
         }
         Some(Self {
             source: source.into(),
+            begin: Rc::new(Cell::new(("draw-begin-not-dispatched", "draw-awaiting"))),
             lock: std::sync::Arc::downgrade(lock.pencil_token()),
         })
+    }
+    fn stage(&self, stage: &'static str) {
+        let (_, cause) = self.begin.get();
+        if cause == "draw-awaiting" {
+            self.begin.set((stage, cause));
+        }
+    }
+    pub fn fixture_begin_trace(&self) -> (&'static str, &'static str) {
+        self.begin.get()
+    }
+    fn failed(&self, cause: &'static str) {
+        let (stage, old) = self.begin.get();
+        if stage != "draw-begin-not-dispatched" && old == "draw-awaiting" {
+            self.begin.set((stage, cause));
+        }
+    }
+    fn failed_host(&self, error: host::Error) {
+        self.failed(match error {
+            host::Error::Unavailable => "draw-host-unavailable",
+            host::Error::Busy => "draw-host-busy",
+            host::Error::Changed => "draw-host-changed",
+            host::Error::Invalid => "draw-host-invalid",
+            host::Error::Timeout => "draw-host-timeout",
+            host::Error::Exhausted => "draw-host-exhausted",
+            host::Error::Cleanup => "draw-host-cleanup",
+        });
+    }
+    pub fn fixture_begin_retired(&self) {
+        self.failed("draw-retired");
     }
     fn matches(&self, n: &NativeSnapshot) -> bool {
         self.lock.upgrade().is_some() && n.workspace == 0 && n.source == self.source
@@ -497,6 +530,11 @@ impl Adapter {
         self.host.deadline()
     }
     fn submit(&mut self, call: Call) -> Result<()> {
+        if let Some(f) = &self.fixture {
+            if let Some(stage) = self.host.fixture_begin_stage() {
+                f.stage(stage);
+            }
+        }
         self.transport.as_mut().ok_or(Error::Owner)?.submit(call)
     }
     fn live(&mut self, live: &Live<'_>) -> Result<()> {
@@ -508,6 +546,19 @@ impl Adapter {
             return Err(Error::Owner);
         }
         Ok(())
+    }
+    fn fixture_error(&self, e: Error) {
+        if let Some(f) = &self.fixture {
+            f.failed(match e {
+                Error::Disabled => "draw-disabled",
+                Error::Owner => "draw-owner-changed",
+                Error::Native => "draw-native-failed",
+                Error::State => "draw-state-refused",
+                Error::Storage => "draw-storage-unavailable",
+                Error::Cleanup => "draw-host-cleanup",
+                Error::UncertainSave => "draw-state-refused",
+            });
+        }
     }
     fn teardown(&mut self) {
         if let Some(r) = self.revoker.take() {
@@ -545,20 +596,30 @@ impl Adapter {
         self.teardown()
     }
     pub fn command(&mut self, command: Command, live: &Live<'_>) -> Result<Option<Ack>> {
+        if command.command == Action::Begin {
+            if let Some(f) = &self.fixture {
+                f.stage("draw-accept-command");
+            }
+        }
         // Guard before any host lease allocation, native call or store read.
         if !self.authorized() {
             return Err(Error::Disabled);
         }
         if !self.gate.current(self.availability_epoch) || live.checked() != Some(&self.ui_scope) {
+            self.fixture_error(Error::Owner);
             self.teardown();
             return Err(Error::Owner);
         }
         let action = match self.state.accept(command.clone()) {
             Ok(a) => a,
-            Err(_) => return self.state.refuse(&command).map(Some).ok_or(Error::State),
+            Err(_) => {
+                self.fixture_error(Error::State);
+                return self.state.refuse(&command).map(Some).ok_or(Error::State);
+            }
         };
         let result = self.command_inner(action, live);
-        if result.is_err() {
+        if let Err(e) = &result {
+            self.fixture_error(*e);
             self.teardown();
         }
         result
@@ -567,10 +628,18 @@ impl Adapter {
         let ack = |st: &mut State, c| st.complete(c).map(Some).map_err(|_| Error::State);
         match action {
             Action::Begin => {
+                if let Some(f) = &self.fixture {
+                    f.stage("draw-create-lease");
+                }
                 let n = live.checked().ok_or(Error::Owner)?;
                 let call = self
                     .host
                     .begin(n, Instant::now())
+                    .inspect_err(|e| {
+                        if let Some(f) = &self.fixture {
+                            f.failed_host(*e);
+                        }
+                    })
                     .map_err(|_| Error::Owner)?;
                 let epoch = call.ticket.epoch();
                 self.epoch = Some(epoch);
@@ -578,6 +647,9 @@ impl Adapter {
                     lease: self.host.revoker().ok_or(Error::Owner)?,
                     surface: Rc::new(RefCell::new(None)),
                 };
+                if let Some(f) = &self.fixture {
+                    f.stage("draw-bind-page-owner");
+                }
                 let page = self.page.0.upgrade().ok_or(Error::Owner)?;
                 {
                     let mut v = page.borrow_mut();
@@ -587,6 +659,9 @@ impl Adapter {
                     *v = Some(revoker.clone());
                 }
                 self.revoker = Some(revoker.clone());
+                if let Some(f) = &self.fixture {
+                    f.stage("draw-attach-receiver");
+                }
                 self.transport = Some(Transport::attach(
                     live.view,
                     revoker,
@@ -705,13 +780,19 @@ impl Adapter {
             if let Some(call) = self
                 .host
                 .poll(live.checked(), Instant::now())
+                .inspect_err(|e| {
+                    if let Some(f) = &self.fixture {
+                        f.failed_host(*e);
+                    }
+                })
                 .map_err(|_| Error::Owner)?
             {
                 self.submit(call)?
             }
             Ok(())
         })();
-        if result.is_err() {
+        if let Err(e) = &result {
+            self.fixture_error(*e);
             self.teardown();
         }
         result
@@ -729,7 +810,8 @@ impl Adapter {
             return Err(Error::Disabled);
         }
         let result = self.receive_inner(event, live, slot, observe);
-        if result.is_err() {
+        if let Err(e) = &result {
+            self.fixture_error(*e);
             self.teardown();
         }
         result
@@ -763,6 +845,11 @@ impl Adapter {
                 match self
                     .host
                     .reply(live.checked(), Instant::now(), ticket, response.as_deref())
+                    .inspect_err(|e| {
+                        if let Some(f) = &self.fixture {
+                            f.failed_host(*e);
+                        }
+                    })
                     .map_err(|_| Error::Owner)?
                 {
                     Progress::Ignored => Ok(None),
@@ -778,11 +865,17 @@ impl Adapter {
                         Ok(None)
                     }
                     Progress::Ready => {
+                        if let Some(f) = &self.fixture {
+                            f.stage("draw-confirm-lease");
+                        }
                         let owner = self
                             .host
                             .owner(live.checked(), Instant::now())
                             .ok_or(Error::Owner)?;
                         let viewport = owner.viewport;
+                        if let Some(f) = &self.fixture {
+                            f.stage("draw-open-draft");
+                        }
                         let slot = slot.ok_or(Error::Storage)?;
                         if self.fixture.as_ref().is_some_and(|p| !p.matches_slot(slot)) {
                             return Err(Error::Disabled);
@@ -796,6 +889,9 @@ impl Adapter {
                         let emit = self.events.clone();
                         let intentional = self.intentional_close.clone();
                         let epoch = ticket.epoch();
+                        if let Some(f) = &self.fixture {
+                            f.stage("draw-create-child");
+                        }
                         let s = Surface::open(
                             live.view,
                             Some(live.toolbar),
@@ -829,11 +925,18 @@ impl Adapter {
                         *r.surface.borrow_mut() = Some(s.revoker());
                         self.draft = Some(d);
                         self.surface = Some(s);
+                        if let Some(f) = &self.fixture {
+                            f.stage("draw-recheck-child-owner");
+                        }
                         self.live(live)?;
-                        self.state
+                        let ack = self
+                            .state
                             .complete(Completion::Began)
-                            .map(Some)
-                            .map_err(|_| Error::State)
+                            .map_err(|_| Error::State)?;
+                        if let Some(f) = &self.fixture {
+                            f.stage("draw-child-ready");
+                        }
+                        Ok(Some(ack))
                     }
                     Progress::SaveReady => {
                         if self.state.pending() != Some(Action::Save) || self.surface.is_some() {

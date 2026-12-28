@@ -35,3 +35,14 @@ fn repeated_polling_keeps_first_stage_order_and_terminal_reason() {
         ]
     );
 }
+
+#[test]
+fn real_timeout_reports_destination_native_categories_not_just_logical_stage() {
+    let fixture = include_str!("../src/navigation_workflow_test.rs");
+    let host = include_str!("../src/checkpoint_copy_host.rs");
+    let native = include_str!("../src/checkpoint_copy_focus_windows.rs");
+    assert!(fixture.contains("checkpoint_copy_host::fixture_report(w)"));
+    assert!(host.contains("monitor.report()"));
+    assert!(native.contains("first_blur=") && native.contains("first_deactivation="));
+    assert!(native.contains("consume="));
+}

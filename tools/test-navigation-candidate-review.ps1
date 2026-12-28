@@ -13,6 +13,7 @@ $upgrade=Join-Path $PSScriptRoot 'test-office-candidate-upgrade-windows.ps1'
 if (-not (Test-Path -LiteralPath $gate)) { throw 'Missing owner-bound visible review driver' }
 . (Import-FixtureFunction $gate 'Assert-MatchingReview')
 . (Import-FixtureFunction $gate 'Invoke-OneReviewedChoice')
+. (Import-FixtureFunction $gate 'Get-CandidateReviewRefusal')
 . (Import-FixtureFunction $upgrade 'Get-FixtureCloseOrdinal')
 # Lifecycle imports Read-Review as an isolated function. Keep the candidate
 # trace in the installer-only outer loop; no dependency on its top-level code.
@@ -42,6 +43,67 @@ Refuses {Invoke-OneReviewedChoice (State) 2 { throw 'Owner lost' } {param($s)$sc
 Refuses {Invoke-OneReviewedChoice (State) 1 {State} {param($s)$script:count++}}
 if ($count -ne 1) { throw 'Unexpected side effect on refusal' }
 'PASS: exact synthetic visit selection; one matching visible choice; mismatches and owner loss cannot invoke'
+
+# Exercise the exact production settling loop with synthetic samples only.
+# Both are enabled/focused; only the second has visible UIA bounds. A transient
+# first sample must not be treated as the final read, unlike the old loop.
+$driverAst=[Management.Automation.Language.Parser]::ParseFile($gate,[ref]$null,[ref]$null)
+$loops=@($driverAst.FindAll({param($node) $node -is [Management.Automation.Language.DoWhileStatementAst]},$true))
+if ($loops.Count -ne 1) { throw 'Expected one bounded candidate review settling loop' }
+$script:reads=0;$script:stages=@()
+function Read-Review { $script:reads++; $sample=State; $sample.visible=($script:reads -ge 2); return $sample }
+function Trace-CandidateReview($stage) { $script:stages+= $stage }
+$watch=[Diagnostics.Stopwatch]::StartNew()
+. ([scriptblock]::Create($loops[0].Extent.Text))
+if ($reads -ne 2 -or -not $s.visible -or $stages[-1] -cne 'actionable control sample') {
+    throw 'Enabled/focused but invisible initial sample prematurely ended read-only settling'
+}
+'PASS: actual bounded settling loop waits for visible as well as enabled/focused review, without dispatching input'
+
+# Both samples must still match each exact predicate. Test all fixed failure
+# names and the callback's stop point without any UIA objects.
+$script:steps=@();$script:syntheticInvokes=0
+$progress={param($stage) $script:steps+=$stage; 'synthetic output not a receipt'}
+$invoke={param($sample) $script:syntheticInvokes++}
+$emitted=@(Invoke-OneReviewedChoice (State) 2 {State} $invoke $progress)
+$allSteps=@('checking first review','reading second review','checking second review','checking unchanged identity')
+if ($emitted.Count -or ($steps -join ',') -cne ($allSteps -join ',') -or $syntheticInvokes -ne 1) {
+    throw 'Diagnostic callback altered normal one-use confirmation sequence'
+}
+$cases=@(
+    @{field='identity';value='';reason='identity'},
+    @{field='title';value='wrong title';reason='title'},
+    @{field='text';value='wrong inventory';reason='inventory'},
+    @{field='keep';value='wrong keep label';reason='buttons'},
+    @{field='close';value='wrong close label';reason='buttons'},
+    @{field='focused';value=$false;reason='focus'},
+    @{field='enabled';value=$false;reason='enabled'},
+    @{field='visible';value=$false;reason='visible'}
+)
+foreach ($case in $cases) {
+    $bad=State; $bad[$case.field]=$case.value
+    foreach ($phase in @('first','second')) {
+        $script:steps=@(); $failure=$null
+        try {
+            if ($phase -eq 'first') { Invoke-OneReviewedChoice $bad 2 {State} $invoke $progress }
+            else { Invoke-OneReviewedChoice (State) 2 {$bad} $invoke $progress }
+        } catch { $failure=Get-CandidateReviewRefusal $_.Exception.Message }
+        $expectedStage=if($phase -eq 'first'){$allSteps[0]}else{$allSteps[2]}
+        if ($failure -cne $case.reason -or $steps[-1] -cne $expectedStage) { throw 'Wrong exact mismatch category or refusal phase' }
+    }
+}
+$steps=@(); $failure=$null
+try { Invoke-OneReviewedChoice (State) 2 {State 'changed'} $invoke $progress } catch { $failure=Get-CandidateReviewRefusal $_.Exception.Message }
+if ($failure -cne 'identity-changed' -or $steps[-1] -cne $allSteps[3]) { throw 'Changed identity did not remain fatal' }
+$steps=@(); $failure=$null
+try { Invoke-OneReviewedChoice (State) 2 {throw 'Lost the original foreground candidate frame'} $invoke $progress } catch { $failure=Get-CandidateReviewRefusal $_.Exception.Message }
+if ($failure -cne 'owner' -or $steps[-1] -cne $allSteps[1] -or $syntheticInvokes -ne 1) { throw 'Lost owner must refuse before invoking' }
+foreach ($unknown in @('private-test.invalid','unexpected candidate review inventory','Unexpected candidate review inventory private-test.invalid')) {
+    if (Get-CandidateReviewRefusal $unknown) { throw 'Unknown exception content became a refusal label' }
+}
+'PASS: both exact visible samples, one invocation, all nine fixed refusal reasons and identity/owner loss preserved'
+
+
 
 # Actual child process transport on disposable synthetic stdout/stderr only.
 # Never launch the native UIA driver or send a close request from this fixture.
@@ -95,7 +157,23 @@ try {
     if ($failure -cne 'Owned candidate review helper exit=8; stage=unreported; see navigation-reviewed-close-driver.txt') {
         throw 'Unrecognized helper diagnostics were not kept private'
     }
-    'PASS: all 10 helper stages classified; only fixed last known stage/exit emitted for real failing children'
+    $callbackStages=@($allSteps | ForEach-Object { Get-OwnedReviewProgress ("candidate review: "+$_) })
+    if (($callbackStages -join ',') -cne 'first-check,second-read,second-check,identity-check' -or
+        @((@($known)+$callbackStages) | Sort-Object -Unique).Count -ne (@($known)+$callbackStages).Count) {
+        throw 'Shared confirmation callback missing a distinct fixed job-log category'
+    }
+    foreach ($reason in @('identity','title','inventory','buttons','focus','enabled','visible','identity-changed','owner')) {
+        if ((Get-OwnedReviewProgress ("candidate review: checking second review"+"`r`ncandidate review refusal: "+$reason)) -cne "second-check; refusal=$reason") {
+            throw 'Fixed refusal reason parser did not round-trip'
+        }
+    }
+    $bad=Synthetic-ReviewSpec "[Console]::Out.WriteLine('private-test.invalid'); [Console]::Error.WriteLine('candidate review: checking first review'); [Console]::Error.WriteLine('candidate review refusal: inventory'); [Console]::Error.WriteLine('candidate review refusal: private-test.invalid'); exit 18"
+    $failure=$null
+    try { Invoke-OwnedReviewHelper $bad $trace } catch { $failure=$_.Exception.Message }
+    if ($failure -cne 'Owned candidate review helper exit=18; stage=first-check; refusal=inventory; see navigation-reviewed-close-driver.txt') {
+        throw 'Helper mismatch diagnostics disclosed unknown content or lost the exact fixed category'
+    }
+    'PASS: exact allowlisted helper stages and nine refusal labels only; dynamic diagnostics remain private'
     $missing=Synthetic-ReviewSpec "[Console]::Error.WriteLine('synthetic no visible review'); exit 0"
     $failure=$null
     try { Invoke-OwnedReviewHelper $missing $trace } catch { $failure=$_.Exception.Message }

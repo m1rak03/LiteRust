@@ -1454,7 +1454,7 @@ impl Driver {
                     let _ = writeln!(
                         self.log,
                         "copy proof: {}",
-                        super::checkpoint_copy_host::fixture_report(w.len())
+                        super::checkpoint_copy_host::fixture_report(w)
                     );
                 }
                 let _ = writeln!(

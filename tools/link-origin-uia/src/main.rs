@@ -172,3 +172,159 @@ fn menu_timeout_distinguishes_lookup_visibility_without_upgrading_acceptance() {
     hidden.exact(true, true);
     assert_eq!(hidden.state(), "exact-label-offscreen");
 }
+
+// Explicit alternative diagnostic, never a fallback from a failed menu action.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuMode {
+    UiAutomation,
+    RightClick,
+}
+#[cfg(any(windows, test))]
+fn menu_mode(flag: Option<&str>) -> Option<MenuMode> {
+    match flag {
+        None => Some(MenuMode::UiAutomation),
+        Some("--owned-right-click") => Some(MenuMode::RightClick),
+        _ => None,
+    }
+}
+#[cfg(any(windows, test))]
+fn hosted_right_click(value: impl Fn(&str) -> Option<String>) -> bool {
+    [
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("RUNNER_OS", "Windows"),
+        ("GITHUB_REPOSITORY", "m1rak03/LiteRust"),
+        ("L22_RIGHT_CLICK_DIAGNOSTIC", "1"),
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/dot/0.22.0-navigation"),
+    ]
+    .iter()
+    .all(|(key, expected)| value(key).as_deref() == Some(*expected))
+}
+#[cfg(any(windows, test))]
+fn inside([x, y]: [i32; 2], [left, top, right, bottom]: [i32; 4]) -> bool {
+    left < x && x < right && top < y && y < bottom
+}
+#[test]
+fn right_click_requires_explicit_mode_and_hosted_disposable_runner() {
+    const VALID: [(&str, &str); 7] = [
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("RUNNER_OS", "Windows"),
+        ("GITHUB_REPOSITORY", "m1rak03/LiteRust"),
+        ("L22_RIGHT_CLICK_DIAGNOSTIC", "1"),
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/dot/0.22.0-navigation"),
+    ];
+    let allowed = |missing| {
+        hosted_right_click(|key| {
+            VALID
+                .iter()
+                .find(|(name, _)| *name == key && *name != missing)
+                .map(|(_, v)| v.to_string())
+        })
+    };
+    assert!(allowed(""));
+    for (key, _) in VALID {
+        assert!(!allowed(key));
+    }
+    for branch in [
+        "refs/heads/main",
+        "refs/heads/dot/else",
+        "refs/tags/v0.22.0",
+        "refs/heads/Dot/0.22.0-navigation",
+    ] {
+        assert!(!hosted_right_click(|key| {
+            if key == "GITHUB_REF" {
+                Some(branch.to_owned())
+            } else {
+                VALID
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, v)| v.to_string())
+            }
+        }));
+    }
+    assert_eq!(menu_mode(None), Some(MenuMode::UiAutomation));
+    assert_eq!(
+        menu_mode(Some("--owned-right-click")),
+        Some(MenuMode::RightClick)
+    );
+    for invalid in ["", "--right", "--physical", "--owned-right-click ", "--uia"] {
+        assert_eq!(menu_mode(Some(invalid)), None);
+    }
+}
+#[test]
+fn clickable_point_must_be_in_strict_interior_without_integer_overflow() {
+    assert!(inside([5, 5], [0, 0, 10, 10]));
+    for point in [[0, 5], [5, 0], [10, 5], [5, 10], [11, 11]] {
+        assert!(!inside(point, [0, 0, 10, 10]));
+    }
+    assert!(!inside([5, 5], [10, 10, 0, 0]));
+    assert!(inside([0, 0], [i32::MIN, i32::MIN, i32::MAX, i32::MAX]));
+}
+
+// The dispatch closure still requires the final native foreground/hit/cursor
+// guard. It is called at most once after two equal, successful observations.
+#[cfg(any(windows, test))]
+fn single_pointer_attempt<S: PartialEq>(
+    mut observe: impl FnMut() -> Result<S, Box<dyn std::error::Error>>,
+    place: impl FnOnce(&S) -> Result<(), Box<dyn std::error::Error>>,
+    guarded_send: impl FnOnce(&S) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let first = observe()?;
+    place(&first)?;
+    let next = observe()?;
+    if first != next {
+        return Err("link geometry or native hit changed after pointer placement".into());
+    }
+    guarded_send(&next)
+}
+#[test]
+fn pointer_protocol_never_dispatches_on_changed_or_failed_proof_and_never_retries() {
+    use std::cell::RefCell;
+    for case in 0..6 {
+        let trace = RefCell::new(Vec::new());
+        let mut observations = 0;
+        let result = single_pointer_attempt(
+            || {
+                observations += 1;
+                trace.borrow_mut().push("observe");
+                if (case == 1 && observations == 1) || (case == 2 && observations == 2) {
+                    return Err("observation failed".into());
+                }
+                Ok(if case == 3 && observations == 2 {
+                    42
+                } else {
+                    41
+                })
+            },
+            |_| {
+                trace.borrow_mut().push("place");
+                if case == 4 {
+                    Err("placement failed".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| {
+                trace.borrow_mut().push("send");
+                if case == 5 {
+                    Err("short dispatch".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        let expected = match case {
+            0 | 5 => vec!["observe", "place", "observe", "send"],
+            1 => vec!["observe"],
+            2 | 3 => vec!["observe", "place", "observe"],
+            4 => vec!["observe", "place"],
+            _ => unreachable!(),
+        };
+        assert_eq!(trace.into_inner(), expected);
+        assert_eq!(result.is_ok(), case == 0);
+    }
+}

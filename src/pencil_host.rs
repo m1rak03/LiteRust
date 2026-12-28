@@ -373,6 +373,23 @@ impl Host {
         self.lease = Some(lease);
         Ok(c)
     }
+    /// Read-only fixture diagnostic: never inspects callback payloads, creates a
+    /// lease, advances a flight, or supplies permission to draw.
+    pub fn fixture_begin_stage(&self) -> Option<&'static str> {
+        let flight = self.lease.as_ref()?.flight.as_ref()?;
+        if flight.intent != Intent::Begin {
+            return None;
+        }
+        Some(match flight.step {
+            Step::Root => "draw-cdp-root",
+            Step::World => "draw-cdp-world",
+            Step::Bind => "draw-cdp-binding",
+            Step::Install => "draw-cdp-observer",
+            Step::Metrics => "draw-cdp-metrics",
+            Step::Sample => "draw-cdp-sample",
+            Step::Verify => "draw-cdp-verify",
+        })
+    }
     pub fn revoker(&self) -> Option<Revoker> {
         self.lease.as_ref().map(|x| x.revoker.clone())
     }

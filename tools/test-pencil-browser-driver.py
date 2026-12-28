@@ -185,6 +185,41 @@ class Transport(unittest.TestCase):
             with self.assertRaises(RuntimeError) as result:
                 driver.Reports(root,Live()).step(r'PENCIL_BASELINE (\d+) (\d+) (\d+)',.08)
             self.assertNotIn('secret-key-123',str(result.exception))
+    def test_draw_stage_and_fault_are_independent_closed_categories_not_a_child(self):
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            for stage,cause in (('draw-cdp-sample','draw-host-invalid'),
+                                ('draw-create-child','draw-native-failed'),
+                                ('draw-begin-not-observed','draw-awaiting')):
+                log.write_text('pencil-draw-wait: '+stage+' '+cause+'\n')
+                report=driver.Reports(root,Live())
+                with self.assertRaisesRegex(RuntimeError,'deadline') as err:
+                    report.step(r'PENCIL_DRAW (\d+)',.06)
+                self.assertIn(stage+'/'+cause,str(err.exception))
+            for line in ('draw-cdp-sample http://private.invalid',
+                         'draw-awaiting draw-cdp-sample','draw-cdp-sample draw-sneaky-secret',
+                         'draw-cdp-sample draw-host-invalid extra'):
+                log.write_text('pencil-draw-wait: '+line+'\nPENCIL_DRAW 22\n')
+                with self.assertRaisesRegex(RuntimeError,'Invalid') as err:
+                    driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',.1)
+                self.assertNotIn('secret',str(err.exception))
+                self.assertNotIn('private.invalid',str(err.exception))
+    def test_draw_trace_covers_native_stages_and_cannot_authorize_input(self):
+        base=Path(__file__).resolve().parents[1]
+        sources=['src/navigation_workflow_test/pencil.rs','src/pencil_adapter.rs','src/pencil_host.rs']
+        import re
+        all_native=set(re.findall(r'"draw-([a-z][a-z-]+)"',''.join((base/f).read_text(encoding='utf-8') for f in sources)))
+        # draw-model-pending uses the original single-category wait channel.
+        self.assertFalse(driver.DRAW_STAGES & driver.DRAW_CAUSES)
+        self.assertEqual(all_native-{'model-pending'},driver.DRAW_STAGES | driver.DRAW_CAUSES)
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            log.write_text('pencil-draw-wait: draw-cdp-root draw-awaiting\n'
+                           'pencil-draw-wait: draw-cdp-observer draw-host-invalid\n'
+                           'FAIL protected private detail\n')
+            with self.assertRaisesRegex(RuntimeError,'draw-cdp-observer/draw-host-invalid') as err:
+                driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',1)
+            self.assertNotIn('private detail',str(err.exception))
     def test_receipts_exclusive_and_fixed_names(self):
         with tempfile.TemporaryDirectory() as root:
             driver.receipt(root,'baseline')

@@ -2,8 +2,13 @@
 //! Ordinary launches never arm it. No label, URL, PID, HWND or command ID is logged.
 use std::{
     path::Path,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        OnceLock,
+    },
 };
+// Only the validated loopback fixture prefix is retained. No visited URL is stored.
+static FIXTURE_BASE: OnceLock<String> = OnceLock::new();
 static REMAINING: AtomicU8 = AtomicU8::new(0);
 const MAX_NOTES: u8 = 24;
 fn fixture_args(args: &[String], root: &Path, tmp: &Path) -> bool {
@@ -51,11 +56,18 @@ fn fixture_args(args: &[String], root: &Path, tmp: &Path) -> bool {
         && root.read_dir().is_ok_and(|mut d| d.next().is_none())
 }
 pub(super) fn arm(args: &[String]) {
-    if args.last().is_some_and(|s| s == "--l22-menu-evidence") {
-        if let Some(root) = std::env::var_os("LOCALAPPDATA") {
-            if fixture_args(args, Path::new(&root), &std::env::temp_dir()) {
-                REMAINING.store(MAX_NOTES, Ordering::Relaxed);
-            }
+    if !args.last().is_some_and(|s| s == "--l22-menu-evidence") {
+        return;
+    }
+    let Some(root) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    if !fixture_args(args, Path::new(&root), &std::env::temp_dir()) {
+        return;
+    }
+    if let Some(base) = args[3].strip_suffix("replacement") {
+        if FIXTURE_BASE.set(base.to_owned()).is_ok() {
+            REMAINING.store(MAX_NOTES, Ordering::Relaxed);
         }
     }
 }
@@ -118,10 +130,112 @@ pub(super) fn note(stage: Stage) {
         crate::startup_trace::note(stage.line())
     }
 }
+// One extra budget slot per refused native callback. The caller provides only
+// WebView2 string getters; none run in an ordinary launch or when exhausted.
+// This report has no return value and cannot authorize a target.
+pub(super) fn observe_not_main(
+    has_link: bool,
+    editable: bool,
+    read: impl FnOnce() -> [Option<String>; 4],
+) {
+    let Some(base) = FIXTURE_BASE.get().filter(|_| take(&REMAINING)) else {
+        return;
+    };
+    let [core, page, frame, link] = read();
+    crate::startup_trace::note(&frame_detail(
+        base,
+        core.as_deref(),
+        page.as_deref(),
+        frame.as_deref(),
+        link.as_deref(),
+        has_link,
+        editable,
+    ));
+}
+fn route_kind(base: &str, value: Option<&str>) -> &'static str {
+    let Some(value) = value else {
+        return "unreadable";
+    };
+    match value {
+        "" => "empty",
+        "about:blank" => "blank",
+        _ => match value.strip_prefix(base) {
+            Some("replacement") => "replacement",
+            Some("popup") => "popup",
+            Some("a") => "a",
+            Some("b") => "b",
+            _ => "other",
+        },
+    }
+}
+fn frame_detail(
+    base: &str,
+    core: Option<&str>,
+    page: Option<&str>,
+    frame: Option<&str>,
+    link: Option<&str>,
+    has_link: bool,
+    editable: bool,
+) -> String {
+    format!(
+        "l22.menu/frame-state/core={}/page={}/frame={}/link={}/editable={}",
+        route_kind(base, core),
+        route_kind(base, page),
+        route_kind(base, frame),
+        if has_link {
+            route_kind(base, link)
+        } else {
+            "none"
+        },
+        if editable { "yes" } else { "no" }
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn nonmain_evidence_recognizes_only_exact_owned_routes() {
+        let base = "http://127.0.0.1:52176/0123456789abcdef0123456789abcdef/";
+        let source = format!("{base}replacement");
+        let a = format!("{base}a");
+        let b = format!("{base}b");
+        let popup = format!("{base}popup");
+        let evidence = |core, page, frame, link, has_link, editable| {
+            frame_detail(base, core, page, frame, link, has_link, editable)
+        };
+        assert_eq!(evidence(Some(&source), Some(&source), Some(&source), Some(&a), true, false),
+            "l22.menu/frame-state/core=replacement/page=replacement/frame=replacement/link=a/editable=no");
+        assert_eq!(
+            evidence(Some(&popup), Some(&b), None, None, false, true),
+            "l22.menu/frame-state/core=popup/page=b/frame=unreadable/link=none/editable=yes"
+        );
+        let other = format!("{a}?token=hidden");
+        assert_eq!(
+            evidence(
+                Some("https://else.invalid/"),
+                Some(&other),
+                Some("about:blank"),
+                None,
+                true,
+                false
+            ),
+            "l22.menu/frame-state/core=other/page=other/frame=blank/link=unreadable/editable=no"
+        );
+        assert_eq!(
+            route_kind(base, Some(&a.replacen("52176", "52177", 1))),
+            "other"
+        );
+        assert_eq!(route_kind(base, Some("")), "empty");
+        assert_eq!(
+            route_kind(base, Some(&a.replacen("01234", "abcd0", 1))),
+            "other"
+        );
+    }
+    #[test]
+    fn unarmed_probe_does_not_read_extra_com_properties() {
+        observe_not_main(true, false, || panic!("unarmed diagnostic read"));
+    }
     #[test]
     fn finite_diagnostics_never_resume_or_underflow() {
         let budget = AtomicU8::new(MAX_NOTES);

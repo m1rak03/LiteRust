@@ -7,6 +7,11 @@ const {summarizeStages,fixtureStages}=require('./link-origin-menu-evidence.cjs')
 function diagnosticChecks(){
   const parse=s=>summarizeStages(Buffer.from(s));
   assert.equal(parse('browser note: REDACTED\nl22.menu/armed\nl22.menu/installed\nl22.menu/not-link\n'),'armed,installed,not-link');
+  const detail='frame-state/core=replacement/page=replacement/frame=replacement/link=a/editable=no';
+  assert.equal(parse('l22.menu/'+detail+'\nl22.menu/not-main\n'),detail+',not-main');
+  for(const invalid of [detail+'/extra',detail.replace('link=a','link=http://secret.invalid'),detail.replace('page=replacement','page=none'),detail.replace('core=', 'page=')])
+    assert.equal(parse('l22.menu/'+invalid),'invalid-observation');
+  assert.equal(parse('l22.menu/'+detail.replace('link=a','link=none').replace('editable=no','editable=yes')),detail.replace('link=a','link=none').replace('editable=no','editable=yes'));
   assert.equal(parse('browser note only\n'),'no-observation');
   assert.equal(parse('l22.menu/untrusted-value\n'),'invalid-observation');
   assert.equal(parse('l22.menu/armed\n'.repeat(25)),'invalid-observation');

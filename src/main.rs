@@ -6477,7 +6477,7 @@ fn create_browser_with_fixture_toolbar(
     };
     #[cfg(windows)]
     let copy_focus = (!private_mode && checkpoint_copy_host::enabled())
-        .then(|| std::rc::Rc::new(checkpoint_copy_focus_windows::Monitor::default()));
+        .then(|| std::rc::Rc::new(checkpoint_copy_host::focus_monitor()));
     #[cfg(windows)]
     if !private_mode {
         windows_platform::install_window_request(&window, proxy.clone(), copy_focus.clone())?;

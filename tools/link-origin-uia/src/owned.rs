@@ -1,6 +1,9 @@
 //! Scoped black-box UI Automation client. Only a disposable descendant job and
 //! its verified foreground root/owned popup are eligible for input.
-use super::{can_reacquire, tab_body_id, ApiKind, MenuTrace};
+use super::{
+    can_reacquire, hosted_right_click, menu_mode, tab_body_id, ApiKind, MenuMode, MenuTrace,
+};
+mod right_click;
 use std::{
     env,
     error::Error,
@@ -500,12 +503,18 @@ impl Scope {
             false,
         )
     }
-    unsafe fn related(&self, name: &str, title: &str) -> R<()> {
+    unsafe fn related(&self, name: &str, title: &str, mode: MenuMode) -> R<()> {
         let e = phase(
             "related hyperlink lookup",
             self.wait(UIA_HyperlinkControlTypeId, &[name], "", false),
         )?;
-        phase("related hyperlink context menu", self.show(&e))?;
+        match mode {
+            MenuMode::UiAutomation => phase("related hyperlink context menu", self.show(&e))?,
+            MenuMode::RightClick => phase(
+                "owned pointer hyperlink context menu",
+                self.right_click(&e, name),
+            )?,
+        }
         let item = phase(
             "native custom menu lookup",
             self.wait(
@@ -626,9 +635,18 @@ fn handshake(out: &str, expected: &str) -> R<()> {
 pub unsafe fn run() -> R<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     ok(
-        args.len() == 2,
+        matches!(args.len(), 2 | 3),
         "expected verified EXE and local synthetic URL",
     )?;
+    let mode = menu_mode(args.get(2).map(|v| v.to_str().unwrap_or("")))
+        .ok_or("invalid diagnostic mode")?;
+    if mode == MenuMode::RightClick {
+        ok(
+            hosted_right_click(|key| env::var(key).ok()),
+            "right-click diagnostic requires explicit hosted Windows CI",
+        )?;
+        right_click::prepare_dpi()?;
+    }
     let exe = PathBuf::from(&args[0]).canonicalize()?;
     ok(
         exe.file_name().and_then(|v| v.to_str()) == Some("literust-browser.exe"),
@@ -683,10 +701,10 @@ pub unsafe fn run() -> R<()> {
     eprintln!("Observed owned popup tab; returning to source.");
     phase("source selection before A", scope.select_source())?;
     eprintln!("Awaiting Related A hyperlink in the returned source tab.");
-    phase("related A", scope.related("Related A", "L22 A"))?;
+    phase("related A", scope.related("Related A", "L22 A", mode))?;
     eprintln!("Observed related A tab; returning to source.");
     phase("source selection before B", scope.select_source())?;
-    phase("related B", scope.related("Related B", "L22 B"))?;
+    phase("related B", scope.related("Related B", "L22 B", mode))?;
     phase("first related preview", scope.preview())?;
     let cancel = scope.wait(UIA_ButtonControlTypeId, &[], "group-menu-close", false)?;
     scope.invoke(&cancel, false)?;

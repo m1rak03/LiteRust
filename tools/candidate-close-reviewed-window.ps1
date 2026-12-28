@@ -18,12 +18,33 @@ function Assert-MatchingReview($s,[int]$index) {
     if ($s.enabled -ne $true) { throw 'Candidate review buttons not enabled' }
     if ($s.visible -ne $true) { throw 'Candidate review not visible' }
 }
-function Invoke-OneReviewedChoice($first,[int]$index,[scriptblock]$reread,[scriptblock]$invoke) {
+function Invoke-OneReviewedChoice($first,[int]$index,[scriptblock]$reread,[scriptblock]$invoke,[scriptblock]$progress={}) {
+    # Optional non-input diagnostics. The lifecycle driver imports this
+    # function without the installer-specific callback.
+    [void](& $progress 'checking first review')
     Assert-MatchingReview $first $index
+    [void](& $progress 'reading second review')
     $last=& $reread
+    [void](& $progress 'checking second review')
     Assert-MatchingReview $last $index
+    [void](& $progress 'checking unchanged identity')
     if ($first.identity -cne $last.identity) { throw 'Window review or controls changed before confirmation' }
     & $invoke $last
+}
+function Get-CandidateReviewRefusal([string]$Message) {
+    # Map only exact fixed exceptions from the fixture predicates. A UIA
+    # provider error or arbitrary exception text never becomes a CI label.
+    switch -CaseSensitive -Exact ($Message) {
+        'No uniquely identified candidate window review' { return 'identity' }
+        'Unexpected candidate review title' { return 'title' }
+        'Unexpected candidate review inventory' { return 'inventory' }
+        'Unexpected candidate review buttons' { return 'buttons' }
+        'Candidate review Keep lacks focus' { return 'focus' }
+        'Candidate review buttons not enabled' { return 'enabled' }
+        'Candidate review not visible' { return 'visible' }
+        'Window review or controls changed before confirmation' { return 'identity-changed' }
+        'Lost the original foreground candidate frame' { return 'owner' }
+    }
 }
 $script:lastCandidateReviewStage=$null
 function Trace-CandidateReview([string]$Stage) {
@@ -127,17 +148,25 @@ $watch=[Diagnostics.Stopwatch]::StartNew()
 do {
     $s=Read-Review
     # A disabled Checking... prompt is not the final actionable review.
-    if ($s -and $s.enabled -and $s.focused) { Trace-CandidateReview 'actionable control sample'; break }
-    if ($s) { Trace-CandidateReview 'waiting for enabled focused review' }
+    if ($s -and $s.enabled -and $s.focused -and $s.visible) { Trace-CandidateReview 'actionable control sample'; break }
+    if ($s) { Trace-CandidateReview 'waiting for visible enabled focused review' }
     else { Trace-CandidateReview 'no complete review dialog/control sample' }
     Start-Sleep -Milliseconds 100
 } while ($watch.Elapsed.TotalSeconds -lt 8)
-Invoke-OneReviewedChoice $s $Ordinal { Read-Review } {
-    param($review)
-    $pattern=$review.target.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-    Assert-OwnedForeground
-    Trace-CandidateReview 'matching unchanged review and exact owner verified; invoking once'
-    $pattern.Invoke() # exactly once via the identified visible accessibility button
-    Trace-CandidateReview 'review Invoke returned'
+try {
+    Invoke-OneReviewedChoice $s $Ordinal { Read-Review } {
+        param($review)
+        Trace-CandidateReview 'reading Invoke pattern'
+        $pattern=$review.target.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        Trace-CandidateReview 'checking foreground before Invoke'
+        Assert-OwnedForeground
+        Trace-CandidateReview 'matching unchanged review and exact owner verified; invoking once'
+        $pattern.Invoke() # exactly once via the identified visible accessibility button
+        Trace-CandidateReview 'review Invoke returned'
+    } { param($stage) Trace-CandidateReview $stage }
+} catch {
+    $refusal=Get-CandidateReviewRefusal $_.Exception.Message
+    if ($refusal) { [Console]::Error.WriteLine("candidate review refusal: $refusal") }
+    throw
 }
 [Console]::Out.WriteLine('Confirmed one matching review on the owned installed candidate; process exit checked by caller.')

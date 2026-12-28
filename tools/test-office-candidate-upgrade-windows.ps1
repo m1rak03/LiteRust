@@ -189,6 +189,7 @@ function Get-OwnedReviewProgress([string]$Diagnostic) {
     # Only the exact fixed markers from our helper are eligible. Do not log
     # child output, exception text, URLs, window labels or executable paths.
     $stage = 'unreported'
+    $refusal = $null
     foreach ($line in ($Diagnostic -split '\r?\n')) {
         switch -CaseSensitive -Exact ($line) {
             'candidate review: child started' { $stage = 'started' }
@@ -197,12 +198,22 @@ function Get-OwnedReviewProgress([string]$Diagnostic) {
             'candidate review: exact foreground image verified; requesting close once' { $stage = 'image-verified' }
             'candidate review: close request dispatched once' { $stage = 'close-requested' }
             'candidate review: no complete review dialog/control sample' { $stage = 'no-controls' }
-            'candidate review: waiting for enabled focused review' { $stage = 'waiting-ready' }
+            'candidate review: waiting for visible enabled focused review' { $stage = 'waiting-ready' }
             'candidate review: actionable control sample' { $stage = 'actionable' }
+            'candidate review: checking first review' { $stage = 'first-check' }
+            'candidate review: reading second review' { $stage = 'second-read' }
+            'candidate review: checking second review' { $stage = 'second-check' }
+            'candidate review: checking unchanged identity' { $stage = 'identity-check' }
+            'candidate review: reading Invoke pattern' { $stage = 'pattern' }
+            'candidate review: checking foreground before Invoke' { $stage = 'foreground-check' }
             'candidate review: matching unchanged review and exact owner verified; invoking once' { $stage = 'before-invoke' }
             'candidate review: review Invoke returned' { $stage = 'invoke-returned' }
         }
+        if ($line -cmatch '^candidate review refusal: (identity|title|inventory|buttons|focus|enabled|visible|identity-changed|owner)$') {
+            $refusal = $Matches[1]
+        }
     }
+    if ($refusal) { return "$stage; refusal=$refusal" }
     return $stage
 }
 

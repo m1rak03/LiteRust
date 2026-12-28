@@ -5,11 +5,21 @@ use focus::Handoff;
 #[test]
 fn fresh_frame_can_pass_one_proven_toolbar_handoff_only() {
     let h = Handoff::default();
+    #[cfg(windows)]
+    assert_eq!(h.phase(), focus::Phase::Dormant);
     assert!(!h.consume(true, true));
     assert!(h.arm());
+    #[cfg(windows)]
+    assert_eq!(h.phase(), focus::Phase::Armed);
     h.native_blur(true); // exact foreground root -> exact toolbar child
+    #[cfg(windows)]
+    assert_eq!(h.phase(), focus::Phase::Credit);
     assert!(h.consume(true, true));
+    #[cfg(windows)]
+    assert_eq!(h.phase(), focus::Phase::Spent);
     assert!(!h.consume(true, true)); // no credit to reuse
+    #[cfg(windows)]
+    assert_eq!(h.phase(), focus::Phase::Revoked);
 }
 
 #[test]

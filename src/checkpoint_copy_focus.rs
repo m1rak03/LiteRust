@@ -2,8 +2,8 @@
 //! An observed deactivation cannot be repaired by later regaining foreground.
 use std::cell::Cell;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Phase {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Phase {
     #[default]
     Dormant,
     Armed,
@@ -14,6 +14,10 @@ enum Phase {
 #[derive(Default)]
 pub(crate) struct Handoff(Cell<Phase>);
 impl Handoff {
+    #[cfg(windows)]
+    pub(crate) fn phase(&self) -> Phase {
+        self.0.get()
+    }
     pub(crate) fn arm(&self) -> bool {
         if self.0.get() != Phase::Dormant {
             return false;

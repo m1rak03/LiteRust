@@ -112,6 +112,7 @@ pub(super) struct State {
     seen: Vec<Action>,
     reloads: usize,
     last_wait: Option<&'static str>,
+    draw_wait: Option<(&'static str, &'static str)>,
 }
 fn received(path: &Path, name: &str) -> Result<bool> {
     let root = path
@@ -222,7 +223,19 @@ impl State {
             }
             Step::Draw => {
                 let Some(child) = b.pencil_fixture_surface() else {
-                    return self.wait(log, "draw-child-unavailable");
+                    let (stage, cause) = match self.seen.as_slice() {
+                        [] => ("draw-begin-not-observed", "draw-awaiting"),
+                        [Action::Begin] => b
+                            .pencil_fixture_begin_trace()
+                            .ok_or("Missing owned pencil fixture trace")?,
+                        _ => return Err("Unexpected trusted command before native Draw".into()),
+                    };
+                    if self.draw_wait != Some((stage, cause)) {
+                        self.draw_wait = Some((stage, cause));
+                        writeln!(log, "pencil-draw-wait: {stage} {cause}")?;
+                        log.flush()?;
+                    }
+                    return Ok(false);
                 };
                 if !model.is_some_and(|m| m.mode == Mode::Drawing) {
                     return self.wait(log, "draw-model-pending");

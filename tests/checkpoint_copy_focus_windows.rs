@@ -86,3 +86,53 @@ fn explicit_native_deactivation_or_null_or_foreign_focus_is_final_after_regain()
         assert!(!m.arm(frame.0, toolbar.0));
     }
 }
+
+#[test]
+fn report_separates_before_attach_blur_from_armed_blur_and_keeps_first_denial() {
+    let frame = FixtureWindow::new(None);
+    let toolbar = FixtureWindow::new(Some(frame.0));
+    let other_child = FixtureWindow::new(Some(frame.0));
+    let m = Monitor::for_owned_fixture();
+    m.observe(frame.0, WM_KILLFOCUS, WPARAM(0));
+    assert!(m.arm(frame.0, toolbar.0));
+    m.observe(frame.0, WM_KILLFOCUS, WPARAM(other_child.0 .0 as usize));
+    m.observe(frame.0, WM_KILLFOCUS, WPARAM(toolbar.0 .0 as usize));
+    m.observe(frame.0, WM_ACTIVATEAPP, WPARAM(0));
+    assert!(!m.consume(frame.0, true));
+    assert!(!m.consume(frame.0, false));
+    let r = m.report().unwrap();
+    assert!(r.contains("before_arm=Some(KillFocus)"), "{r}");
+    assert!(r.contains("first_blur=Some((OtherOwnedChild,"), "{r}");
+    assert!(r.contains("first_deactivation=Some(AppInactive)"), "{r}");
+    assert!(r.contains("consume=Some((Revoked, NotForeground))"), "{r}");
+    assert!(m.revoked());
+}
+
+#[test]
+fn missing_post_arm_native_transition_is_not_handoff_credit() {
+    let frame = FixtureWindow::new(None);
+    let toolbar = FixtureWindow::new(Some(frame.0));
+    let m = Monitor::for_owned_fixture();
+    assert!(m.report().is_none());
+    assert!(m.arm(frame.0, toolbar.0));
+    assert!(!m.consume(frame.0, true));
+    // Late observations must not be mistaken for the cause of this denial.
+    m.observe(frame.0, WM_KILLFOCUS, WPARAM(toolbar.0 .0 as usize));
+    m.observe(frame.0, WM_ACTIVATEAPP, WPARAM(0));
+    let r = m.report().unwrap();
+    assert!(r.contains("first_blur=None"), "{r}");
+    assert!(r.contains("first_deactivation=None"), "{r}");
+    assert!(r.contains("consume=Some((Armed, NotForeground))"), "{r}");
+}
+
+#[test]
+fn ordinary_owner_has_authorization_checks_but_no_diagnostic_record() {
+    let frame = FixtureWindow::new(None);
+    let toolbar = FixtureWindow::new(Some(frame.0));
+    let m = Monitor::default();
+    assert!(m.arm(frame.0, toolbar.0));
+    m.observe(frame.0, WM_ACTIVATEAPP, WPARAM(0));
+    assert!(!m.consume(frame.0, true));
+    assert!(m.revoked());
+    assert!(m.report().is_none());
+}

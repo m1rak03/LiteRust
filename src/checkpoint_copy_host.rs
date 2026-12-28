@@ -18,19 +18,45 @@ static OWNED_FIXTURE: Probe = Probe::new();
 pub(super) fn enable_owned_fixture() {
     OWNED_FIXTURE.enable();
 }
+/// A future release gate can enable the authorization monitor, but never the
+/// extra ancestry sampling or categorical journal on a normal profile.
+#[cfg(windows)]
+pub(super) fn focus_monitor() -> super::checkpoint_copy_focus_windows::Monitor {
+    if OWNED_FIXTURE.enabled() {
+        super::checkpoint_copy_focus_windows::Monitor::for_owned_fixture()
+    } else {
+        Default::default()
+    }
+}
 pub(super) fn enabled() -> bool {
     cfg!(windows) && (RELEASE_ACTIVATION_VERIFIED || OWNED_FIXTURE.enabled())
 }
 /// Only called by the selected disposable acceptance fixture on failure.
 #[cfg(windows)]
-pub(super) fn fixture_report(window_count: usize) -> String {
-    let count = match window_count {
+pub(super) fn fixture_report(windows: &[Browser]) -> String {
+    let count = match windows.len() {
         0 => "none",
         1 => "source-only",
         2 => "source-and-peer",
         _ => "unexpected",
     };
-    format!("windows={count}; stages={:?}", OWNED_FIXTURE.stages())
+    // Never query other applications. Only an attached destination monitor can
+    // produce a report. Avoid ambiguous attribution with multiple peers.
+    let evidence = if windows.len() == 2 && OWNED_FIXTURE.enabled() {
+        windows[1]
+            .navigation_work
+            .copy
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.focus.as_ref().and_then(|monitor| monitor.report()))
+    } else {
+        None
+    };
+    format!(
+        "windows={count}; stages={:?}; native_focus={}",
+        OWNED_FIXTURE.stages(),
+        evidence.as_deref().unwrap_or("Unavailable")
+    )
 }
 fn origin() -> Instant {
     static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();

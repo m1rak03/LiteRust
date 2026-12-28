@@ -42,6 +42,9 @@ impl State {
     }
     fn retire(&mut self) {
         if let Some(mut adapter) = self.adapter.take() {
+            if let Some(f) = &self.fixture {
+                f.fixture_begin_retired();
+            }
             if adapter.revoker().is_some() {
                 self.blocked = true;
             }
@@ -332,6 +335,10 @@ impl Browser {
         let state = self.pencil_window.try_borrow().ok()?;
         state.fixture.as_ref()?;
         Some(state.fixture_acks.clone())
+    }
+    pub(super) fn pencil_fixture_begin_trace(&self) -> Option<(&'static str, &'static str)> {
+        let state = self.pencil_window.try_borrow().ok()?;
+        Some(state.fixture.as_ref()?.fixture_begin_trace())
     }
     pub(super) fn pencil_fixture_count(&self) -> Option<usize> {
         let state = self.pencil_window.try_borrow().ok()?;

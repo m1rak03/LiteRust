@@ -26,6 +26,13 @@ HTML=Path(__file__).with_name('pencil-browser-fixture.html').read_bytes()
 READINESS=frozenset(Path(__file__).with_name('pencil-readiness-categories.txt').read_text(encoding='ascii').splitlines())
 
 
+DRAW_STAGES=frozenset(("begin-not-observed begin-not-dispatched accept-command create-lease bind-page-owner "
+                       "attach-receiver cdp-root cdp-world cdp-binding cdp-observer cdp-metrics cdp-sample "
+                       "cdp-verify confirm-lease open-draft create-child recheck-child-owner child-ready").split())
+DRAW_CAUSES=frozenset(("awaiting host-unavailable host-busy host-changed host-invalid host-timeout "
+                       "host-exhausted host-cleanup disabled owner-changed native-failed state-refused "
+                       "storage-unavailable retired").split())
+
 BASELINE_POINTS=((92,112),(140,116),(202,154),(242,170))
 
 
@@ -116,6 +123,13 @@ class Reports:
                     line=lines[self.index]
                     if not line.endswith('\n'):break
                     self.index+=1;line=line.rstrip('\r\n')
+                    if line.startswith('pencil-draw-wait:'):
+                        m=re.fullmatch(r'pencil-draw-wait: draw-([a-z-]{1,40}) draw-([a-z-]{1,40})',line,re.ASCII)
+                        if not m or m[1] not in DRAW_STAGES or m[2] not in DRAW_CAUSES:
+                            raise RuntimeError('Invalid draw readiness category (raw record omitted)')
+                        self.readiness='draw-'+m[1]+'/draw-'+m[2]
+                        print('Pencil readiness: '+self.readiness,flush=True)
+                        continue
                     if line.startswith('pencil-wait:'):
                         category=re.fullmatch(r'pencil-wait: ([a-z][a-z0-9-]{0,63})',line,re.ASCII)
                         if not category or category.group(1) not in READINESS:raise RuntimeError('Invalid readiness category (raw record omitted)')

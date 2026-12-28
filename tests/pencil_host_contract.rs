@@ -476,3 +476,36 @@ fn native_admission_latch_expires_even_without_host_poll_and_never_rejuvenates()
     assert!(!direct.paint_current(t + Duration::from_millis(1)));
     assert!(h.owner(Some(&n), t + Duration::from_millis(1200)).is_none());
 }
+
+#[test]
+fn fixture_reports_exact_begin_step_not_a_permission_or_a_poll() {
+    let mut h = Host::default();
+    let n = native();
+    let t = Instant::now();
+    assert_eq!(h.fixture_begin_stage(), None);
+    let mut c = h.begin(&n, t).unwrap();
+    for (stage, payload) in [
+        ("draw-cdp-root", root()),
+        ("draw-cdp-world", json!({"executionContextId":17})),
+        ("draw-cdp-binding", json!({})),
+        (
+            "draw-cdp-observer",
+            json!({"result":{"type":"object","objectId":"object"}}),
+        ),
+        ("draw-cdp-metrics", metrics()),
+        ("draw-cdp-sample", sample(0, 100)),
+    ] {
+        assert_eq!(h.fixture_begin_stage(), Some(stage));
+        assert!(h.owner(Some(&n), t).is_none());
+        c = next(&mut h, &n, t, c, payload);
+    }
+    assert_eq!(h.fixture_begin_stage(), Some("draw-cdp-verify"));
+    assert!(matches!(
+        reply(&mut h, &n, t, c, root()),
+        Ok(Progress::Ready)
+    ));
+    assert_eq!(h.fixture_begin_stage(), None);
+    let t = t + Duration::from_millis(251);
+    assert!(h.poll(Some(&n), t).unwrap().is_some());
+    assert_eq!(h.fixture_begin_stage(), None);
+}
