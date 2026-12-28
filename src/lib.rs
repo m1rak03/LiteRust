@@ -56,3 +56,8 @@ pub mod office_image;
 pub mod office_capture;
 
 pub mod office_clean_export;
+
+pub mod history_page;
+pub mod history_tree;
+
+pub mod history_cursor;

@@ -1,0 +1,806 @@
+//! Disposable, native Browser acceptance test. No renderer-supplied history
+//! data, artificial load callbacks, OS-wide input or existing profile.
+use super::{
+    create_browser, dispatch_browser_event, Browser, UiCommand, WindowMessage, WindowOptions,
+};
+use literust_browser::{
+    local_profiles::Catalog,
+    storage::{BrowserData, HistoryEntry, PendingHistoryClear, Tab, HISTORY, NEW_TAB},
+};
+use std::{
+    cell::Cell,
+    env, fs,
+    io::Write,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tao::{
+    event::Event,
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::run_return::EventLoopExtRunReturn,
+};
+use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+use windows::core::HSTRING;
+use wry::{WebView, WebViewExtWindows};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Probe = Arc<Mutex<Option<String>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Home,
+    A,
+    BranchTitle,
+    B,
+    Back,
+    Forward,
+    BackAgain,
+    C,
+    Tree,
+    Press,
+    Release,
+    Selected,
+    D,
+    Held,
+    Late,
+    FreshD,
+    OverlapC,
+    OverlapSettled,
+    HashSeed,
+    Hash,
+    HashB,
+    HashC,
+}
+
+struct Fixture {
+    root: PathBuf,
+    phase: String,
+    nonce: String,
+    base: String,
+}
+impl Fixture {
+    fn read() -> Result<Self> {
+        let phase = env::var("LITERUST_HISTORY_TREE_PHASE")?;
+        let nonce = env::var("LITERUST_HISTORY_TREE_NONCE")?;
+        let port: u16 = env::var("LITERUST_HISTORY_TREE_PORT")?.parse()?;
+        if !matches!(
+            phase.as_str(),
+            "branch" | "clear" | "off" | "overlap" | "hash"
+        ) || port == 0
+            || nonce.len() != 32
+            || !nonce
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err("Invalid native history fixture configuration".into());
+        }
+        let root = PathBuf::from(
+            env::var_os("LITERUST_SESSION_TEST_ROOT").ok_or("Missing disposable root")?,
+        );
+        let parent = fs::canonicalize(
+            env::var_os("LITERUST_HISTORY_TREE_PARENT").ok_or("Missing fixture parent")?,
+        )?;
+        let base = root.parent().ok_or("Invalid phase root")?;
+        let name = base
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid base")?;
+        if !root.is_absolute()
+            || !name.starts_with("literust-history-tree-")
+            || root.file_name().and_then(|s| s.to_str()) != Some(phase.as_str())
+            || base.canonicalize()? != parent.join(name)
+            || root.canonicalize()? != parent.join(name).join(&phase)
+            || fs::canonicalize(
+                env::var_os("LOCALAPPDATA").ok_or("Missing isolated LOCALAPPDATA")?,
+            )? != root.canonicalize()?
+            || super::profile_root() != root.join("LiteRustBrowser")
+            || root.read_dir()?.next().is_some()
+            || env::vars_os().any(|(key, _)| {
+                key.to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("WEBVIEW2_")
+            })
+        {
+            return Err(
+                "Expected a fresh isolated history fixture; refusing to open any existing profile"
+                    .into(),
+            );
+        }
+        Ok(Self {
+            root,
+            phase,
+            base: format!("http://127.0.0.1:{port}/{nonce}/"),
+            nonce,
+        })
+    }
+    fn url(&self, page: &str) -> String {
+        format!("{}{page}", self.base)
+    }
+    fn go(&self, browser: &mut Browser, page: &str) {
+        browser.handle(UiCommand::Navigate {
+            value: self.url(page),
+        });
+    }
+    fn graph(&self, browser: &Browser, rows: &[(&str, u64, Option<u64>)]) -> Result<()> {
+        let nodes = browser.data.history_tree.nodes();
+        if nodes.len() != rows.len()
+            || !nodes.iter().zip(rows).all(|(n, (label, id, parent))| {
+                n.url == self.url(label) && n.id == *id && n.parent_id == *parent
+            })
+        {
+            return Err("Authoritative tree has unexpected visits, order, IDs or edges".into());
+        }
+        Ok(())
+    }
+}
+type Visits = Vec<(String, String, u64)>;
+fn list(data: &BrowserData) -> Visits {
+    data.history
+        .iter()
+        .map(|v| (v.url.clone(), v.title.clone(), v.visited_at))
+        .collect()
+}
+fn same_history(a: &BrowserData, b: &BrowserData) -> Result<()> {
+    if list(a) != list(b)
+        || serde_json::to_value(&a.history_tree)? != serde_json::to_value(&b.history_tree)?
+    {
+        return Err("Persisted/recovered visit list or tree (including allocator) changed".into());
+    }
+    Ok(())
+}
+// Exercise the production one-window snapshot and PendingHistoryClear writer,
+// not a raw JSON export. Read each file independently so a fallback cannot
+// mask damage to the primary. Also run the real loader's missing-primary path.
+fn persist_check(b: &Browser, cleared: bool, verify_backup: bool) -> Result<()> {
+    let path = super::profile_root().join("browser-data.json");
+    let data = super::window_snapshot(std::slice::from_ref(b), 0, &Default::default());
+    let ack = PendingHistoryClear {
+        visits: cleared,
+        downloads: false,
+    }
+    .save(&data, &path)?;
+    if ack.visits != cleared || ack.downloads {
+        return Err("Unexpected clear acknowledgement".into());
+    }
+    let read = |path: &std::path::Path| -> Result<BrowserData> {
+        let sealed = fs::read(path)?;
+        let payload = literust_browser::protected_data::open(&sealed)?;
+        if payload == sealed {
+            return Err("Expected protected Windows profile snapshot".into());
+        }
+        Ok(serde_json::from_slice::<BrowserData>(&payload)?.clean())
+    };
+    same_history(&data, &read(&path)?)?;
+    same_history(&data, &BrowserData::load(&path)?)?;
+    if verify_backup {
+        let backup = path.with_extension("json.bak");
+        same_history(&data, &read(&backup)?)?;
+        // No duplicate user files: the only input is this exact fixture's
+        // synthetic recovery snapshot. Keep the real primary untouched.
+        let recovery = super::profile_root().join("fixture-missing-primary.json");
+        fs::copy(backup, recovery.with_extension("json.bak"))?;
+        same_history(&data, &BrowserData::load(&recovery)?)?;
+    }
+    Ok(())
+}
+fn id_at(b: &Browser, url: &str) -> Option<u64> {
+    let p = b.pages.get(&b.active_id())?;
+    if p.loading || b.current_url() != url || !p.view.url().is_ok_and(|u| u == url) {
+        return None;
+    }
+    p.history.borrow().current_id()
+}
+fn poll_script(probe: &mut Option<Probe>, view: &WebView, script: &str) -> Result<Option<String>> {
+    if let Some(slot) = probe.as_ref() {
+        let value = slot.lock().map_err(|_| "DOM probe poisoned")?.take();
+        if value.is_some() {
+            *probe = None;
+        }
+        return Ok(value);
+    }
+    let slot = Arc::new(Mutex::new(None));
+    let output = slot.clone();
+    view.evaluate_script_with_callback(script, move |json| {
+        if let Ok(mut slot) = output.lock() {
+            *slot = Some(json);
+        }
+    })?;
+    *probe = Some(slot);
+    Ok(None)
+}
+// Controller-local CSS coordinates only. Each input waits for the previous
+// WebView2 CDP completion; no foreground window, SendInput or global cursor.
+fn mouse(view: &WebView, down: bool, pos: [f64; 2]) -> Result<Rc<Cell<Option<bool>>>> {
+    let result = Rc::new(Cell::new(None));
+    let output = result.clone();
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+        output.set(Some(status.is_ok()));
+        Ok(())
+    }));
+    let args = serde_json::json!({"type":if down {"mousePressed"} else {"mouseReleased"},
+        "x":pos[0],"y":pos[1],"button":"left","buttons":if down {1} else {0},"clickCount":1});
+    unsafe {
+        view.webview().CallDevToolsProtocolMethod(
+            &HSTRING::from("Input.dispatchMouseEvent"),
+            &HSTRING::from(args.to_string()),
+            &done,
+        )?;
+    }
+    Ok(result)
+}
+fn settings(b: &mut Browser, enabled: bool) -> Result<()> {
+    b.handle(serde_json::from_value(
+        serde_json::json!({"action":"set_browser_settings",
+        "value":{"history_enabled":enabled},"fields":["history_enabled"]}),
+    )?);
+    if b.data.browser_settings.history_enabled != enabled {
+        return Err("History toggle was not applied".into());
+    }
+    Ok(())
+}
+const HOME_READY: &str = "document.readyState==='complete' && !!document.getElementById('greeting') && !!document.getElementById('q')";
+const RENAME_A: &str = "(()=>{if(document.readyState!=='complete'||document.querySelector('main')?.textContent!=='a')return false;if(document.title==='A')document.title='A updated';return document.title==='A updated';})()";
+const C_READY: &str =
+    "document.readyState==='complete' && document.querySelector('main')?.textContent==='c'";
+// Store a marker in the existing A DOM and demand its presence at the
+// fragment destination. A coincidental fresh visit to A#section won't pass.
+const HASH_SEED: &str = "document.readyState==='complete' && document.querySelector('main')?.textContent==='a' && !!(document.querySelector('main').dataset.sameDocument='fixture')";
+const HASH_READY: &str = "document.readyState==='complete' && location.hash==='#section' && document.querySelector('main')?.dataset.sameDocument==='fixture'";
+const SLOW_READY: &str =
+    "document.readyState==='complete' && document.querySelector('main')?.textContent==='slow'";
+fn tree_probe(a: u64, b: u64, c: u64) -> String {
+    format!(
+        r#"(()=>{{
+if(document.readyState!=='complete'||!document.getElementById('history-tree-mode')) return null;
+const list=document.querySelector('#list').textContent;
+if(!list.includes('Legacy one')||!list.includes('Legacy two'))return null;
+const mode=document.getElementById('history-tree-mode');
+if(mode.getAttribute('aria-pressed')!=='true')mode.click();
+const mount=document.querySelector('#history-tree-mount'), card=mount.querySelector('[data-node-id="{b}"]');
+if(!mount.querySelector('[role=treeitem]'))return null;
+if(mount.querySelectorAll('[role=treeitem]').length!==3 ||
+ !mount.querySelector('path[data-child-id="{b}"][data-parent-id="{a}"]')||
+ !mount.querySelector('path[data-child-id="{c}"][data-parent-id="{a}"]')||!card)return 'wrong rendered graph';
+card.scrollIntoView({{block:'center',inline:'nearest'}});
+const r=card.querySelector('.ht-copy').getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+if(!card.contains(document.elementFromPoint(x,y)))return 'selected visit is not at the input coordinates';
+return [x,y];}})()"#
+    )
+}
+
+struct Harness<'a> {
+    fixture: &'a Fixture,
+    log: &'a mut fs::File,
+    stage: Stage,
+    a: u64,
+    b: u64,
+    c: u64,
+    probe: Option<Probe>,
+    input: Option<Rc<Cell<Option<bool>>>>,
+    pos: [f64; 2],
+    selected_tab: u64,
+    before_slow: Visits,
+    original_tab: u64,
+    original_generation: u64,
+}
+impl Harness<'_> {
+    fn title_is(&self, browser: &Browser, id: u64, label: &str, title: &str) -> bool {
+        let url = self.fixture.url(label);
+        browser
+            .data
+            .tabs
+            .get(browser.data.active)
+            .is_some_and(|tab| tab.url == url && tab.title == title)
+            && browser
+                .data
+                .history_tree
+                .nodes()
+                .iter()
+                .any(|node| node.id == id && node.url == url && node.title == title)
+    }
+    fn flat_title_is(&self, browser: &Browser, label: &str, title: &str) -> bool {
+        let url = self.fixture.url(label);
+        browser
+            .data
+            .history
+            .iter()
+            .rev()
+            .find(|row| row.url == url)
+            .is_some_and(|row| row.title == title)
+    }
+    fn check_appended_list(&self, browser: &Browser, labels: &[&str]) -> Result<()> {
+        let rows = list(&browser.data);
+        let Some((prefix, added)) = rows.split_at_checked(self.before_slow.len()) else {
+            return Err("History prefix was lost".into());
+        };
+        if prefix != self.before_slow
+            || added.len() != labels.len()
+            || !added
+                .iter()
+                .zip(labels)
+                .all(|(row, label)| row.0 == self.fixture.url(label) && row.2 != 0)
+        {
+            return Err("Unexpected history list after same-document navigation".into());
+        }
+        Ok(())
+    }
+    fn check_late_list(&self, b: &Browser, fresh: bool) -> Result<()> {
+        let rows = list(&b.data);
+        let expected: &[_] = if self.fixture.phase == "clear" {
+            &[]
+        } else {
+            &self.before_slow
+        };
+        let preceding = if fresh {
+            let Some((added, rest)) = rows.split_last() else {
+                return Err("Fresh visit missing".into());
+            };
+            if added.0 != self.fixture.url("d") || added.2 == 0 {
+                return Err("Latest visit is not D".into());
+            }
+            rest
+        } else {
+            &rows
+        };
+        if preceding != expected {
+            return Err("Visit list changed across clear/off boundary".into());
+        }
+        Ok(())
+    }
+    fn advance(&mut self, browser: &mut Browser) -> Result<bool> {
+        let tab = browser.active_id();
+        let Some(page) = browser.pages.get(&tab) else {
+            return Ok(false);
+        };
+        if self.original_tab != 0
+            && self.fixture.phase != "branch"
+            && (tab != self.original_tab || browser.data.tabs.len() != 1)
+        {
+            return Err("Same-tab recovery opened or switched tabs instead".into());
+        }
+        match self.stage {
+            Stage::Home if browser.current_url() == NEW_TAB && !page.loading => {
+                if poll_script(&mut self.probe, &page.view, HOME_READY)?.as_deref() != Some("true")
+                {
+                    return Ok(false);
+                }
+                self.fixture.graph(browser, &[])?;
+                self.original_tab = tab;
+                self.fixture.go(browser, "a");
+                self.stage = Stage::A;
+            }
+            Stage::A => {
+                let Some(id) = id_at(browser, &self.fixture.url("a")) else {
+                    return Ok(false);
+                };
+                self.a = id;
+                self.original_generation = page.generation;
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                if self.fixture.phase == "branch" {
+                    self.stage = Stage::BranchTitle;
+                } else {
+                    self.before_slow = list(&browser.data);
+                    let expected = ["old1", "old2", "a"].map(|name| self.fixture.url(name));
+                    if !self.before_slow.iter().map(|v| &v.0).eq(expected.iter()) {
+                        return Err(
+                            "Flat list baseline did not contain both legacy rows and A".into()
+                        );
+                    }
+                    // Ordinary first save creates the primary; the second
+                    // refreshes the recovery copy from that known snapshot.
+                    persist_check(browser, false, false)?;
+                    persist_check(browser, false, true)?;
+                    if self.fixture.phase == "hash" {
+                        self.stage = Stage::HashSeed;
+                    } else {
+                        self.fixture.go(browser, "slow");
+                        self.stage = Stage::Held;
+                    }
+                }
+            }
+            Stage::BranchTitle if id_at(browser, &self.fixture.url("a")) == Some(self.a) => {
+                // Only this exact owned A document can be renamed. The native
+                // TitleChanged observer, not test-written model rows, must
+                // update the current tab and the exact tree occurrence. A
+                // chronological row lacks that identity and keeps its title.
+                if poll_script(&mut self.probe, &page.view, RENAME_A)?.as_deref() != Some("true")
+                    || !self.title_is(browser, self.a, "a", "A updated")
+                {
+                    return Ok(false);
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                if !self.flat_title_is(browser, "a", "A") {
+                    return Err("Title event changed an unidentifiable chronological row".into());
+                }
+                self.fixture.go(browser, "b");
+                self.stage = Stage::B;
+            }
+            Stage::B => {
+                let Some(id) = id_at(browser, &self.fixture.url("b")) else {
+                    return Ok(false);
+                };
+                self.b = id;
+                self.fixture
+                    .graph(browser, &[("a", self.a, None), ("b", self.b, Some(self.a))])?;
+                if !self.title_is(browser, self.b, "b", "B")
+                    || !self.flat_title_is(browser, "b", "B")
+                {
+                    return Ok(false);
+                }
+                if !browser
+                    .data
+                    .history_tree
+                    .nodes()
+                    .iter()
+                    .any(|n| n.id == self.a && n.title == "A updated")
+                {
+                    return Err("B's title event changed the previous A node".into());
+                }
+                writeln!(
+                    self.log,
+                    "Native dynamic A title updated tab/exact graph node; legacy flat retained completion title; B retained its own title"
+                )?;
+                browser.handle(UiCommand::Back);
+                self.stage = Stage::Back;
+            }
+            Stage::Back | Stage::BackAgain
+                if id_at(browser, &self.fixture.url("a")) == Some(self.a) =>
+            {
+                self.fixture
+                    .graph(browser, &[("a", self.a, None), ("b", self.b, Some(self.a))])?;
+                if self.stage == Stage::Back {
+                    browser.handle(UiCommand::Forward);
+                    self.stage = Stage::Forward;
+                } else {
+                    self.fixture.go(browser, "redirect");
+                    self.stage = Stage::C;
+                }
+            }
+            Stage::Forward if id_at(browser, &self.fixture.url("b")) == Some(self.b) => {
+                self.fixture
+                    .graph(browser, &[("a", self.a, None), ("b", self.b, Some(self.a))])?;
+                browser.handle(UiCommand::Back);
+                self.stage = Stage::BackAgain;
+            }
+            Stage::C => {
+                let Some(id) = id_at(browser, &self.fixture.url("c")) else {
+                    return Ok(false);
+                };
+                self.c = id;
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, Some(self.a)),
+                        ("c", self.c, Some(self.a)),
+                    ],
+                )?;
+                writeln!(self.log,"Back/Forward retained original IDs; final redirected C and B are siblings under A")?;
+                browser.handle(UiCommand::ShowHistory);
+                self.selected_tab = browser.active_id();
+                self.stage = Stage::Tree;
+            }
+            Stage::Tree if browser.current_url() == HISTORY && !page.loading => {
+                let Some(json) = poll_script(
+                    &mut self.probe,
+                    &page.view,
+                    &tree_probe(self.a, self.b, self.c),
+                )?
+                else {
+                    return Ok(false);
+                };
+                if json == "null" {
+                    return Ok(false);
+                }
+                self.pos = serde_json::from_str(&json)
+                    .map_err(|_| format!("History document assertion: {json}"))?;
+                self.input = Some(mouse(&page.view, true, self.pos)?);
+                self.stage = Stage::Press;
+            }
+            Stage::Press | Stage::Release => {
+                let Some(done) = self.input.as_ref().and_then(|r| r.get()) else {
+                    return Ok(false);
+                };
+                if !done {
+                    return Err("WebView2 rejected the trusted pointer event".into());
+                }
+                if self.stage == Stage::Press {
+                    self.input = Some(mouse(&page.view, false, self.pos)?);
+                    self.stage = Stage::Release;
+                } else {
+                    self.stage = Stage::Selected;
+                }
+            }
+            Stage::Selected if id_at(browser, &self.fixture.url("b")) == Some(self.b) => {
+                if self.selected_tab != tab {
+                    return Err("Selected visit opened in an unrelated tab".into());
+                }
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, Some(self.a)),
+                        ("c", self.c, Some(self.a)),
+                    ],
+                )?;
+                self.fixture.go(browser, "d");
+                self.stage = Stage::D;
+            }
+            Stage::D => {
+                let Some(d) = id_at(browser, &self.fixture.url("d")) else {
+                    return Ok(false);
+                };
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, Some(self.a)),
+                        ("c", self.c, Some(self.a)),
+                        ("d", d, Some(self.b)),
+                    ],
+                )?;
+                writeln!(self.log,"Legacy entries stayed list-only; trusted tree selection reused B; next D is B's child")?;
+                persist_check(browser, false, false)?;
+                return Ok(true);
+            }
+            Stage::Held
+                if fs::read_to_string(self.fixture.root.join("received"))
+                    .ok()
+                    .as_ref()
+                    == Some(&self.fixture.nonce) =>
+            {
+                if self.fixture.phase == "overlap" {
+                    // Preserve the first slow controller during the overlapping
+                    // command. Its real pending request has reached the server.
+                    if page.generation != self.original_generation || !page.loading {
+                        return Err("No owned in-flight navigation at overlap boundary".into());
+                    }
+                    self.fixture.go(browser, "c");
+                    self.stage = Stage::OverlapC;
+                    return Ok(false);
+                }
+                if self.fixture.phase == "clear" {
+                    browser.handle(UiCommand::ClearHistory);
+                    self.fixture.graph(browser, &[])?;
+                } else {
+                    settings(browser, false)?;
+                    settings(browser, true)?;
+                    self.fixture.graph(browser, &[("a", self.a, None)])?;
+                }
+                self.check_late_list(browser, false)?;
+                persist_check(browser, self.fixture.phase == "clear", true)?;
+                fs::write(self.fixture.root.join("release"), &self.fixture.nonce)?;
+                self.stage = Stage::Late;
+            }
+            Stage::Late
+                if !page.loading
+                    && page.view.url().is_ok_and(|u| u == self.fixture.url("slow")) =>
+            {
+                if poll_script(&mut self.probe, &page.view, SLOW_READY)?.as_deref() != Some("true")
+                {
+                    return Ok(false);
+                }
+
+                self.check_late_list(browser, false)?;
+                if self.fixture.phase == "clear" {
+                    self.fixture.graph(browser, &[])?;
+                } else {
+                    self.fixture.graph(browser, &[("a", self.a, None)])?;
+                }
+                persist_check(browser, false, true)?;
+                // Positive control must use the existing tab. Creating another
+                // tab here would hide a permanently quarantined controller.
+                self.fixture.go(browser, "d");
+                self.stage = Stage::FreshD;
+            }
+            Stage::OverlapC
+                if browser.current_url() == self.fixture.url("c")
+                    && !page.loading
+                    && page.view.url().is_ok_and(|u| u == self.fixture.url("c")) =>
+            {
+                if poll_script(&mut self.probe, &page.view, C_READY)?.as_deref() != Some("true") {
+                    return Ok(false);
+                }
+                if page.generation != self.original_generation
+                    || page.history.borrow().current_id().is_some()
+                {
+                    return Err(
+                        "The overlapping destination was not the ambiguous original controller"
+                            .into(),
+                    );
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.check_late_list(browser, false)?;
+                // The fixture can either observe the browser cancelling the
+                // old HTTP response, or release it after C has truly loaded.
+                fs::write(self.fixture.root.join("release"), &self.fixture.nonce)?;
+                self.stage = Stage::OverlapSettled;
+            }
+            Stage::OverlapSettled
+                if fs::read_to_string(self.fixture.root.join("slow-settled"))
+                    .ok()
+                    .is_some_and(|marker| {
+                        marker == format!("{}:cancelled", self.fixture.nonce)
+                            || marker == format!("{}:sent", self.fixture.nonce)
+                    }) =>
+            {
+                if page.loading || !page.view.url().is_ok_and(|u| u == self.fixture.url("c")) {
+                    return Err("Superseded request overtook the verified C document".into());
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.check_late_list(browser, false)?;
+                self.fixture.go(browser, "d");
+                self.stage = Stage::FreshD;
+            }
+            Stage::HashSeed => {
+                if poll_script(&mut self.probe, &page.view, HASH_SEED)?.as_deref() != Some("true") {
+                    return Ok(false);
+                }
+                self.fixture.go(browser, "a#section");
+                self.stage = Stage::Hash;
+            }
+            Stage::Hash
+                if page
+                    .view
+                    .url()
+                    .is_ok_and(|u| u == self.fixture.url("a#section")) =>
+            {
+                if poll_script(&mut self.probe, &page.view, HASH_READY)?.as_deref() != Some("true")
+                {
+                    return Ok(false);
+                }
+                // Do not demand the Wry full-document loading event here.
+                // SourceChanged, not NavigationCompleted, establishes hash.
+                if page.history.borrow().current_id().is_some()
+                    || !page.history.borrow().can_end_loading_hint()
+                {
+                    return Ok(false);
+                }
+                if page.generation != self.original_generation {
+                    return Err("Hash replaced A's controller".into());
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.check_late_list(browser, false)?;
+                self.fixture.go(browser, "b");
+                self.stage = Stage::HashB;
+            }
+            Stage::HashB => {
+                let Some(b) = id_at(browser, &self.fixture.url("b")) else {
+                    return Ok(false);
+                };
+                self.b = b;
+                self.fixture
+                    .graph(browser, &[("a", self.a, None), ("b", b, None)])?;
+                self.check_appended_list(browser, &["b"])?;
+                self.fixture.go(browser, "c");
+                self.stage = Stage::HashC;
+            }
+            Stage::HashC => {
+                let Some(c) = id_at(browser, &self.fixture.url("c")) else {
+                    return Ok(false);
+                };
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, None),
+                        ("c", c, Some(self.b)),
+                    ],
+                )?;
+                self.check_appended_list(browser, &["b", "c"])?;
+                persist_check(browser, false, false)?;
+                writeln!(self.log,"A fragment retained its DOM; B restarted as root, C attached to B in the original tab")?;
+                return Ok(true);
+            }
+            Stage::FreshD => {
+                let Some(d) = id_at(browser, &self.fixture.url("d")) else {
+                    return Ok(false);
+                };
+                if d <= self.a {
+                    return Err("Stale ID was recycled after recording boundary".into());
+                }
+                self.check_late_list(browser, true)?;
+                persist_check(browser, false, false)?;
+                if self.fixture.phase == "clear" {
+                    self.fixture.graph(browser, &[("d", d, None)])?;
+                } else {
+                    self.fixture
+                        .graph(browser, &[("a", self.a, None), ("d", d, None)])?;
+                }
+                if self.fixture.phase == "overlap" {
+                    writeln!(self.log,"Slow request superseded by C; D recovered as root in original tab (controller rebound: {})",page.generation!=self.original_generation)?;
+                } else {
+                    writeln!(self.log,"Held HTTP document finished after recording boundary; same tab recorded new root D")?;
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+}
+pub(super) fn run() -> Result<()> {
+    let fixture = Fixture::read()?;
+    let mut log = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(fixture.root.join("results.log"))?;
+    let mut events = EventLoopBuilder::<WindowMessage>::with_user_event().build();
+    // Seed the existing flat format only; the test must never seed the graph.
+    let mut data = BrowserData {
+        tabs: vec![Tab::new()],
+        ..Default::default()
+    }
+    .clean();
+    data.account_prompt_seen = true;
+    for (label, title) in [("old1", "Legacy one"), ("old2", "Legacy two")] {
+        data.history.push(HistoryEntry {
+            url: fixture.url(label),
+            title: title.into(),
+            visited_at: 1,
+        });
+    }
+    let options = WindowOptions {
+        private_mode: false,
+        downloads: Default::default(),
+        local_profiles: Catalog::load(&super::app_root())?,
+        vpn_vault: Default::default(),
+        vpn_port: None,
+        vpn_running: false,
+        system_vpn_active: false,
+    };
+    let mut browser = create_browser(&events, &events.create_proxy(), data, options, None)?;
+    let start = Instant::now();
+    let mut runner = Harness {
+        fixture: &fixture,
+        log: &mut log,
+        stage: Stage::Home,
+        a: 0,
+        b: 0,
+        c: 0,
+        probe: None,
+        input: None,
+        pos: [0.; 2],
+        selected_tab: 0,
+        before_slow: Vec::new(),
+        original_tab: 0,
+        original_generation: 0,
+    };
+    let mut result: Result<()> = Err("Native fixture ended before all assertions".into());
+    events.run_return(|event, _, flow| {
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30));
+        let step = if start.elapsed() > Duration::from_secs(85) {
+            Err(format!("Timeout at {:?}", runner.stage).into())
+        } else {
+            match event {
+                Event::UserEvent(WindowMessage::Browser { window, event })
+                    if window == browser.window.id() =>
+                {
+                    dispatch_browser_event(&mut browser, event);
+                    Ok(false)
+                }
+                Event::UserEvent(_) => Err("Foreign window event in fixture".into()),
+                // Let the native UI thread drain its event batch before each action.
+                Event::MainEventsCleared if browser.ready => runner.advance(&mut browser),
+                _ => Ok(false),
+            }
+        };
+        match step {
+            Ok(false) => {}
+            Ok(true) => {
+                result = Ok(());
+                *flow = ControlFlow::Exit;
+            }
+            Err(e) => {
+                let _ = writeln!(runner.log, "FAIL {:?}: {e}", runner.stage);
+                result = Err(e);
+                *flow = ControlFlow::Exit;
+            }
+        }
+    });
+    result?;
+    writeln!(log, "PASS: {} verified", fixture.phase)?;
+    Ok(())
+}

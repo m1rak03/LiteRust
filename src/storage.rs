@@ -282,11 +282,14 @@ pub struct PendingHistoryClear {
 
 impl PendingHistoryClear {
     pub fn save(&mut self, data: &BrowserData, path: &Path) -> io::Result<Self> {
-        if self.visits || self.downloads {
-            data.save_after_history_clear(path)?;
-        } else {
-            data.save(path)?;
-        }
+        data.commit_snapshot(path, self.visits || self.downloads)?;
+        Ok(std::mem::take(self))
+    }
+
+    /// Install exactly the committed profile into the caller's assembled
+    /// multi-window snapshot. Share this Rc with live windows only on success.
+    pub fn save_fitted(&mut self, data: &mut BrowserData, path: &Path) -> io::Result<Self> {
+        data.profile = data.commit_snapshot(path, self.visits || self.downloads)?;
         Ok(std::mem::take(self))
     }
 }
@@ -689,6 +692,14 @@ pub struct ProfileData {
     pub bookmarks: Vec<Bookmark>,
     pub bookmark_folders: Vec<String>,
     pub history: Vec<HistoryEntry>,
+    /// Optional independent observed branches; decoding validates only this field.
+    /// A cleared tree keeps its issued IDs, but an untouched legacy profile need
+    /// not spend any additional space on a default value.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::history_tree::HistoryTree::is_pristine"
+    )]
+    pub history_tree: crate::history_tree::HistoryTree,
     pub downloads: Vec<DownloadEntry>,
     pub cosmetic_filter: bool,
     pub network_blocking: bool,
@@ -732,6 +743,7 @@ impl Default for ProfileData {
             bookmarks: vec![],
             bookmark_folders: vec![],
             history: vec![],
+            history_tree: Default::default(),
             downloads: vec![],
             cosmetic_filter: false,
             network_blocking: false,
@@ -888,7 +900,7 @@ impl BrowserData {
 
     /// Call with the profile lock held. Preserve a damaged primary before restoring it.
     pub fn recover(path: &Path) -> io::Result<Self> {
-        let (data, source) = Self::load_snapshot(path)?;
+        let (mut data, source) = Self::load_snapshot(path)?;
         if source == SnapshotSource::Backup {
             data.restore_backup(path)?;
         }
@@ -915,7 +927,7 @@ impl BrowserData {
         if source == SnapshotSource::Backup {
             data.restore_backup(path)?;
         } else if source != SnapshotSource::Current || resets_session {
-            data.save(path)?;
+            data.profile = data.commit_snapshot(path, false)?;
         }
         Ok(data)
     }
@@ -949,10 +961,12 @@ impl BrowserData {
         crate::profile::atomic_write(&backup, &protected)
     }
 
-    fn restore_backup(&self, path: &Path) -> io::Result<()> {
-        let bytes = self.protected_snapshot()?;
+    fn restore_backup(&mut self, path: &Path) -> io::Result<()> {
+        let (bytes, fitted) = self.fitted_snapshot()?;
         crate::profile::preserve_damaged(path)?;
-        crate::profile::atomic_write(path, &bytes)
+        crate::profile::atomic_write(path, &bytes)?;
+        self.profile = fitted;
+        Ok(())
     }
 
     fn load_snapshot(path: &Path) -> io::Result<(Self, SnapshotSource)> {
@@ -1103,19 +1117,10 @@ impl BrowserData {
         self
     }
 
+    /// Save a copy. Runtime callers use PendingHistoryClear::save_fitted to
+    /// reconcile any graph-only eviction with the live shared profile.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let encoded = self.protected_snapshot()?;
-        let backup = path.with_extension("json.bak");
-        if Self::backup_refresh_due(&backup) {
-            if let Ok((previous, _)) = Self::read_data(path) {
-                crate::profile::atomic_write(&backup, &previous.protected_snapshot()?)?;
-            }
-        }
-        crate::profile::atomic_write(path, &encoded)?;
-        Ok(())
+        self.commit_snapshot(path, false).map(drop)
     }
 
     /// Explicit history deletion must not be undone by automatic recovery.
@@ -1123,23 +1128,71 @@ impl BrowserData {
     /// writing the sanitized backup fails, report failure and leave the old
     /// primary intact. Explicit exports and migration archives are untouched.
     pub fn save_after_history_clear(&self, path: &Path) -> io::Result<()> {
+        self.commit_snapshot(path, true).map(drop)
+    }
+
+    fn commit_snapshot(&self, path: &Path, clear: bool) -> io::Result<std::rc::Rc<ProfileData>> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let encoded = self.protected_snapshot()?;
-        crate::profile::atomic_write(&path.with_extension("json.bak"), &encoded)?;
-        crate::profile::atomic_write(path, &encoded)
+        let (encoded, fitted) = self.fitted_snapshot()?;
+        let backup = path.with_extension("json.bak");
+        if clear {
+            crate::profile::atomic_write(&backup, &encoded)?;
+        } else if Self::backup_refresh_due(&backup) {
+            if let Ok((previous, _)) = Self::read_data(path) {
+                crate::profile::atomic_write(&backup, &previous.protected_snapshot()?)?;
+            }
+        }
+        crate::profile::atomic_write(path, &encoded)?;
+        Ok(fitted)
+    }
+
+    fn fitted_snapshot(&self) -> io::Result<(Vec<u8>, std::rc::Rc<ProfileData>)> {
+        let limit = MAX_BROWSER_DATA_BYTES as usize;
+        let mut fitted: Option<Self> = None;
+        for attempt in 0..=3 {
+            let current = fitted.as_ref().unwrap_or(self);
+            let encoded = serde_json::to_vec(current).map_err(io::Error::other)?;
+            let (overflow, error) = if encoded.len() > limit {
+                (
+                    encoded.len() - limit,
+                    io::Error::new(io::ErrorKind::InvalidData, "browser state is too large"),
+                )
+            } else {
+                match crate::protected_data::seal_with_size(&encoded)? {
+                    Ok(sealed) => return Ok((sealed, current.profile.clone())),
+                    Err(size) => (
+                        size - limit,
+                        io::Error::other("Encrypted metadata exceeds profile size limit"),
+                    ),
+                }
+            };
+
+            // A profile with only the ID high-water mark and no nodes cannot
+            // shed more graph bytes. Never trim bookmarks, visits, or other data.
+            if current.history_tree.nodes().is_empty() {
+                return Err(error);
+            }
+            let tree_size = serde_json::to_vec(&current.history_tree)
+                .map_err(io::Error::other)?
+                .len();
+            let next = fitted.get_or_insert_with(|| self.clone());
+            // The exact graph JSON calculation normally needs at most one
+            // correction per raw/sealed size gate. Bound repeated full-profile
+            // serialization and DPAPI operations even if overhead varies.
+            if attempt >= 2 {
+                next.history_tree.clear();
+            } else {
+                next.history_tree
+                    .fit_encoded_size(tree_size.saturating_sub(overflow))?;
+            }
+        }
+        unreachable!("fitting either commits or removes every graph node")
     }
 
     fn protected_snapshot(&self) -> io::Result<Vec<u8>> {
-        let encoded = serde_json::to_vec(self).map_err(io::Error::other)?;
-        if encoded.len() as u64 > MAX_BROWSER_DATA_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "browser state is too large",
-            ));
-        }
-        crate::protected_data::seal(&encoded)
+        self.fitted_snapshot().map(|(bytes, _)| bytes)
     }
 
     /// Create a new account-bound backup of LiteRust metadata.
@@ -1315,6 +1368,7 @@ impl BrowserData {
     /// Keep open tabs, their current addresses, bookmarks, downloads and site data.
     pub fn clear_history(&mut self) {
         self.history.clear();
+        self.history_tree.clear();
         self.workspaces.clear_navigation_history();
         self.clear_window_history();
     }
@@ -1335,6 +1389,28 @@ impl BrowserData {
             }
         }
     }
+    /// Caller owns native-document/callback correlation; do not infer edges
+    /// from the neighboring flat history entries or from matching URLs.
+    pub fn record_tree_visit(
+        &mut self,
+        private_mode: bool,
+        parent: Option<u64>,
+        url: &str,
+        title: &str,
+    ) -> Option<u64> {
+        if private_mode || !self.browser_settings.history_enabled {
+            return None;
+        }
+        self.history_tree.record(parent, url, title, now())
+    }
+
+    pub fn update_tree_title(&mut self, private_mode: bool, id: u64, title: &str) -> bool {
+        if private_mode || !self.browser_settings.history_enabled {
+            return false;
+        }
+        self.history_tree.update_title(id, title)
+    }
+
     pub fn record_visit(&mut self, url: &str, title: &str) {
         if !self.browser_settings.history_enabled {
             return;
@@ -2664,4 +2740,372 @@ mod new_preferences_tests {
         assert!(copy.account_prompt_seen && copy.account_prompt_always);
         assert_eq!(copy.notebook, data.notebook);
     }
+}
+
+#[cfg(test)]
+mod history_tree_in_profile {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn rows() -> Value {
+        json!({
+            "high_water":23,
+            "nodes":[
+                {"id":18,"parent_id":null,"url":"https://branch.example/a","title":"First","visited_at":51},
+                {"id":23,"parent_id":18,"url":"https://branch.example/b","title":"Second","visited_at":52}
+            ]
+        })
+    }
+
+    fn graph(data: &BrowserData) -> Value {
+        serde_json::to_value(data).unwrap()["history_tree"].clone()
+    }
+
+    fn marker_profile(tree: Option<Value>) -> BrowserData {
+        let mut fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/profile-v0.19.0.json")).unwrap();
+        fixture["history"] = json!([
+            {"url":"https://list.example/1","title":"Chronology 1","visited_at":11},
+            {"url":"https://list.example/2","title":"Chronology 2","visited_at":12}
+        ]);
+        if let Some(tree) = tree {
+            fixture["history_tree"] = tree;
+        }
+        serde_json::from_value(fixture).unwrap()
+    }
+
+    #[test]
+    fn legacy_chronology_is_independent_and_roundtrips_without_inventing_edges() {
+        let old = marker_profile(None).clean();
+        let before = serde_json::to_value(&old).unwrap();
+        assert_eq!(before["history"].as_array().unwrap().len(), 2);
+        assert_eq!(before["history"][0]["title"], "Chronology 1");
+        assert_eq!(before["history"][1]["visited_at"], 12);
+        assert!(
+            before.get("history_tree").is_none(),
+            "leave untouched legacy profiles uninflated"
+        );
+        assert_eq!(old.browser_settings.zoom_percent, 125);
+        assert_eq!(old.bookmarks[0].title, "0.19.0 fixture");
+        let parsed = marker_profile(Some(rows())).clean();
+        let saved = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(saved["history"], before["history"]);
+        assert_eq!(
+            saved["history_tree"],
+            rows(),
+            "keep known edges, not a reconstruction of chronology"
+        );
+        let restored: BrowserData = serde_json::from_value(saved).unwrap();
+        assert_eq!(graph(&restored), rows());
+    }
+
+    #[test]
+    fn clearing_shared_profile_and_recovery_keeps_high_water_not_old_nodes() {
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("browser-data.json");
+        let backup = path.with_extension("json.bak");
+        let mut data = marker_profile(Some(rows())).clean();
+        let old_peer = data.clone();
+        data.save(&path).unwrap();
+        data.save(&path).unwrap();
+        data.clear_history();
+        let mut pending = PendingHistoryClear {
+            visits: true,
+            ..Default::default()
+        };
+        assert!(pending.save(&data, &path).unwrap().visits);
+        assert!(!pending.visits);
+        // Snapshot of another window before replacing its old Rc.
+        assert_eq!(graph(&old_peer), rows());
+        let mut peer = old_peer;
+        peer.profile = data.profile.clone();
+        peer.clear_window_history();
+        assert!(std::rc::Rc::ptr_eq(&peer.profile, &data.profile));
+        for file in [&path, &backup] {
+            let saved = BrowserData::read_data(file).unwrap().0;
+            assert!(saved.history.is_empty());
+            assert_eq!(graph(&saved), json!({"high_water":23,"nodes":[]}));
+            assert_eq!(saved.bookmarks[0].title, "0.19.0 fixture");
+        }
+        fs::write(&path, b"damaged fixture").unwrap();
+        let recovered = BrowserData::recover(&path).unwrap();
+        assert_eq!(graph(&recovered), graph(&peer));
+        assert!(recovered.history.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_optional_graph_never_rolls_back_current_profile_to_older_backup() {
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("browser-data.json");
+        let backup = path.with_extension("json.bak");
+        let current = marker_profile(None).clean();
+        // Simulate the actual sealed wire input, *before* typed deserialization.
+        let mut obsolete = current.clone();
+        obsolete.bookmarks[0].title = "obsolete backup sentinel".into();
+        fs::write(&backup, obsolete.protected_snapshot().unwrap()).unwrap();
+        for damaged in [
+            Value::Null,
+            json!("bad shape"),
+            json!({
+                "high_water":23, "nodes":[rows()["nodes"][0].clone(), {"id":23,"url":false}]
+            }),
+        ] {
+            let partially_readable = damaged.is_object();
+            let mut object = serde_json::to_value(&current).unwrap();
+            object["history_tree"] = damaged;
+            fs::write(
+                &path,
+                crate::protected_data::seal(&serde_json::to_vec(&object).unwrap()).unwrap(),
+            )
+            .unwrap();
+            let saved = BrowserData::load(&path).unwrap();
+            assert_eq!(saved.bookmarks[0].title, "0.19.0 fixture");
+            assert_eq!(saved.browser_settings.zoom_percent, 125);
+            assert_eq!(saved.history[1].visited_at, 12);
+            let surviving = graph(&saved);
+            assert_eq!(
+                surviving["nodes"].as_array().unwrap().len(),
+                usize::from(partially_readable)
+            );
+            if partially_readable {
+                assert_eq!(surviving["nodes"][0]["id"], 18);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disabled_or_private_callbacks_cannot_mutate_history_tree() {
+        let mut data = marker_profile(None).clean();
+        let chronology = serde_json::to_value(&data.history).unwrap();
+        let first = data
+            .record_tree_visit(false, None, "https://branch.example/a", "first")
+            .unwrap();
+        let live = data
+            .record_tree_visit(false, Some(first), "https://branch.example/b", "second")
+            .unwrap();
+        assert!(data.update_tree_title(false, first, "updated"));
+        let original = graph(&data);
+        for (history_enabled, private) in [(true, true), (false, false), (false, true)] {
+            data.browser_settings.history_enabled = history_enabled;
+            assert!(data
+                .record_tree_visit(private, Some(live), "https://unrecorded.example/", "no")
+                .is_none());
+            assert!(!data.update_tree_title(private, first, "no"));
+            assert_eq!(graph(&data), original);
+        }
+        assert_eq!(serde_json::to_value(&data.history).unwrap(), chronology);
+        data.clear_history();
+        let mut reopened: BrowserData =
+            serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+        reopened.browser_settings.history_enabled = true;
+        let new = reopened
+            .record_tree_visit(false, None, "https://fresh.example/", "new")
+            .unwrap();
+        assert!(new > live);
+        assert!(!reopened.update_tree_title(false, first, "stale"));
+        assert_eq!(reopened.history_tree.nodes()[0].parent_id, None);
+    }
+
+    #[test]
+    fn outer_limit_prunes_oldest_history_only_to_fit_exact_snapshot() {
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("browser-data.json");
+        let backup = path.with_extension("json.bak");
+        let mut old = marker_profile(None).clean();
+        let base_size = serde_json::to_vec(&old).unwrap().len();
+        let limit = MAX_BROWSER_DATA_BYTES as usize;
+        old.background = "x".repeat(limit - base_size - 8192);
+        assert_eq!(serde_json::to_vec(&old).unwrap().len(), limit - 8192);
+        old.save(&path).unwrap();
+        old.save(&path).unwrap();
+        let original_primary = fs::read(&path).unwrap();
+        let original_backup = fs::read(&backup).unwrap();
+        assert!(original_primary.len() <= limit && original_backup.len() <= limit);
+        let mut object = serde_json::to_value(&old).unwrap();
+        let url = format!("https://branch.example/{}", "x".repeat(6200));
+        let mut tree = rows();
+        for n in tree["nodes"].as_array_mut().unwrap() {
+            n["url"] = Value::String(url.clone());
+        }
+        assert!(serde_json::to_vec(&tree).unwrap().len() < 512 * 1024);
+        object["history_tree"] = tree;
+        let mut candidate: BrowserData = serde_json::from_value(object).unwrap();
+        candidate.toggle_bookmark("https://new-bookmark.example/", "new bookmark");
+        candidate.record_visit("https://new-history.example/", "new visit");
+        let unchanged = serde_json::to_value(&candidate).unwrap();
+        let old_peer = candidate.profile.clone();
+        let mut pending = PendingHistoryClear::default();
+        pending
+            .save_fitted(&mut candidate, &path)
+            .expect("prune only the oldest graph node and save unrelated edits");
+        assert!(!std::rc::Rc::ptr_eq(&candidate.profile, &old_peer));
+        assert_eq!(old_peer.history_tree.nodes().len(), 2);
+        let fitted = BrowserData::load(&path).unwrap();
+        assert_eq!(graph(&candidate), graph(&fitted));
+        let fitted_profile = candidate.profile.clone();
+        pending.save_fitted(&mut candidate, &path).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&candidate.profile, &fitted_profile));
+        let stored = serde_json::to_value(&fitted).unwrap();
+        assert_eq!(stored["history_tree"]["high_water"], 23);
+        assert_eq!(stored["history_tree"]["nodes"][0]["id"], 23);
+        assert_eq!(stored["history_tree"]["nodes"][0]["parent_id"], Value::Null);
+        assert_eq!(stored["history_tree"]["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(stored["history"], unchanged["history"]);
+        assert_eq!(stored["bookmarks"], unchanged["bookmarks"]);
+        assert_eq!(stored["background"], unchanged["background"]);
+        assert_eq!(fs::read(&backup).unwrap(), original_backup);
+        assert!(fs::read(&path).unwrap().len() <= limit);
+        candidate.background.push_str(&"x".repeat(16_384));
+        let primary_after_success = fs::read(&path).unwrap();
+        assert_eq!(
+            candidate.save(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(&path).unwrap(), primary_after_success);
+        assert_eq!(fs::read(&backup).unwrap(), original_backup);
+        candidate.background.truncate(old.background.len());
+        candidate.clear_history();
+        candidate.save_after_history_clear(&path).unwrap();
+        let roundtrip = BrowserData::load(&path).unwrap();
+        assert_eq!(roundtrip.background, old.background);
+        assert_eq!(roundtrip.bookmarks[0].title, "0.19.0 fixture");
+        assert_eq!(graph(&roundtrip), json!({"high_water":23,"nodes":[]}));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn fitted_clear_preserves_pending_and_live_graph_on_both_write_failures() {
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("browser-data.json");
+        let backup = path.with_extension("json.bak");
+        let mut candidate = marker_profile(Some(rows())).clean();
+        candidate.save(&path).unwrap();
+        let primary_before = fs::read(&path).unwrap();
+        let old_rc = candidate.profile.clone();
+        candidate.background = "x".repeat(
+            MAX_BROWSER_DATA_BYTES as usize - serde_json::to_vec(&candidate).unwrap().len() + 8,
+        );
+        let live = candidate.profile.clone();
+        // A standalone graph is small enough. Its two long URLs alone cause
+        // the complete snapshot to overflow; reclaim at least one on commit.
+        let mut object = serde_json::to_value(&candidate).unwrap();
+        for item in object["history_tree"]["nodes"].as_array_mut().unwrap() {
+            item["url"] = Value::String(format!("https://branch.example/{}", "z".repeat(6200)));
+        }
+        // Leave enough room for exactly one node + sealed overhead, not two.
+        object["background"] = Value::String("x".repeat(candidate.background.len() - 8192));
+        candidate = serde_json::from_value(object).unwrap();
+        let proposed = candidate.profile.clone();
+        let mut pending = PendingHistoryClear {
+            downloads: true,
+            ..Default::default()
+        };
+        fs::create_dir(&backup).unwrap();
+        assert!(pending.save_fitted(&mut candidate, &path).is_err());
+        assert!(pending.downloads);
+        assert!(std::rc::Rc::ptr_eq(&candidate.profile, &proposed));
+        assert_eq!(fs::read(&path).unwrap(), primary_before);
+        fs::remove_dir(&backup).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(pending.save_fitted(&mut candidate, &path).is_err());
+        assert!(pending.downloads);
+        assert!(std::rc::Rc::ptr_eq(&candidate.profile, &proposed));
+        assert_eq!(
+            BrowserData::read_data(&backup)
+                .unwrap()
+                .0
+                .history_tree
+                .nodes()
+                .len(),
+            1
+        );
+        fs::remove_dir(&path).unwrap();
+        assert!(
+            pending
+                .save_fitted(&mut candidate, &path)
+                .unwrap()
+                .downloads
+        );
+        assert!(!pending.downloads);
+        assert!(!std::rc::Rc::ptr_eq(&candidate.profile, &proposed));
+        assert_eq!(candidate.history_tree.nodes().len(), 1);
+        assert_eq!(old_rc.history_tree.nodes().len(), 2);
+        assert_eq!(live.history_tree.nodes().len(), 2);
+        for file in [&path, &backup] {
+            let restored = BrowserData::read_data(file).unwrap().0;
+            assert_eq!(graph(&restored), graph(&candidate));
+            assert_eq!(restored.background, candidate.background);
+            assert_eq!(restored.history.len(), 2);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn history_tree_profile_windows_sealed_overhead_prunes_graph_and_refuses_oversized_base() {
+    let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("browser-data.json");
+    let backup = path.with_extension("json.bak");
+    let mut candidate = BrowserData::default();
+    candidate.toggle_bookmark("https://keep.example/", "unchanged");
+    candidate.save(&path).unwrap();
+    candidate.save(&path).unwrap();
+    let backup_bytes = fs::read(&backup).unwrap();
+    let id = candidate
+        .record_tree_visit(
+            false,
+            None,
+            &format!("https://tree.example/{}", "x".repeat(6200)),
+            "branch",
+        )
+        .unwrap();
+    let size = serde_json::to_vec(&candidate).unwrap().len();
+    candidate.background = "x".repeat(MAX_BROWSER_DATA_BYTES as usize - size);
+    // Plain JSON is admissible; only the actual Windows envelope overflows.
+    assert_eq!(
+        serde_json::to_vec(&candidate).unwrap().len() as u64,
+        MAX_BROWSER_DATA_BYTES
+    );
+    let mut pending = PendingHistoryClear::default();
+    pending.save_fitted(&mut candidate, &path).unwrap();
+    assert!(candidate.history_tree.nodes().is_empty());
+    assert_eq!(
+        serde_json::to_value(&candidate).unwrap()["history_tree"],
+        serde_json::json!({"high_water":id,"nodes":[]})
+    );
+    let primary_bytes = fs::read(&path).unwrap();
+    assert!(primary_bytes.len() as u64 <= MAX_BROWSER_DATA_BYTES);
+    assert_eq!(
+        BrowserData::load(&path).unwrap().background,
+        candidate.background
+    );
+    // The full mandatory base (including the preserved allocator) now exceeds
+    // the encrypted cap. There are no remaining graph nodes to reclaim.
+    let size = serde_json::to_vec(&candidate).unwrap().len();
+    candidate
+        .background
+        .push_str(&"x".repeat(MAX_BROWSER_DATA_BYTES as usize - size));
+    let error = pending
+        .save_fitted(&mut candidate, &path)
+        .err()
+        .expect("account-bound envelope over whole-file cap");
+    assert_eq!(
+        error.to_string(),
+        "Encrypted metadata exceeds profile size limit"
+    );
+    assert_eq!(fs::read(&path).unwrap(), primary_bytes);
+    assert_eq!(fs::read(&backup).unwrap(), backup_bytes);
+    assert_eq!(
+        BrowserData::load(&path).unwrap().bookmarks[0].title,
+        "unchanged"
+    );
+    fs::remove_dir_all(root).unwrap();
 }

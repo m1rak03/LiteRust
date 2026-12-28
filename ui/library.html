@@ -17,11 +17,13 @@ strong.download-name{white-space:normal;overflow-wrap:anywhere}
 small{color:#9cabb9;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px}
 .tag{border:1px solid #4c6a5f;border-radius:9px;padding:5px 9px;color:#b4d4c4;font-size:12px;white-space:nowrap}
 .empty{text-align:center;color:#889cab;padding:55px 10px;border:1px dashed #40515d;border-radius:15px}
-</style></head><body><main>
+</style><!-- HISTORY HEAD --></head><body><main>
 <div class="eyebrow">LiteRust / Библиотека</div><h1>__TITLE__</h1><p>__LEAD__</p>
-<input id="filter" type="search" autocomplete="off" placeholder="Поиск по списку..." aria-label="Фильтр списка">
+<!-- HISTORY SWITCH -->
+<div id="library-list-panel"><input id="filter" type="search" autocomplete="off" placeholder="Поиск по списку..." aria-label="Фильтр списка">
 <section id="list"><!-- ENTRIES --></section>
-<p class="empty" id="filter-empty" role="status" hidden>Ничего не найдено. Попробуйте другое слово.</p>
+<p class="empty" id="filter-empty" role="status" hidden>Ничего не найдено. Попробуйте другое слово.</p></div>
+<!-- HISTORY PANEL -->
 </main><script>
 'use strict';
 const filter=document.getElementById('filter');
@@ -36,4 +38,4 @@ filter.oninput=()=>{
   }
   document.getElementById('filter-empty').hidden=entries.length===0||visible>0;
 };
-</script></body></html>
+</script><!-- HISTORY SCRIPT --></body></html>
