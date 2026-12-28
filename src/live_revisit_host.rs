@@ -56,6 +56,25 @@ impl std::fmt::Debug for Reply {
         f.write_str("LiveRevisitReply(<local>)")
     }
 }
+// Native acceptance observes only categorical stages, never renderer payloads.
+// Distinguish the exact one-record enum from a failed or malformed read.
+impl Reply {
+    pub(crate) fn fixture_category(&self) -> &'static str {
+        match self.step {
+            Step::Tree => "revisit tree",
+            Step::World => "revisit isolated world",
+            Step::Object => "revisit retained document",
+            Step::Bound => "revisit bound frame",
+            Step::Verify => "revisit verified frame",
+            Step::Read => match self.data.as_ref().and_then(|v| wire::revisit_marks(v, 1)) {
+                Some(m) if m == [Some(true)] => "revisit present",
+                Some(m) if m == [Some(false)] => "revisit missing",
+                Some(m) if m == [None] => "revisit unknown",
+                _ => "revisit read failed",
+            },
+        }
+    }
+}
 const MAX_AGE: Duration = Duration::from_secs(8);
 fn group(n: u64) -> String {
     format!("LiteRustLiveRevisit{n}")

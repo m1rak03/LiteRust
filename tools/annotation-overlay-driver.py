@@ -4,12 +4,14 @@ Not a production browser test. Never activate another window, restore focus,
 install hooks, use CDP input, or retry a failed input. No screenshots: sample
 one pixel at a fixed point of the synthetic, foreground-owned fixture.
 """
+from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
 import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -171,32 +173,89 @@ class Desktop:
         self.send([Input(1,Payload(key=Key(vk=vk,flags=f))) for f in (0,2)])
 
 
+def expect(lines, proc, phase, pattern, timeout=20):
+    """A categorical, strictly ordered protocol. Never infer a missing phase."""
+    try:
+        line = lines.get(timeout=timeout)
+    except queue.Empty as err:
+        code = proc.poll()
+        status = 'running' if code is None else f'exit {code}'
+        raise RuntimeError(f'{phase}: timeout waiting for fixture ({status})') from err
+    if line is None:
+        raise RuntimeError(f'{phase}: fixture stdout EOF (exit {proc.poll()})')
+    match = re.fullmatch(pattern, line, re.ASCII)
+    check(match, f'{phase}: unexpected fixture message')
+    return match.groups()
+
+
+@contextmanager
+def preserve_primary(cleanup, phase):
+    # A locked disposable browser directory must not replace the actual
+    # readiness/compositor/input failure. Cleanup alone can never be a PASS.
+    try:
+        yield
+    except BaseException:
+        try:
+            cleanup()
+        except Exception as err:
+            print(f'fixture cleanup {phase}: {type(err).__name__} (primary failure retained)',
+                  file=sys.stderr)
+        raise
+    else:
+        cleanup()
+
+
+def stop_process(proc):
+    try:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    finally:
+        proc.stdout.close()
+
+
+def cleanup_profile(isolated):
+    # Browser processes may briefly retain BrowserMetrics after the owner
+    # exits. Only retry deletion of this exact freshly allocated temp root.
+    end = time.monotonic() + 3
+    while True:
+        try:
+            shutil.rmtree(isolated)
+            return
+        except (PermissionError, FileNotFoundError):
+            if not Path(isolated).exists():
+                return
+            if time.monotonic() >= end:
+                raise
+            time.sleep(.05)
+
+
 def drive(exe):
     check(hosted(os.environ,sys.platform), 'OS input restricted to disposable GitHub-hosted Windows')
     check(exe == Path('target/release/examples/annotation_overlay_fixture.exe').resolve(strict=True),
           'Only the example from this checkout may run')
-    with tempfile.TemporaryDirectory(prefix='literust-overlay-ci-') as isolated:
+    isolated = tempfile.mkdtemp(prefix='literust-overlay-ci-')
+    with preserve_primary(lambda: cleanup_profile(isolated), 'profile'):
         proc = subprocess.Popen([str(exe),'--hosted-synthetic-window'], text=True, encoding='utf-8',
                                 env=os.environ | {'TEMP':isolated,'TMP':isolated}, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE,stderr=None)
-        lines = queue.Queue()
-        def read():
-            for s in proc.stdout:
-                lines.put(s.rstrip())
-            lines.put(None)
-        threading.Thread(target=read,daemon=True).start()
-        try:
-            def expect(pattern, timeout=20):
-                s = lines.get(timeout=timeout)
-                m = re.fullmatch(pattern,s or '',re.ASCII)
-                check(m, f'Expected {pattern}, got {s!r}')
-                return m.groups()
-            root,parent = (int(x) for x in expect(r'READY ([0-9]+) ([0-9]+)'))
+        with preserve_primary(lambda: stop_process(proc), 'process'):
+            lines = queue.Queue()
+            def read():
+                try:
+                    for s in proc.stdout:
+                        lines.put(s.rstrip())
+                finally:
+                    lines.put(None)
+            threading.Thread(target=read,daemon=True).start()
+            def step(phase, pattern):
+                return expect(lines, proc, phase, pattern)
+            root,parent = (int(x) for x in step('READY', r'READY ([0-9]+) ([0-9]+)'))
             d = Desktop(proc,root,parent)
             before = d.sample()
             check(before == 0x733e16,'Baseline not painted as the fixture; no input sent')
             d.click()
-            card, focus, challenge = expect(r'SHOWN ([0-9]+) ([0-9]+) ([0-9]{4})')
+            card, focus, challenge = step('SHOWN', r'SHOWN ([0-9]+) ([0-9]+) ([0-9]{4})')
             d.card, d.focus = int(card), int(focus)
             # No retry of an input or owner/focus loss. Allow only compositor settling.
             end = time.monotonic()+3
@@ -204,11 +263,11 @@ def drive(exe):
                 check(time.monotonic()<end,'Native card did not paint over the blue page')
                 time.sleep(.03)
             d.click()
-            expect(r'CROSSED')
+            step('CROSSED', r'CROSSED')
             for i,vk in enumerate(digits(challenge),1):
                 d.number(vk)
-                expect(r'DIGIT '+str(i))
-            expect(r'CLEARED')
+                step('DIGIT '+str(i), r'DIGIT '+str(i))
+            step('CLEARED', r'CLEARED')
             check(not d.u.IsWindow(d.card), 'Native card still exists')
             d.card = None
             end = time.monotonic()+3
@@ -217,14 +276,9 @@ def drive(exe):
                 time.sleep(.03)
             d.guard()
             check(d.u.PostMessageW(d.root,0x10,0,0), 'Could not close the verified fixture')
-            expect(r'PASS native synthetic fixture: .*')
+            step('PASS', r'PASS native synthetic fixture: .*')
             check(proc.wait(timeout=5) == 0,'Native fixture did not exit successfully')
-            print('PASS hosted Windows standalone: painted layer, exact owner and focus, OS mouse and four keys passed through, native child destroyed.')
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=10)
-            proc.stdout.close()
+    print('PASS hosted Windows standalone: painted layer, exact owner and focus, OS mouse and four keys passed through, native child destroyed.')
 
 
 if __name__ == '__main__':

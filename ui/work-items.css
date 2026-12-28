@@ -6,7 +6,7 @@
 .lr-work-items h2{font-size:1.35em}.lr-work-items h3{font-size:1.05em}
 .lr-work-items .wi-muted,.lr-work-items .wi-url,.lr-work-items .wi-kind{font-size:.9em;color:var(--wi-sub)}
 .lr-work-items .wi-url{direction:ltr;text-align:left;user-select:text;overflow-wrap:anywhere}
-.lr-work-items .wi-content,.lr-work-items .wi-list,.lr-work-items .wi-fields,.lr-work-items .wi-form-rows{display:grid;gap:.65rem;min-width:0}
+.lr-work-items .wi-content,.lr-work-items .wi-list,.lr-work-items .wi-reading-group,.lr-work-items .wi-fields,.lr-work-items .wi-form-rows{display:grid;gap:.65rem;min-width:0}
 .lr-work-items .wi-buttons,.lr-work-items .wi-controls{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;min-width:0;max-width:100%}
 .lr-work-items :is(button,input){margin:0;max-width:100%;min-width:0;border:1px solid var(--wi-border);border-radius:7px;background:var(--wi-surface);color:var(--wi-text);font:inherit}
 .lr-work-items button{min-height:34px;padding:.35rem .65rem;cursor:pointer;white-space:normal;overflow-wrap:anywhere;text-align:center}

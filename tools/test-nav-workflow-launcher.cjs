@@ -33,5 +33,6 @@ const { fixtureServer, phasesFor }=require('./test-nav-workflows-windows.cjs');
     assert.deepEqual(h.hits,['form']);
   } finally { await h.close(); }
   await require('./test-checkpoint-layout-launcher.cjs').checkLayoutTransport();
+  await require('./test-goal-native-launcher.cjs').testGoalTransport();
   console.log('PASS phase isolation, route ownership, request method and local document');
 })().catch(e=>{console.error(e);process.exitCode=1});

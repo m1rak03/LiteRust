@@ -1,5 +1,6 @@
 param([Parameter(Mandatory = $true)][string]$Exe)
 $ErrorActionPreference = 'Stop'
+. ([IO.Path]::Combine($PSScriptRoot,'fixture-windows-powershell.ps1'))
 & (Join-Path $PSScriptRoot 'test-window-lifecycle-policy.ps1')
 $browserPath = (Resolve-Path -LiteralPath $Exe).Path
 $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
@@ -35,6 +36,7 @@ function Close-FixtureWindow([Diagnostics.Process]$Process,[int]$ExpectedCount) 
     if ($Process.HasExited) { throw 'Fixture exited before requested window close' }
     $spec=[Diagnostics.ProcessStartInfo]::new()
     $spec.FileName=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Set-FixtureSystemPowerShellModules $spec $env:SystemRoot
     $spec.UseShellExecute=$false
     $spec.CreateNoWindow=$true
     $spec.RedirectStandardOutput=$true

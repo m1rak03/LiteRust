@@ -24,7 +24,7 @@
       minutes:'Estimated minutes (optional)', minutesHint:'Leave blank when the reading time is unknown.',
       save:'Save', pending:'Saving…', saved:'Saved.', refused:'The change was not saved. Review the values or refresh the item and try again.',
       choose:'Choose a valid date or enter a nonempty context.', invalidUrl:'Enter an HTTP or HTTPS URL without credentials.',
-      invalidFields:'Check the required fields and limits.', maximum:'Maximum reached.', unknownGroup:'Reading time unknown',
+      invalidFields:'Check the required fields and limits.', maximum:'Maximum reached.', unknownGroup:'Reading time unknown', outsideGroup:'Outside available time', unplannedGroup:'Not planned',
       completedGroup:'Completed reading', compare:'Comparison', editing:'Edit item', creating:'New item',
       removeQuestion:'Delete this item?', checklist:'Checklist', noSteps:'No checklist steps.'
     },
@@ -49,7 +49,7 @@
       minutes:'Оценка в минутах (необязательно)', minutesHint:'Оставьте пустым, если время чтения неизвестно.',
       save:'Сохранить', pending:'Сохранение…', saved:'Сохранено.', refused:'Изменение не сохранено. Проверьте поля или обновите карточку и повторите попытку.',
       choose:'Укажите допустимую дату или контекст.', invalidUrl:'Укажите HTTP(S)-адрес без учётных данных.',
-      invalidFields:'Проверьте обязательные поля и ограничения.', maximum:'Достигнут предел.', unknownGroup:'Неизвестное время чтения',
+      invalidFields:'Проверьте обязательные поля и ограничения.', maximum:'Достигнут предел.', unknownGroup:'Неизвестное время чтения', outsideGroup:'Не помещаются', unplannedGroup:'Не запланированы',
       completedGroup:'Завершённое чтение', compare:'Сравнение', editing:'Редактирование', creating:'Новая запись',
       removeQuestion:'Удалить эту запись?', checklist:'Чек-лист', noSteps:'Нет шагов.'
     }
@@ -218,26 +218,35 @@
       const q=search.value.trim().toLowerCase(),b=budget.valueAsNumber,queryValid=textOK(search.value,512,false);
       const filtered=state.items.filter(x=>queryValid&&(mode==='unfinished'?!x.done:x.data.kind===mode)&&
         fields(x.data).some(s=>String(s).toLowerCase().includes(q)));
-      let matches=filtered;
       const focus=document.activeElement;
       const focusId=focus?.closest('[data-work-id]')?.dataset.workId,key=focus?.dataset.wiAction;
       list.replaceChildren();
       if(mode==='reading'){
         const valid=Number.isInteger(b)&&b>=0&&b<=65535;
         let total=0;
-        matches=filtered.filter(x=>{
-          const n=x.data.minutes;
-          if(!valid||x.done||!Number.isInteger(n)||n<=0||n>b-total)return false;
-          total+=n;return true;
-        });
+        const fits=[],outside=[],unknown=[],done=[];
+        // Planning is only a view. An unfinished article that doesn't fit may
+        // still be edited, opened or completed directly from the reading queue.
+        for(const item of filtered){
+          const n=item.data.minutes;
+          if(item.done)done.push(item);
+          else if(n==null)unknown.push(item);
+          else if(valid&&Number.isInteger(n)&&n>0&&n<=b-total){total+=n;fits.push(item);}
+          else outside.push(item);
+        }
         list.append(el('p','wi-plan',valid?t.planned+': '+total+' / '+b+' '+t.mins:t.invalidBudget));
-        const unknown=filtered.filter(x=>!x.done&&x.data.minutes==null),done=filtered.filter(x=>x.done);
-        for(const item of matches)list.append(card(item));
-        if(unknown.length){list.append(el('h3','wi-section-label',t.unknownGroup),...unknown.map(card));}
-        if(done.length){list.append(el('h3','wi-section-label',t.completedGroup),...done.map(card));}
-        if(!matches.length&&!unknown.length&&!done.length)list.append(el('p','wi-empty',t.empty));
+        function group(label,items){
+          if(!items.length)return;
+          const region=el('section','wi-reading-group');region.setAttribute('aria-label',label);
+          region.append(el('h3','wi-section-label',label),...items.map(card));list.append(region);
+        }
+        group(t.planned,fits);
+        group(valid?t.outsideGroup:t.unplannedGroup,outside);
+        group(t.unknownGroup,unknown);
+        group(t.completedGroup,done);
+        if(!filtered.length)list.append(el('p','wi-empty',t.empty));
       }else{
-        list.append(...matches.map(card));
+        list.append(...filtered.map(card));
         const annotations=mode==='unfinished'&&queryValid&&Array.isArray(state.annotations)
           ?state.annotations.slice(0,128).filter(id=>idOK(id)&&(t.annotation+' #'+id).toLowerCase().includes(q)):[];
         if(annotations.length){
@@ -254,7 +263,7 @@
           }
           list.append(refs);
         }
-        if(!matches.length&&!annotations.length)list.append(el('p','wi-empty',t.empty));
+        if(!filtered.length&&!annotations.length)list.append(el('p','wi-empty',t.empty));
       }
       if(focusId&&key){
         const next=[...list.querySelectorAll('[data-wi-action]')].find(x=>x.dataset.wiAction===key&&x.closest('[data-work-id]').dataset.workId===focusId);

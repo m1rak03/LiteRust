@@ -166,7 +166,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Navigation candidate contract failed' }
             pwsh -NoLogo -NoProfile -File tools/test-navigation-candidate-visit.ps1
             if ($LASTEXITCODE -ne 0) { throw 'Navigation candidate visit proof fixture failed' }
-            foreach ($test in @('test-history-tree-windows.cjs','test-history-cross-window-windows.cjs','test-nav-workflows-windows.cjs')) {
+            foreach ($test in @('test-history-tree-windows.cjs','test-history-cross-window-windows.cjs','test-nav-workflows-windows.cjs','test-snapshot-windows.cjs')) {
               node "tools/$test" $exe
               if ($LASTEXITCODE -ne 0) { throw "Packaged native navigation gate failed: $test" }
             }

@@ -11,6 +11,8 @@ param(
     [Parameter(Mandatory)][string]$ExpectedLayouts
 )
 $ErrorActionPreference = 'Stop'
+. ([IO.Path]::Combine($PSScriptRoot,'fixture-windows-powershell.ps1'))
+Enter-FixtureSystemPowerShell
 . (Join-Path $PSScriptRoot 'test-window-lifecycle-close-policy.ps1')
 # Reuse the checked upgrade-review predicate and accessibility readers without
 # executing its separate, installer-specific top-level workflow.
@@ -31,7 +33,7 @@ if ($env:OS -cne 'Windows_NT' -or
     ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
     $WindowTitle -cnotmatch '^LiteRust [0-9]+\.[0-9]+\.[0-9]+(?:-alpha\.[0-9]+)?$' -or
     $ImageHash -cnotmatch '^[a-f0-9]{64}$' -or
-    (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ImageHash) {
+    (Get-ExactFixtureSha256 $Exe) -cne $ImageHash) {
     throw 'Not the launched synthetic lifecycle fixture'
 }
 $expected=@($ExpectedLayouts -csplit ',')
@@ -96,7 +98,7 @@ function Assert-OwnedForeground {
 # conditions. A count of toolbar startup messages alone does not prove either.
 Assert-Owner
 $watch=[Diagnostics.Stopwatch]::StartNew()
-$prior=@();$hwnd=[IntPtr]::Zero;$initial=@();$home=$false;$requestedFocus=$false
+$prior=@();$hwnd=[IntPtr]::Zero;$initial=@();$hasHome=$false;$requestedFocus=$false
 while ($watch.Elapsed.TotalSeconds -lt 20) {
     Assert-Owner
     $frames=@(Get-Frames | Sort-Object)
@@ -134,7 +136,7 @@ while ($watch.Elapsed.TotalSeconds -lt 20) {
         $found+=$shape
     }
     if ($activeShape -and (($found|Sort-Object) -join ',') -ceq ($expected -join ',')) {
-        $initial=$frames;$hwnd=[IntPtr]$front;$home=$activeShape -in @('home','both');break
+        $initial=$frames;$hwnd=[IntPtr]$front;$hasHome=$activeShape -in @('home','both');break
     }
     Start-Sleep -Milliseconds 100
 }
@@ -178,7 +180,7 @@ do {
             $category='visible review not actionable'
             if ($s.enabled -and $s.focused) {
                 if ($confirmed) { throw 'Unexpected second actionable review after the one confirmation' }
-                Invoke-FixtureHomeReview $home $s { Read-Review } {
+                Invoke-FixtureHomeReview $hasHome $s { Read-Review } {
                     param($review)
                     $pattern=$review.target.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
                     Assert-OwnedForeground

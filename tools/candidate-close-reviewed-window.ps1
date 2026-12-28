@@ -31,6 +31,8 @@ if ($env:OS -cne 'Windows_NT' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -
     $env:TESTED_BROWSER_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $OwnerId -le 0 -or $Frame -eq 0) {
     throw 'Not the checked navigation installer fixture'
 }
+. ([IO.Path]::Combine($PSScriptRoot,'fixture-windows-powershell.ps1'))
+Enter-FixtureSystemPowerShell
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
 Add-Type @'
 using System;
@@ -101,7 +103,7 @@ function Read-Review {
         visible=((Test-Visible $dialog) -and (Test-Visible $keep) -and (Test-Visible $close));target=$close}
 }
 Assert-OwnedForeground
-if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256) {
+if ((Get-ExactFixtureSha256 $exe) -cne $env:TESTED_BROWSER_SHA256) {
     throw 'Installed process image differs from the tested candidate'
 }
 Assert-OwnedForeground

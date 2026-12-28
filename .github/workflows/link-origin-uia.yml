@@ -43,4 +43,4 @@ jobs:
           $rt = Start-Process $exe -ArgumentList '--check-runtime' -PassThru -Wait
           if ($rt.ExitCode -ne 0) { throw 'WebView2 runtime missing' }
           node tools/test-link-origin-uia-windows.cjs $exe $env:L22_BUILD_SHA $driver
-          if ($LASTEXITCODE -ne 0) { throw 'No native acceptance. Review this runner’s interactive desktop, WebView2 version and owned UIA provider.' }
+          if ($LASTEXITCODE -ne 0) { throw 'No native acceptance. Review the interactive desktop, WebView2 version and owned UIA provider on this runner.' }

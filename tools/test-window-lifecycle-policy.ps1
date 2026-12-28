@@ -1,5 +1,6 @@
 # Pure tests of the fixture driver policy: no Windows input or UIA on any OS.
 $ErrorActionPreference='Stop'
+& ([IO.Path]::Combine($PSScriptRoot,'test-fixture-windows-powershell.ps1'))
 . (Join-Path $PSScriptRoot 'test-window-lifecycle-close-policy.ps1')
 $errors=$null
 $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'candidate-close-reviewed-window.ps1'),[ref]$null,[ref]$errors)

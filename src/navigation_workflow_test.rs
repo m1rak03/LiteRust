@@ -2,8 +2,11 @@
 //! executes every mutation, callback, save and separate-window restore.
 //! No remote debugging listener, injected IPC, OS-wide input or existing profile.
 mod decision;
+mod goal;
 #[path = "navigation_checkpoint_layout_fixture.rs"]
 mod layout;
+mod live;
+mod snapshot;
 use super::{AppEvent, Browser, UiCommand};
 use literust_browser::{
     page_evidence::Kind,
@@ -41,6 +44,9 @@ const WORD: &str = "Bluejayquartz";
 const DRAFT: &str = "Owned unsaved fixture";
 const LIMIT: u64 = 1024 * 1024;
 fn seed(phase: &str, url: &str) -> BrowserData {
+    if snapshot::phase(phase) {
+        return snapshot::seed(url);
+    }
     let mut data = BrowserData {
         profile: Rc::new(literust_browser::storage::ProfileData {
             account_prompt_seen: true,
@@ -59,11 +65,13 @@ fn seed(phase: &str, url: &str) -> BrowserData {
     }
     match phase {
         "decision" => decision::seed_allocator(&mut data, url),
+        "goal" => goal::seed_goal(&mut data, url),
         "smart" => {
             data.tabs.push(Tab::web(url));
             data.active = 1;
         }
         "checkpoint" | "evidence" => data.tabs = vec![Tab::web(url)],
+        p if live::phase(p) => data.tabs = vec![Tab::web(url)],
         _ => (),
     }
     data.clean()
@@ -124,6 +132,10 @@ fn minimal_startup(d: BrowserData) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn live_fixture_browser_args() -> Option<&'static str> {
+    live::browser_args()
+}
+
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args != ["--session-self-test", "navigation-workflows"]
@@ -143,17 +155,22 @@ pub(super) fn run() -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || port == 0
-        || !matches!(
-            phase.as_str(),
-            "work"
-                | "reopen"
-                | "smart"
-                | "checkpoint"
-                | "evidence"
-                | "decision"
-                | "decision-reopen"
-                | "layout"
-        )
+        || !(live::phase(&phase)
+            || matches!(
+                phase.as_str(),
+                "work"
+                    | "reopen"
+                    | "smart"
+                    | "checkpoint"
+                    | "evidence"
+                    | "decision"
+                    | "decision-reopen"
+                    | "goal"
+                    | "goal-reopen"
+                    | "layout"
+                    | "snapshot"
+                    | "snapshot-reopen"
+            ))
     {
         return Err("Invalid workflow configuration".into());
     }
@@ -171,17 +188,23 @@ pub(super) fn run() -> Result<()> {
     {
         return Err("Refusing to use anything except an empty owned temporary profile".into());
     }
-    let url = format!(
-        "http://127.0.0.1:{port}/{nonce}/{}",
-        match phase.as_str() {
-            "decision" | "decision-reopen" => "decision-b",
-            "layout" => "left",
-            "smart" => "form",
-            "checkpoint" => "scroll",
-            "evidence" => "evidence",
-            _ => "unused",
-        }
-    );
+    let url = if live::phase(&phase) {
+        live::configure(&nonce, port)?
+    } else {
+        format!(
+            "http://127.0.0.1:{port}/{nonce}/{}",
+            match phase.as_str() {
+                "decision" | "decision-reopen" => "decision-b",
+                "goal" | "goal-reopen" => "goal",
+                "layout" => "left",
+                "snapshot" | "snapshot-reopen" => "snapshot",
+                "smart" => "form",
+                "checkpoint" => "scroll",
+                "evidence" => "evidence",
+                _ => "unused",
+            }
+        )
+    };
     let title = if decision::phase(&phase) {
         format!("Native comparison {nonce}")
     } else {
@@ -189,11 +212,18 @@ pub(super) fn run() -> Result<()> {
     };
     let path = super::profile_root().join("browser-data.json");
     fs::create_dir(super::profile_root())?;
-    if matches!(phase.as_str(), "reopen" | "decision-reopen") {
+    if matches!(
+        phase.as_str(),
+        "reopen" | "decision-reopen" | "goal-reopen" | "snapshot-reopen"
+    ) {
         let mut bytes = Vec::new();
         std::io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
         if phase == "decision-reopen" {
             decision::safe_reopen(&bytes, &title, &url)?;
+        } else if phase == "goal-reopen" {
+            goal::safe_reopen(&bytes, &title, &url)?;
+        } else if phase == "snapshot-reopen" {
+            snapshot::safe_reopen(&bytes, &url)?;
         } else {
             safe_reopen(&bytes, &title)?;
         }
@@ -219,6 +249,8 @@ pub(super) fn run() -> Result<()> {
         plan,
         i: 0,
         layout: layout::State::default(),
+        live: live::State::default(),
+        snapshot: snapshot::State::default(),
         io: Io::default(),
         seen: Vec::new(),
         original: None,
@@ -242,6 +274,7 @@ enum Surface {
 enum Check {
     Begin,
     Decision(decision::Stage),
+    Goal(goal::Stage),
     Work,
     WindowGuard,
     WindowKept,
@@ -257,6 +290,8 @@ enum Check {
 #[derive(Clone)]
 enum Op {
     Layout(layout::Step),
+    Live(live::Step),
+    Snapshot(snapshot::Step),
     Host(Check),
     Tools,
     Wait(Surface, String),
@@ -269,11 +304,20 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     let wait = |view, s: &str| Op::Wait(view, s.into());
     let click = |view, s| Op::Click(view, s, 1);
     let ty = |view, s, text: &str| Op::Type(view, s, text.into());
+    if snapshot::phase(phase) {
+        return snapshot::plan(phase, url);
+    }
     if phase == "layout" {
         return layout::plan();
     }
+    if live::phase(phase) {
+        return live::plan(phase, url);
+    }
     let mut p = vec![("owned foreground and initial model", Op::Host(Check::Begin))];
-    if matches!(phase, "work" | "reopen" | "checkpoint") || decision::phase(phase) {
+    if matches!(phase, "work" | "reopen" | "checkpoint")
+        || decision::phase(phase)
+        || goal::phase(phase)
+    {
         if phase == "checkpoint" {
             p.push(("set source scroll before any capture",wait(P,"document.querySelector('#long') && (scrollTo(0,519), scrollX===0 && scrollY===519)")));
         }
@@ -284,6 +328,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     }
     match phase{
         "decision"|"decision-reopen"=>p.extend(decision::plan(phase,title,url)),
+        "goal"|"goal-reopen"=>p.extend(goal::plan(phase,title)),
         "work"|"reopen"=>{
             if phase=="work"{p.extend([
                 ("create task",click(T,"#work-items-root .wi-new:first-child")),
@@ -618,6 +663,8 @@ enum Input<'a> {
 }
 pub(super) struct Driver {
     layout: layout::State,
+    live: live::State,
+    snapshot: snapshot::State,
     phase: String,
     url: String,
     title: String,
@@ -638,11 +685,22 @@ impl Driver {
     pub(super) fn observe(&mut self, e: &AppEvent) {
         use super::page_evidence_host::{Command, Operation, Stage};
         use AppEvent::Ui;
+        if live::phase(&self.phase) {
+            self.observe_live(e);
+            return;
+        }
+        if goal::phase(&self.phase) && self.observe_goal(e) {
+            return;
+        }
         if decision::phase(&self.phase) && self.observe_decision(e) {
             return;
         }
         if self.phase == "layout" {
             self.layout.observe(e);
+            return;
+        }
+        if snapshot::phase(&self.phase) {
+            self.observe_snapshot(e);
             return;
         }
         let name = match e {
@@ -735,6 +793,10 @@ impl Driver {
                 }
                 if decision::phase(&self.phase) {
                     self.decision_start(b)?;
+                } else if goal::phase(&self.phase) {
+                    if !self.goal_start(b)? {
+                        return Ok(false);
+                    }
                 } else if matches!(self.phase.as_str(), "work" | "reopen") {
                     if b.current_url() != NEW_TAB || b.data.tabs.len() != 1 {
                         return Err("Unexpected work startup tab".into());
@@ -779,6 +841,7 @@ impl Driver {
                 }
             }
             Check::Decision(stage) => return self.decision_check(windows, stage),
+            Check::Goal(stage) => return self.goal_check(windows, stage),
             Check::Work => {
                 self.require(if self.phase == "reopen" {
                     &[]
@@ -1059,7 +1122,9 @@ impl Driver {
                 self.layout
                     .advance(step, w, &self.url, &self.path, &mut self.io)?
             }
+            Op::Live(step) => self.live_check(w, step)?,
             Op::Host(check) => self.host(w, check)?,
+            Op::Snapshot(step) => self.snapshot_check(w, step)?,
             Op::Tools => {
                 let Some((b, view, owner)) = surface(w, Surface::Dock, &self.url) else {
                     return Ok(false);
@@ -1127,6 +1192,16 @@ impl Driver {
             }
         }
         Ok(false)
+    }
+    pub(super) fn before_dispatch(&mut self, event: AppEvent) -> Option<AppEvent> {
+        match self.snapshot_before_dispatch(event) {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = writeln!(self.log, "FAIL snapshot callback gate: {error}");
+                let _ = self.log.flush();
+                std::process::exit(1)
+            }
+        }
     }
     pub(super) fn tick(&mut self, w: &[Browser]) -> bool {
         if self.i == self.plan.len() {

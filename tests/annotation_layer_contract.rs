@@ -130,3 +130,39 @@ fn scope_reload_focus_revision_and_supersession_invalidate_pending_and_visible()
     assert!(s.remove(o.page.workspace, id));
     assert!(pending.verify(&s, Some(o), sel()).is_none());
 }
+
+#[path = "../examples/annotation_layer/startup.rs"]
+mod startup;
+
+#[test]
+fn fixture_allows_one_app_owned_html_navigation_but_not_other_schemes_or_replays() {
+    use startup::InitialHtml;
+    for url in [
+        "",
+        "about:blank",
+        "data:text/html",
+        "data:text/html,<title>fixture</title>",
+        "data:text/html;charset=utf-8;base64,AA==",
+    ] {
+        let first = InitialHtml::default();
+        assert!(!first.admitted());
+        assert!(first.allow(url), "{url}");
+        assert!(first.admitted());
+        assert!(!first.allow(url));
+        assert!(!first.allow("about:blank"));
+        assert!(!first.allow("https://example.invalid/"));
+    }
+    for url in [
+        "https://example.invalid/",
+        "file:///test.html",
+        "about:blank#other",
+        "data:text/htmlish,x",
+        "data:image/png,x",
+        "javascript:alert(1)",
+    ] {
+        let first = InitialHtml::default();
+        assert!(!first.allow(url), "{url}");
+        assert!(!first.admitted());
+        assert!(!first.allow("about:blank"));
+    }
+}

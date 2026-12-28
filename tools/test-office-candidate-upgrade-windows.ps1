@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string]$EvidenceDirectory
 )
 $ErrorActionPreference = 'Stop'
+. ([IO.Path]::Combine($PSScriptRoot,'fixture-windows-powershell.ps1'))
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
     $env:GITHUB_EVENT_NAME -cnotin @('workflow_dispatch', 'push') -or
@@ -166,6 +167,7 @@ function Close-InstalledVisitWithReview([System.Diagnostics.Process]$Process, [i
     # non-interactive, windowless helper. The parent bounds even a blocked provider.
     $spec = [Diagnostics.ProcessStartInfo]::new()
     $spec.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Set-FixtureSystemPowerShellModules $spec $env:SystemRoot
     $spec.UseShellExecute = $false
     $spec.CreateNoWindow = $true
     foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-MTA','-File',

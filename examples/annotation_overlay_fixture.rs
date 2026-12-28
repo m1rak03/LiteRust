@@ -2,13 +2,16 @@
 //! global input nor visits sites. This fixture tests the surface in isolation;
 //! it does not claim production toolbar/CDP lifecycle integration.
 #[cfg(all(windows, feature = "desktop"))]
+#[path = "annotation_layer/startup.rs"]
+mod startup;
+#[cfg(all(windows, feature = "desktop"))]
 #[path = "annotation_layer/surface.rs"]
 mod surface;
 
 #[cfg(all(windows, feature = "desktop"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Write;
     use std::time::{Duration, Instant};
+    use std::{io::Write, rc::Rc};
     use tao::{
         dpi::LogicalSize,
         event::{Event, WindowEvent},
@@ -19,7 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use windows::Win32::Foundation::HWND;
     use wry::{
         dpi::{LogicalPosition, LogicalSize as WrySize},
-        NewWindowResponse, PermissionResponse, Rect, WebContext, WebViewBuilder, WebViewExtWindows,
+        NewWindowResponse, PageLoadEvent, PermissionResponse, Rect, WebContext, WebViewBuilder,
+        WebViewExtWindows,
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
     let hosted = match args.as_slice() {
@@ -61,10 +65,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     std::fs::create_dir(&dir)?;
     let mut context = WebContext::new(Some(dir));
+    let initial_html = Rc::new(startup::InitialHtml::default());
+    let navigation = initial_html.clone();
+    eprintln!("fixture startup: creating WebView2");
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
         .with_html(include_str!("annotation_layer/fixture.html"))
-        .with_navigation_handler(|url| url == "about:blank")
+        // Wry invokes NavigateToString for with_html. Its startup navigation
+        // callback URI is runtime-specific; authorize exactly the first local
+        // app-owned HTML request, never arbitrary/repeated navigation.
+        .with_navigation_handler(move |url| {
+            let allowed = navigation.allow(&url);
+            eprintln!(
+                "fixture navigation: {} {}",
+                startup::source_kind(&url),
+                if allowed { "allowed" } else { "rejected" }
+            );
+            allowed
+        })
+        .with_on_page_load_handler(|event, url| {
+            eprintln!(
+                "fixture document: {} {}",
+                if matches!(event, PageLoadEvent::Finished) {
+                    "finished"
+                } else {
+                    "started"
+                },
+                startup::source_kind(&url)
+            );
+        })
         .with_permission_handler(|_| PermissionResponse::Deny)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_bounds(Rect {
@@ -72,11 +101,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             size: WrySize::new(620., 360.).into(),
         })
         .with_ipc_handler(move |r| {
+            // Do NOT broaden IPC sources with the initial navigation rule.
             if r.uri() != "about:blank" || r.body().len() > 80 {
+                eprintln!("fixture IPC: rejected source or size");
                 return;
             }
             let op = match r.body().as_str() {
-                "ready" => Op::Ready,
+                "dom" => {
+                    eprintln!("fixture document: script reached");
+                    return;
+                }
+                "ready" => {
+                    eprintln!("fixture document: animation-frame readiness");
+                    Op::Ready
+                }
                 "start" => Op::Begin,
                 s if matches!(
                     s.as_bytes(),
@@ -95,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = proxy.send_event(op);
         })
         .build_as_child(&window)?;
+    eprintln!("fixture startup: WebView2 created");
     let root = HWND(window.hwnd() as _);
     let mut container = HWND::default();
     unsafe {
@@ -131,6 +170,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         match event {
             Event::UserEvent(Op::Ready) if !ready => {
+                if !initial_html.admitted() || !view.url().is_ok_and(|url| url == "about:blank") {
+                    outcome = Err("fixture ready from an unverified local document".into());
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
                 ready = true;
                 if hosted {
                     println!("READY {} {}", root.0 as usize, container.0 as usize);

@@ -102,6 +102,13 @@ fn routed_builder(builder: WebViewBuilder<'_>, port: Option<u16>) -> WebViewBuil
             args.push(' ');
             args.push_str(&vpn::browser_args(port));
         }
+        if let Some(fixture) = navigation_workflow_test::live_fixture_browser_args() {
+            // Only the validated, empty-profile native acceptance process sets this.
+            // Its exact synthetic hostname maps to its owned ephemeral listener.
+            assert!(port.is_none(), "Fixture must not use an external proxy");
+            args.push(' ');
+            args.push_str(fixture);
+        }
         builder
             .with_devtools(false)
             .with_additional_browser_args(args)
@@ -5832,6 +5839,13 @@ fn run_browser(
                         Ok(Some(event)) => event,
                         Ok(None) => return, // only the genuine in-flight selection held by this fixture
                         Err(error) => test.fail(error),
+                    }
+                } else { event };
+                #[cfg(windows)]
+                let event = if let Some(driver) = workflow.as_mut().filter(|_| windows.first().is_some_and(|browser| browser.window.id() == window)) {
+                    match driver.before_dispatch(event) {
+                        Some(event) => event,
+                        None => return, // only a real pending snapshot Verify held by this native fixture
                     }
                 } else { event };
                 if let Some(index) = windows.iter().position(|browser| browser.window.id() == window) {

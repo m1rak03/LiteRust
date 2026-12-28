@@ -8,5 +8,6 @@ let started=false;const b=document.getElementById('base');
 b.onclick=e=>{if(!e.isTrusted||e.button!==0||e.detail<1||e.pointerType!=='mouse'||e.ctrlKey||e.altKey||e.shiftKey||e.metaKey)return;if(!started){started=true;window.ipc.postMessage('start');return}
 window.ipc.postMessage(JSON.stringify({x:Math.round(e.clientX*devicePixelRatio),y:Math.round(e.clientY*devicePixelRatio)}))};
 b.onkeydown=e=>{if(e.isTrusted&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[0-9]$/.test(e.key))window.ipc.postMessage('digit:'+e.key)};
+window.ipc.postMessage('dom');
 requestAnimationFrame(()=>requestAnimationFrame(()=>window.ipc.postMessage('ready')));
 </script>

@@ -153,10 +153,92 @@ async function test(browser,name,fn,language='en',width=760){
    await form(p).getByLabel('Option 2').fill('B');await form(p).getByLabel('Criterion 2').fill('Cost');await form(p).getByLabel('Value 2').fill('CHF 12');
    await button(p,'Save').click();assert.deepEqual((await last(p)).payload.mutation.data,{kind:'decision',title:'Budget',rows:[{option:'A',criterion:'Cost',value:'CHF 10',source_url:'https://example.invalid/a'},{option:'B',criterion:'Cost',value:'CHF 12',source_url:null}]});
  });
+ // A saved article outside the current plan must remain manageable from
+ // Reading Queue itself; changing the budget is only a view, not a mutation.
+ for(const language of ['en','ru'])await run('reading queue retains skipped records, actions and focus '+language,async p=>{
+   const text=language==='ru'
+     ?{reading:'Очередь чтения',unfinished:'Незавершённые',budget:'Свободные минуты',plan:'Запланировано',outside:'Не помещаются',unplanned:'Не запланированы',unknown:'Неизвестное время чтения',completed:'Завершённое чтение',open:'Открыть страницу',edit:'Редактировать',minutes:'Оценка в минутах (необязательно)',save:'Сохранить',done:'Завершить',reopen:'Возобновить',suffix:'мин'}
+     :{reading:'Reading queue',unfinished:'Unfinished',budget:'Available minutes',plan:'Planned',outside:'Outside available time',unplanned:'Not planned',unknown:'Reading time unknown',completed:'Completed reading',open:'Open page',edit:'Edit',minutes:'Estimated minutes (optional)',save:'Save',done:'Complete',reopen:'Reopen',suffix:'min'};
+   const items=[5,12,9,null,1].map((minutes,i)=>({id:21+i,revision:1,done:i===4,data:{kind:'reading',title:'Article '+i,url:'https://reading.invalid/'+i,minutes}}));
+   const section=name=>p.getByRole('region',{name,exact:true});
+   const ids=region=>region.locator('[data-work-id]').evaluateAll(es=>es.map(e=>Number(e.dataset.workId)));
+   const expectGroups=async(plan,outside,unknown,done,label=text.outside)=>{
+     const groups=[[text.plan,plan],[label,outside],[text.unknown,unknown],[text.completed,done]];
+     for(const [name,expected] of groups){
+       if(expected.length){
+         assert(await section(name).isVisible(),'Labeled reading group is visible: '+name);
+         assert(await section(name).getByRole('heading',{name,exact:true}).isVisible());
+         assert.deepEqual(await ids(section(name)),expected,name);
+       }else assert.equal(await section(name).count(),0,name);
+     }
+     const all=await ids(p.locator('.wi-list'));
+     assert.equal(all.length,new Set(all).size,'No duplicate cards');
+     assert.deepEqual([...all].sort((a,b)=>a-b),[21,22,23,24,25],'Every saved item remains reachable');
+   };
+   await update(p,{items});await button(p,text.reading).click();
+   const budget=p.getByLabel(text.budget);
+   await budget.fill('15');
+   assert(await p.getByText(text.plan+': 14 / 15 '+text.suffix,{exact:true}).isVisible());
+   assert(await record(p,22).isVisible(),'The saved 12-minute article remains visible outside a 15-minute plan');
+   await expectGroups([21,23],[22],[24],[25]);
+   for(const [width,zoom] of [[280,1],[690,1],[390,2]]){
+     await p.setViewportSize({width,height:720});await p.evaluate(zoom=>document.documentElement.style.zoom=zoom,zoom);
+     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Reading groups must fit '+width+' at zoom '+zoom);
+     await expectGroups([21,23],[22],[24],[25]);
+   }
+   await budget.fill('30');await expectGroups([21,22,23],[],[24],[25]);
+   assert(await budget.evaluate(e=>e===document.activeElement),'Budget keeps keyboard focus while the cards move');
+   await budget.fill('');await expectGroups([],[21,22,23],[24],[25],text.unplanned);
+   await budget.fill('0');await expectGroups([],[21,22,23],[24],[25]);
+   await budget.fill('15');
+   await button(p,text.unfinished).click();await button(p,text.reading).click();
+   await expectGroups([21,23],[22],[24],[25]);
+   assert.deepEqual(await calls(p),[],'Changing view and budget sends no commands');
+
+   const skipped=record(p,22);
+   await skipped.getByRole('button',{name:text.open,exact:true}).focus();
+   await p.keyboard.press('Enter');
+   assert.deepEqual(await calls(p),[{action:'work_items_open',payload:{id:22,revision:1}}],'Only explicit Open sends the opaque source command');
+   await skipped.getByRole('button',{name:text.edit,exact:true}).focus();await p.keyboard.press('Enter');
+   assert.equal(await form(p).getByLabel(text.minutes).inputValue(),'12');
+   await form(p).getByLabel(text.minutes).fill('4');await button(p,text.save).press('Enter');
+   const edit=await last(p);
+   assert.deepEqual(edit.payload.mutation,{op:'replace',id:22,revision:1,data:{...items[1].data,minutes:4}});
+   // Before the authoritative response/snapshot, budget membership is unchanged.
+   await expectGroups([21,23],[22],[24],[25]);
+   await ack(p,{request:edit.payload.request,ok:true});
+   items[1]={...items[1],revision:2,data:edit.payload.mutation.data};
+   await update(p,{items});
+   await expectGroups([21,22],[23],[24],[25]);
+
+   await record(p,23).getByRole('button',{name:text.done,exact:true}).press('Enter');
+   const done=await last(p);
+   assert.deepEqual(done.payload.mutation,{op:'set_done',id:23,revision:1,done:true});
+   await ack(p,{request:done.payload.request,ok:true});
+   items[2]={...items[2],revision:2,done:true};await update(p,{items});
+   await expectGroups([21,22],[],[24],[23,25]);
+   await record(p,23).getByRole('button',{name:text.reopen,exact:true}).press('Enter');
+   const reopen=await last(p);
+   assert.deepEqual(reopen.payload.mutation,{op:'set_done',id:23,revision:2,done:false});
+   await ack(p,{request:reopen.payload.request,ok:true});
+   items[2]={...items[2],revision:3,done:false};await update(p,{items});
+   await expectGroups([21,22],[23],[24],[25]);
+   // Reopen a fresh panel using only the current host snapshot (no disk or mock
+   // persistence claims). The current budget is a local control, not a save.
+   await p.evaluate(language=>{
+     component.destroy();
+     window.component=LiteRustWorkItems.mount(document.querySelector('#root'),{language,send:(action,payload)=>messages.push({action,payload})});
+     component.update(fixture);
+   },language);
+   await button(p,text.reading).click();await budget.fill('15');
+   await expectGroups([21,22],[23],[24],[25]);
+   const actions=await calls(p);assert.deepEqual(actions.map(x=>x.action),['work_items_open','work_items_mutate','work_items_mutate','work_items_mutate']);
+   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Reading controls still fit after updates');
+ },language,390);
  await run('known reading plan and unknown durations remain separate',async p=>{
    await button(p,'Reading queue').click();await p.getByLabel('Available minutes').fill('15');
-   assert(await record(p,4).isVisible());assert.equal(await record(p,5).count(),0);assert(await record(p,6).getByText('Unknown duration',{exact:true}).isVisible());
-   await p.getByLabel('Available minutes').fill('0');assert.equal(await record(p,4).count(),0);assert(await record(p,6).isVisible());
+   assert(await record(p,4).isVisible());assert(await p.getByRole('region',{name:'Outside available time',exact:true}).locator('[data-work-id="5"]').isVisible());assert(await record(p,6).getByText('Unknown duration',{exact:true}).isVisible());
+   await p.getByLabel('Available minutes').fill('0');assert(await record(p,4).isVisible());assert(await p.getByRole('region',{name:'Outside available time',exact:true}).locator('[data-work-id="4"]').isVisible());assert(await record(p,6).isVisible());
    await button(p,'New reading item').click();await form(p).getByLabel('Title').fill('A page');await form(p).getByLabel('URL',{exact:true}).fill('https://example.invalid/none');
    await button(p,'Save').click();assert.deepEqual((await last(p)).payload.mutation.data,{kind:'reading',title:'A page',url:'https://example.invalid/none',minutes:null});
  });
@@ -164,7 +246,7 @@ async function test(browser,name,fn,language='en',width=760){
    const pages=[8,6,null,2,10,1].map((minutes,i)=>({id:i+11,revision:1,done:i===5,data:{kind:'reading',title:'Page '+i,url:'https://reading.invalid/'+i,minutes}}));
    await update(p,{items:pages});await button(p,'Reading queue').click();
    const budget=p.getByLabel('Available minutes');await budget.fill('10');
-   assert.deepEqual(await p.locator('[data-work-id]').evaluateAll(es=>es.map(e=>e.dataset.workId)),['11','14','13','16']);
+   assert.deepEqual(await p.locator('[data-work-id]').evaluateAll(es=>es.map(e=>e.dataset.workId)),['11','14','12','15','13','16']);
    assert(await p.getByText('Planned: 10 / 10 min',{exact:true}).isVisible());
    await p.getByRole('searchbox').fill('Page 1');
    assert(await p.getByText('Planned: 6 / 10 min',{exact:true}).isVisible());
