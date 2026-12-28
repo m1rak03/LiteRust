@@ -368,6 +368,22 @@ class Transport(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'deadline'):report.step(r'PENCIL_UNDO',.03)
             with log.open('a') as f:f.write(' child-replaced\n')
             with self.assertRaisesRegex(RuntimeError,'phase=undo; cause=child-replaced'):report.step(r'PENCIL_UNDO',.05)
+    def test_msvc_release_gate_does_not_guess_cargo_integration_test_directory(self):
+        # webview2-com-sys 0.39.1 links WebView2LoaderStatic on MSVC. Keep
+        # exactly the already required browser-adjacent pinned DLL; the
+        # integration-test executable directory is managed by Cargo and is
+        # not guaranteed to be target/release/deps.
+        root=Path(__file__).resolve().parents[1]
+        workflow=(root/'.github/workflows/pencil-browser-gate.yml').read_text(encoding='utf-8')
+        copies=[line.strip() for line in workflow.splitlines()
+                if line.strip().startswith('Copy-Item $loader[0].FullName ')]
+        self.assertEqual(copies,['Copy-Item $loader[0].FullName target/release/WebView2Loader.dll'])
+        self.assertIn("if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }",workflow)
+        self.assertIn('cargo test --locked --release --test pencil_adapter_state --test pencil_merged_regression',workflow)
+        self.assertIn("if ($LASTEXITCODE -ne 0) { throw 'Release-mode pencil authority or cleanup gate failed' }",workflow)
+        self.assertIn('python -B tools/pencil-browser-driver.py (Resolve-Path target/release/literust-browser.exe)',workflow)
+        self.assertLess(workflow.index('check-windows-manifest.py target/release/literust-browser.exe'),
+                        workflow.index(copies[0]))
     def test_receipts_exclusive_and_fixed_names(self):
         with tempfile.TemporaryDirectory() as root:
             driver.receipt(root,'baseline')

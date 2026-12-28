@@ -63,8 +63,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Browser compatibility manifest verification failed' }
           $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]' })
           if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }
+          # MSVC webview2-com-sys 0.39.1 integration tests link WebView2LoaderStatic.
+          # Keep the pinned DLL beside the actual browser; Cargo owns its test layout.
           Copy-Item $loader[0].FullName target/release/WebView2Loader.dll
-          Copy-Item $loader[0].FullName target/release/deps/WebView2Loader.dll
       - name: Release-mode negative authority and cleanup (no hosted permit)
         shell: pwsh
         run: |
