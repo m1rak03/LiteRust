@@ -1,4 +1,4 @@
-use crate::model::{admit, exact_match, unchanged, Native, Sample};
+use crate::model::{admit, exact_match, stamp, unchanged, url_kind, Native, Sample};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
@@ -111,7 +111,7 @@ enum Step {
     Sample,
 }
 enum Op {
-    Loaded(usize),
+    Loaded(usize, &'static str),
     Reply {
         pane: usize,
         step: Step,
@@ -153,27 +153,6 @@ fn call(
     }
     Ok(())
 }
-fn stamp(v: &Value, url: &str) -> Option<(String, String)> {
-    let t = v.get("frameTree")?;
-    if t.get("childFrames")
-        .is_some_and(|x| !x.as_array().is_some_and(Vec::is_empty))
-    {
-        return None;
-    }
-    let f = t.get("frame")?;
-    if f.get("url")?.as_str()? != url || f.get("parentId").is_some() {
-        return None;
-    }
-    let id = |k| {
-        let s = f.get(k)?.as_str()?;
-        (!s.is_empty()
-            && s.len() <= 256
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        .then(|| s.to_owned())
-    };
-    Some((id("id")?, id("loaderId")?))
-}
 fn object(v: &Value) -> Option<String> {
     if v.pointer("/result/type")?.as_str()? != "object" {
         return None;
@@ -211,6 +190,7 @@ impl Wire {
 }
 #[derive(Default)]
 struct Pane {
+    completion_source: Option<&'static str>,
     stamp: Option<(String, String)>,
     object: Option<String>,
     expected: Option<Step>,
@@ -333,6 +313,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut context = WebContext::new(Some(dir.clone()));
     let mut make = |i: usize| {
         let expected = server.urls[i].clone();
+        let completion_expected = expected.clone();
         let loaded = proxy.clone();
         WebViewBuilder::new_with_web_context(&mut context)
             .with_incognito(true)
@@ -344,9 +325,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 position: Pos::new((i * 350) as f64, 0.).into(),
                 size: Size::new(350., 400.).into(),
             })
-            .with_on_page_load_handler(move |event, _| {
+            .with_on_page_load_handler(move |event, url| {
                 if matches!(event, PageLoadEvent::Finished) {
-                    let _ = loaded.send_event(Op::Loaded(i));
+                    let _ = loaded
+                        .send_event(Op::Loaded(i, url_kind(Some(&url), &completion_expected)));
                 }
             })
             .build_as_child(&window)
@@ -390,8 +372,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }else{rejected=rejected.saturating_add(1)}
                     }else{rejected=rejected.saturating_add(1)}
                 }
-                Event::UserEvent(Op::Loaded(i))=>{
+                Event::UserEvent(Op::Loaded(i,source))=>{
                     if phase!=Phase::Baseline||panes[i].expected.is_some()||panes[i].object.is_some(){return Err("unexpected document load".into())}
+                    panes[i].completion_source=Some(source);
                     panes[i].expected=Some(Step::Frame);
                     call(&views[i],&proxy,i,Step::Frame,"Page.getFrameTree",json!({}))?;
                 }
@@ -401,7 +384,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let v=value.ok_or("CDP response missing or invalid")?;
                     let next=match step{
                         Step::Frame=>{
-                            let s=stamp(&v,&server.urls[i]).ok_or("unexpected root frame/loader")?;
+                            let s=stamp(&v,&server.urls[i]).map_err(|reason| format!(
+                                "unexpected root frame/loader: pane={i} completion_source={} reason={reason}",
+                                panes[i].completion_source.unwrap_or("missing-or-invalid")
+                            ))?;
                             let params=json!({"frameId":s.0,"worldName":format!("LiteRustWheelProbe{i}"),"grantUniveralAccess":false});
                             panes[i].stamp=Some(s);
                             Some((Step::World,"Page.createIsolatedWorld",params))
@@ -413,7 +399,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         Step::Object=>{panes[i].object=Some(object(&v).ok_or("missing retained observer object")?);None}
                         Step::Verify=>{
-                            if stamp(&v,&server.urls[i])!=panes[i].stamp{return Err("frame or loader changed".into())}
+                            let current=stamp(&v,&server.urls[i]).map_err(|reason| format!(
+                                "frame or loader changed: pane={i} reason={reason}"
+                            ))?;
+                            let previous=panes[i].stamp.as_ref().ok_or("missing retained baseline stamp")?;
+                            if current.0!=previous.0{return Err(format!("frame or loader changed: pane={i} reason=frame-id-changed").into())}
+                            if current.1!=previous.1{return Err(format!("frame or loader changed: pane={i} reason=loader-id-changed").into())}
                             Some((Step::Sample,"Runtime.callFunctionOn",json!({"objectId":panes[i].object.as_ref().ok_or("no observer")?,"functionDeclaration":"function(){return this.sample()}","returnByValue":true,"silent":true,"userGesture":false})))
                         }
                         Step::Sample=>{panes[i].sample=Some(Wire::read(&v).ok_or("invalid isolated sample")?);None}

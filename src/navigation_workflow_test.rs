@@ -6,6 +6,7 @@ mod goal;
 #[path = "navigation_checkpoint_layout_fixture.rs"]
 mod layout;
 mod live;
+mod pencil;
 mod queue;
 mod snapshot;
 use super::{AppEvent, Browser, UiCommand};
@@ -75,6 +76,12 @@ fn seed(phase: &str, url: &str) -> BrowserData {
             data.active = 1;
         }
         "checkpoint" | "evidence" => data.tabs = vec![Tab::web(url)],
+        "pencil" => {
+            data.tabs = vec![Tab::web(url)];
+            // Deterministic separate dock plane; no hover overlay while
+            // the external driver verifies the page-local native child.
+            data.sidebar.mode = "pinned".into();
+        }
         p if live::phase(p) => data.tabs = vec![Tab::web(url)],
         _ => (),
     }
@@ -175,9 +182,13 @@ pub(super) fn run() -> Result<()> {
                     | "layout"
                     | "snapshot"
                     | "snapshot-reopen"
+                    | "pencil"
             ))
     {
         return Err("Invalid workflow configuration".into());
+    }
+    if phase == "pencil" && !pencil::hosted() {
+        return Err("pencil native fixture requires hosted Windows and explicit action".into());
     }
     let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing isolated profile root")?);
     let parent = env::temp_dir().canonicalize()?;
@@ -207,6 +218,7 @@ pub(super) fn run() -> Result<()> {
                 "smart" => "form",
                 "checkpoint" => "scroll",
                 "evidence" => "evidence",
+                "pencil" => "pencil",
                 _ => "unused",
             }
         )
@@ -259,6 +271,7 @@ pub(super) fn run() -> Result<()> {
         layout: layout::State::default(),
         live: live::State::default(),
         snapshot: snapshot::State::default(),
+        pencil: pencil::State::default(),
         io: Io::default(),
         seen: Vec::new(),
         original: None,
@@ -301,6 +314,7 @@ enum Op {
     Live(live::Step),
     Snapshot(snapshot::Step),
     Queue(queue::Action),
+    Pencil(pencil::Step),
     Host(Check),
     Tools,
     Wait(Surface, String),
@@ -313,6 +327,9 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     let wait = |view, s: &str| Op::Wait(view, s.into());
     let click = |view, s| Op::Click(view, s, 1);
     let ty = |view, s, text: &str| Op::Type(view, s, text.into());
+    if phase == "pencil" {
+        return pencil::plan();
+    }
     if snapshot::phase(phase) {
         return snapshot::plan(phase, url);
     }
@@ -723,6 +740,7 @@ pub(super) struct Driver {
     layout: layout::State,
     live: live::State,
     snapshot: snapshot::State,
+    pencil: pencil::State,
     phase: String,
     url: String,
     title: String,
@@ -740,7 +758,16 @@ pub(super) struct Driver {
     start: Instant,
 }
 impl Driver {
+    pub(super) fn pencil_source(&self) -> Option<&str> {
+        (self.phase == "pencil").then_some(self.url.as_str())
+    }
+
     pub(super) fn observe(&mut self, e: &AppEvent) {
+        if self.phase == "pencil" {
+            self.pencil.observe(e);
+            return;
+        }
+
         use super::page_evidence_host::{Command, Operation, Stage};
         use AppEvent::Ui;
         if live::phase(&self.phase) {
@@ -1188,6 +1215,10 @@ impl Driver {
             }
             Op::Live(step) => self.live_check(w, step)?,
             Op::Queue(action) => self.queue_action(w, action)?,
+            Op::Pencil(step) => {
+                self.pencil
+                    .advance(step, w, &self.url, &self.path, &mut self.log, &mut self.io)?
+            }
             Op::Host(check) => self.host(w, check)?,
             Op::Snapshot(step) => self.snapshot_check(w, step)?,
             Op::Tools => {

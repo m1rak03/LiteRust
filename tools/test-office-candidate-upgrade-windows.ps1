@@ -81,6 +81,31 @@ $fixtureBookmarkTitle = 'Office candidate stable bookmark'
 $fixtureHistoryTitle = 'Office candidate stable history'
 $fixtureMarker = 'office-candidate-fixture-' + [Guid]::NewGuid().ToString('N')
 
+function Select-FixtureNodeExecutable([object[]]$Applications) {
+    # The hosted runner can have several native Node installations in PATH.
+    # Use its normal first application, never project .Source over the array.
+    if ($Applications.Count -lt 1) { throw 'No native node.exe for the owned navigation fixture' }
+    $application = $Applications[0]
+    if ($application -isnot [Management.Automation.ApplicationInfo] -or
+        $application.CommandType -ne [Management.Automation.CommandTypes]::Application) {
+        throw 'Navigation fixture launcher is not a native application'
+    }
+    $source = $application.Source
+    if ($source -isnot [string] -or [string]::IsNullOrWhiteSpace($source) -or
+        -not [IO.Path]::IsPathFullyQualified($source)) {
+        throw 'Navigation fixture launcher did not resolve to one absolute path'
+    }
+    $resolved = [IO.Path]::GetFullPath($source)
+    if (-not [string]::Equals([IO.Path]::GetFileName($resolved),'node.exe',[StringComparison]::OrdinalIgnoreCase) -or
+        -not [IO.File]::Exists($resolved)) {
+        throw 'Navigation fixture launcher is not an existing native node.exe'
+    }
+    return $resolved
+}
+function Resolve-FixtureNodeExecutable {
+    $applications = @(Get-Command -Name node.exe -CommandType Application -ErrorAction Stop)
+    return Select-FixtureNodeExecutable $applications
+}
 function Invoke-VerifiedInstaller([string]$Path, [string]$Arguments = '/S') {
     $process = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
     if (-not $process.WaitForExit(180000)) {
@@ -275,7 +300,8 @@ try {
         # into the old browser's profile or derive edges from its pre-existing history.
         $nonce = [Guid]::NewGuid().ToString('N')
         $records = Join-Path $caseRoot 'navigation-server.txt'
-        $pageServer = Start-Process -FilePath (Get-Command node -CommandType Application).Source `
+        $nodeExecutable = Resolve-FixtureNodeExecutable
+        $pageServer = Start-Process -FilePath $nodeExecutable `
             -ArgumentList @('tools/candidate-navigation-page.cjs',$nonce) -PassThru -RedirectStandardOutput $records
         $deadline = [DateTime]::UtcNow.AddSeconds(10)
         do {

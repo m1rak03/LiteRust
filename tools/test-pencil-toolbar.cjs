@@ -14,7 +14,7 @@ async function run(){
  const browser=await chromium.launch({executablePath:process.env.LITERUST_CHROMIUM||process.env.LITERUST_TEST_BROWSER_EXECUTABLE||undefined});
  try{
   console.log('Chromium',browser.version());
-  // Exact shipping wiring deliberately does not embed the module yet.
+  // Missing module remains a fail-closed fallback; the shipping host now embeds it.
   const inactive=await browser.newPage();
   try{
     await inactive.setContent(raw);
@@ -22,8 +22,22 @@ async function run(){
     assert(await inactive.locator('#pencil-ui').isHidden());assert(await inactive.locator('#pencil-ui').evaluate(e=>e.inert));
     await inactive.locator('#pencil-toggle').evaluate(e=>e.click());
     assert.equal(await inactive.evaluate(()=>sent.filter(x=>x.action==='pencil_command').length),0);
-    console.log('PASS shipping placeholder remains hidden and inert even with mock model while module is absent');
+    console.log('PASS missing module fallback remains hidden and inert even with mock model');
   }finally{await inactive.close();}
+  const disabled=await browser.newPage();
+  try{
+    await disabled.setContent(html);
+    await disabled.evaluate(()=>{window.sent=[];window.ipc={postMessage:s=>sent.push(JSON.parse(s))};
+      window.normal={...state,private_mode:false,tabs:[{id:8,title:'Current'}],active:0,live_ids:[8],url:'https://local.invalid/guide',current_workspace:0};
+      browserUpdate({...normal,pencil_toolbar:null});
+    });
+    assert(await disabled.locator('#pencil-ui').isHidden());assert(await disabled.locator('#pencil-ui').evaluate(e=>e.inert));
+    await disabled.evaluate(()=>browserUpdate({...normal,pencil_toolbar:{available:false}}));
+    await disabled.locator('#pencil-toggle').evaluate(e=>e.click());
+    assert.equal(await disabled.evaluate(()=>sent.filter(x=>x.action==='pencil_command').length),0);
+    assert(await disabled.locator('#pencil-ui').isHidden());assert(await disabled.locator('#pencil-ui').evaluate(e=>e.inert));
+    console.log('PASS embedded shipping module remains hidden and inert without native authority');
+  }finally{await disabled.close();}
   for(const lang of ['en','ru'])for(const width of [320,390,690,900,1120]){
    const p=await browser.newPage({viewport:{width,height:650},reducedMotion:'reduce'}),errors=[],requests=[];
    p.on('pageerror',e=>errors.push(String(e)));p.on('request',r=>requests.push(r.url()));

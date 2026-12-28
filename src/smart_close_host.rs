@@ -22,6 +22,10 @@ struct Pending {
 }
 
 impl Browser {
+    #[cfg(windows)]
+    pub(super) fn pencil_smart_close_clear(&self) -> bool {
+        self.smart_close.pending.is_none()
+    }
     pub(super) fn smart_close_foreground(&self) -> bool {
         #[cfg(windows)]
         {

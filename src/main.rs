@@ -22,6 +22,8 @@ mod link_origin_native;
 mod navigation_work_ui;
 mod office_ui;
 mod page_evidence_host;
+#[cfg(windows)]
+mod pencil_browser_host;
 mod smart_close_host;
 #[cfg(windows)]
 mod split_heading_ui;
@@ -645,6 +647,10 @@ enum AppEvent {
     },
     Ui(UiCommand),
     #[cfg(windows)]
+    PencilCommand(literust_browser::pencil_adapter_state::Command),
+    #[cfg(windows)]
+    PencilEvent(literust_browser::pencil_adapter::Event),
+    #[cfg(windows)]
     NativeLinkSelected(link_origin_native::Selected),
     #[cfg(windows)]
     ConfirmLinkGroup {
@@ -821,6 +827,8 @@ struct TranslationDocument {
 
 #[derive(Serialize)]
 struct ToolbarState<'a> {
+    #[cfg(windows)]
+    pencil_toolbar: Option<literust_browser::pencil_adapter_state::Model>,
     goal_summary: Option<literust_browser::goal_session::Summary<'a>>,
     #[cfg(windows)]
     heading_sync: literust_browser::split_heading_host::ToolbarState,
@@ -918,6 +926,8 @@ struct SplitSummary<'a> {
 }
 
 struct LivePage {
+    #[cfg(windows)]
+    pencil_owner: literust_browser::pencil_adapter::PageRevocation,
     workspace: workspaces::Id,
     allow_internal_navigation: std::rc::Rc<std::cell::Cell<bool>>,
     pending_html_navigation: std::rc::Rc<std::cell::Cell<bool>>,
@@ -979,6 +989,8 @@ fn next_print_window_instance() -> u64 {
 }
 
 struct Browser {
+    #[cfg(windows)]
+    pencil_window: std::cell::RefCell<pencil_browser_host::State>,
     #[cfg(windows)]
     link_origin: link_origin_native::State,
     print_window_instance: u64,
@@ -1103,6 +1115,8 @@ impl Browser {
             checkpoint_return: Default::default(),
             work_reminders: Default::default(),
             page_evidence_host: Default::default(),
+            #[cfg(windows)]
+            pencil_window: Default::default(),
             dock_state_cache: std::cell::RefCell::new(String::new()),
             toolbar_state_cache: Default::default(),
             local_profiles,
@@ -1501,6 +1515,8 @@ impl Browser {
     }
 
     fn apply_page_zoom(&self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let zoom = f64::from(self.data.browser_settings.zoom_percent) / 100.0;
         for page in self.pages.values() {
             let _ = page.view.zoom(zoom);
@@ -1508,6 +1524,8 @@ impl Browser {
     }
 
     fn use_shared_profile(&mut self, profile: std::rc::Rc<storage::ProfileData>) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let zoom_changed =
             profile.browser_settings.zoom_percent != self.data.browser_settings.zoom_percent;
         let rules_changed = profile.network_blocking != self.data.network_blocking
@@ -1636,6 +1654,8 @@ impl Browser {
 
     fn select_workspace(&mut self, id: workspaces::Id) {
         #[cfg(windows)]
+        self.pencil_boundary();
+        #[cfg(windows)]
         if id != self.workspace_id() {
             self.cancel_live_revisit();
             self.heading_boundary();
@@ -1763,6 +1783,8 @@ impl Browser {
         let url = self.current_url();
         let goal_mark = literust_browser::goal_session::active_mark(&self.data, self.private_mode);
         let state = ToolbarState {
+            #[cfg(windows)]
+            pencil_toolbar: self.pencil_toolbar_model(),
             goal_summary: literust_browser::goal_session::summary(&self.data, self.private_mode),
             #[cfg(windows)]
             heading_sync: self.heading_state(),
@@ -2281,11 +2303,19 @@ impl Browser {
         let history_shell_delivered = std::rc::Rc::new(std::cell::Cell::new(None));
         let click_shell = history_shell.clone();
         let click_delivered = history_shell_delivered.clone();
+        #[cfg(windows)]
+        let pencil_owner = literust_browser::pencil_adapter::PageRevocation::default();
+        #[cfg(windows)]
+        let pencil_nav = pencil_owner.weak();
+        #[cfg(windows)]
+        let pencil_load = pencil_owner.weak();
         let mut builder = builder
             .with_visible(false)
             .with_bounds(bounds)
             .with_initialization_script(PAGE_ACTIVITY)
             .with_navigation_handler(move |url| {
+                #[cfg(windows)]
+                pencil_nav.revoke();
                 // NavigateToString uses a runtime-specific navigation URI. Only the
                 // next application-requested HTML load receives this allowance.
                 if pending_html.replace(false)
@@ -2400,6 +2430,10 @@ impl Browser {
                 NewWindowResponse::Deny
             })
             .with_on_page_load_handler(move |event, url| {
+                #[cfg(windows)]
+                if matches!(event, PageLoadEvent::Started) {
+                    pencil_load.revoke();
+                }
                 let _ = load_proxy.send_event(AppEvent::Page {
                     tab_id,
                     generation,
@@ -2464,6 +2498,8 @@ impl Browser {
         #[cfg(windows)]
         let (history_source, history_observer) = {
             let start_state = std::rc::Rc::downgrade(&history);
+            let pencil_start = pencil_owner.weak();
+            let pencil_finish = pencil_owner.weak();
             let finish_state = std::rc::Rc::downgrade(&history);
             let start_serial = navigation_serial.clone();
             let start_proxy = self.proxy.clone();
@@ -2471,6 +2507,7 @@ impl Browser {
             let observer = history_observer::install(
                 &view,
                 move |start| {
+                    pencil_start.revoke();
                     let Some(state) = start_state.upgrade() else {
                         return;
                     };
@@ -2504,6 +2541,9 @@ impl Browser {
                     }
                 },
                 move |complete| {
+                    if complete.is_none() {
+                        pencil_finish.revoke();
+                    }
                     let Some(state) = finish_state.upgrade() else {
                         return;
                     };
@@ -2530,6 +2570,7 @@ impl Browser {
             )
             .ok();
             let gap_state = std::rc::Rc::downgrade(&history);
+            let pencil_gap = pencil_owner.weak();
             let gap_serial = navigation_serial.clone();
             let gap_internal = allow_internal_navigation.clone();
             let gap_proxy = self.proxy.clone();
@@ -2538,6 +2579,7 @@ impl Browser {
             let source = history_runtime::SourceGuard::install(
                 &view,
                 move |source| {
+                    pencil_gap.revoke();
                     // Internal app-owned HTML has no web-history lineage. Same-document
                     // site movements invalidate the graph and queued document identity.
                     if !gap_internal.get() {
@@ -2598,6 +2640,8 @@ impl Browser {
                 None
             };
         Ok(LivePage {
+            #[cfg(windows)]
+            pencil_owner,
             #[cfg(windows)]
             _link_menu: link_menu,
             #[cfg(windows)]
@@ -2697,6 +2741,8 @@ impl Browser {
     // Both panes stay active. Cached background tabs keep DOM and scroll
     // position until evicted and reloaded through the same creation path.
     fn show_active(&mut self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         self.cancel_checkpoint_refresh();
         self.smart_close_dismiss();
         let mut active = self.active_id();
@@ -2768,6 +2814,8 @@ impl Browser {
     }
 
     fn load_active_as(&mut self, intent: NavigationIntent) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         self.smart_close_dismiss();
         let id = self.active_id();
         #[cfg(windows)]
@@ -2841,6 +2889,8 @@ impl Browser {
     }
 
     fn load_page_url_as(&mut self, id: u64, url: &str, intent: NavigationIntent) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let Some(page) = self.pages.get(&id) else {
             return;
         };
@@ -3172,6 +3222,8 @@ impl Browser {
     }
 
     fn navigate_internal_as(&mut self, url: &str, intent: NavigationIntent) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         if !storage::valid_tab_url(url) {
             return;
         }
@@ -3286,6 +3338,8 @@ impl Browser {
     }
 
     fn focus_split_pane(&mut self, pane: split_view::Pane) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let Some(split) = &mut self.data.split else {
             return;
         };
@@ -3324,6 +3378,8 @@ impl Browser {
     }
 
     fn new_tab(&mut self, url: Option<&str>) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let _ = self.create_tab(url);
     }
 
@@ -3375,6 +3431,8 @@ impl Browser {
     }
 
     fn handle(&mut self, command: UiCommand) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         if self.appearance_open
             && self.panel.as_deref() != Some("settings")
             && matches!(
@@ -4713,6 +4771,8 @@ impl Browser {
 
     fn invalidate_history_runtime(&mut self) {
         #[cfg(windows)]
+        self.pencil_boundary();
+        #[cfg(windows)]
         self.cancel_live_revisit();
         #[cfg(windows)]
         self.link_origin.boundary();
@@ -4727,6 +4787,8 @@ impl Browser {
     }
 
     fn reload_native_page(&self, page: &LivePage, label: &str) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         #[cfg(windows)]
         {
             page.history
@@ -5238,6 +5300,8 @@ impl Browser {
     }
 
     fn resize(&self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let _ = self.toolbar.evaluate_script(&format!(
             "window.updateWindowState?.({});",
             self.window.is_maximized()
@@ -5778,6 +5842,18 @@ fn run_browser(
         #[cfg(windows)]
         cross_test.as_mut(),
     )?];
+    #[cfg(windows)]
+    if let Some(source) = workflow
+        .as_ref()
+        .and_then(navigation_workflow_test::Driver::pencil_source)
+    {
+        windows[0].pencil_enable_fixture(
+            _profile_lock
+                .as_ref()
+                .ok_or("pencil fixture needs isolated lock")?,
+            source,
+        )?;
+    }
     if let Some(url) = launch_url {
         windows[0].new_tab(Some(url));
     }
@@ -5883,8 +5959,14 @@ fn run_browser(
                             browser.sync_toolbar();
                             placement_save_at = Some(now + std::time::Duration::from_millis(250));
                         }
-                        WindowEvent::Moved(_) => placement_save_at = Some(now + std::time::Duration::from_millis(250)),
+                        WindowEvent::Moved(_) => {
+                            #[cfg(windows)]
+                            browser.pencil_boundary();
+                            placement_save_at=Some(now+std::time::Duration::from_millis(250));
+                        },
                         WindowEvent::Focused(false) => {
+                            #[cfg(windows)]
+                            if !windows_platform::is_foreground_window(&browser.window){browser.pencil_boundary();}
                             browser.sync_work_reminders();
                             #[cfg(windows)]
                             if !windows_platform::is_foreground_window(&browser.window) {
@@ -5897,7 +5979,11 @@ fn run_browser(
                                 browser.smart_close_dismiss();
                             }
                         }
-                        WindowEvent::CloseRequested => browser.window_close_request(),
+                        WindowEvent::CloseRequested => {
+                            #[cfg(windows)]
+                            browser.pencil_boundary();
+                            browser.window_close_request();
+                        },
                         _ => {}
                     }
                 }
@@ -5982,6 +6068,8 @@ fn run_browser(
             history_mode_host::process(&mut windows, index, focused, &pending_sessions, &pending_clear, data_file.as_deref());
         }
         for browser in windows.iter_mut() {
+            #[cfg(windows)]
+            browser.pencil_process(_profile_lock.as_ref());
             browser.expire_checkpoint_refresh();
             browser.invalidate_page_evidence();
         }
@@ -6254,7 +6342,11 @@ fn run_browser(
         let smart_close_at = windows.iter().flat_map(|b|[b.smart_close_deadline(),b.window_close_deadline()]).flatten().min();
         let checkpoint_at=windows.iter().flat_map(|b|[b.checkpoint_capture_deadline(),b.checkpoint_refresh_deadline()]).flatten().min();
         let evidence_at = windows.iter().filter_map(Browser::evidence_deadline).min();
-        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at, smart_close_at, checkpoint_at, evidence_at, work_due_at, section_at].into_iter().flatten().min()
+        #[cfg(windows)]
+        let pencil_at=windows.iter().filter_map(Browser::pencil_deadline).min();
+        #[cfg(not(windows))]
+        let pencil_at=None;
+        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at, smart_close_at, checkpoint_at, evidence_at, work_due_at, section_at,pencil_at].into_iter().flatten().min()
             .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         // Self-test steps only exercise owned controls; normal dispatch, durable writes,
         // checkpoint window creation, focus checks and WebView callbacks above are unmodified.
@@ -6405,6 +6497,12 @@ fn create_browser_with_fixture_toolbar(
             if request.uri() == "about:blank" && request.body().len() <= 2_100_000 {
                 #[cfg(windows)]
                 {
+                    if let Some(command) =
+                        literust_browser::pencil_adapter_state::parse_toolbar(request.body())
+                    {
+                        let _ = toolbar_proxy.send_event(AppEvent::PencilCommand(command));
+                        return;
+                    }
                     if request.body().len() <= 2048 {
                         if let Ok(link_origin_native::ToolbarCommand::ConfirmLinkGroup {
                             preview,
@@ -6447,6 +6545,14 @@ fn create_browser_with_fixture_toolbar(
     let toolbar_html = security::control_document(&literust_browser::i18n::template(
         &TOOLBAR
             .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
+            .replace(
+                "/* PENCIL_TOOLBAR_CSS */",
+                include_str!("../ui/pencil-toolbar.css"),
+            )
+            .replace(
+                "/* PENCIL_TOOLBAR_SCRIPT */",
+                include_str!("../ui/pencil-toolbar.js"),
+            )
             .replace(
                 "/* PAGE_EVIDENCE_CSS */",
                 include_str!("../ui/page-evidence-panel.css"),
@@ -6675,6 +6781,10 @@ fn dispatch_window_browser_event<'a>(
 
 fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
     match event {
+        #[cfg(windows)]
+        AppEvent::PencilCommand(command) => browser.pencil_command(command),
+        #[cfg(windows)]
+        AppEvent::PencilEvent(event) => browser.pencil_event(event),
         #[cfg(windows)]
         AppEvent::NativeLinkSelected(request) => browser.open_link_selected(request),
         #[cfg(windows)]

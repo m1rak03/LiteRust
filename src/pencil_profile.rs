@@ -135,6 +135,11 @@ impl ProfileDraft {
     }
 }
 impl<'lock> PencilSlot<'lock> {
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn same_fixture_lock(&self, token: &Weak<()>) -> bool {
+        Weak::ptr_eq(&Arc::downgrade(self.guard.pencil_token()), token)
+    }
+
     /// This constructor is inert. A private session cannot acquire a slot.
     pub fn new(scope: Scope<'lock>) -> Result<Self, Error> {
         match scope {

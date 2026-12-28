@@ -31,6 +31,11 @@ pub struct Command {
     pub epoch: u64,
     pub revision: u64,
 }
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PencilCommand(<redacted>)")
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {

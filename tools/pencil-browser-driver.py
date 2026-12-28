@@ -1,0 +1,171 @@
+"""Hosted Windows product-path pencil gate using existing strict OS driver.
+
+The browser uses its normal toolbar and adapter, enabled ONLY by the validated
+owned workflow. This launcher owns the exact child process and temporary
+profile, serves one nonce-bound synthetic document, samples its pixels and
+submits fixed balanced mouse/key batches. No user desktop, global hook or site.
+"""
+import importlib.util
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+spec=importlib.util.spec_from_file_location('pencil_standalone',Path(__file__).with_name('pencil-draw-driver.py'))
+draw=importlib.util.module_from_spec(spec);spec.loader.exec_module(draw)
+base=draw.base
+check=base.check
+
+HTML=b"""<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none'">
+<title>Owned pencil test</title><style>html,body{margin:0;background:#163e73}#target{position:fixed;inset:0;background:#163e73;border:0;outline:none;color:#163e73}</style>
+<button id=target aria-label="Owned synthetic pointer and key target"></button><script>
+const b=document.getElementById('target');b.onclick=e=>{if(e.isTrusted&&e.button===0&&e.detail>=1)b.dataset.click='yes'};
+b.onkeydown=e=>{if(e.isTrusted&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&/^[0-9]$/.test(e.key))b.dataset.digits=((b.dataset.digits||'')+e.key).slice(0,8)}
+</script>"""
+
+
+class BrowserDesktop(draw.PencilDesktop):
+    def __init__(self,proc,root,parent,toolbar):
+        self.toolbar=toolbar
+        super().__init__(proc,root,parent)
+        self.guard()
+    def under(self,hwnd):
+        return super().under(hwnd) or bool(hwnd and (hwnd==self.toolbar or self.u.IsChild(self.toolbar,hwnd)))
+    def guard(self):
+        focus=super().guard()
+        u=self.u
+        check(self.toolbar!=self.parent and self.owned(self.toolbar) and u.GetParent(self.toolbar)==self.root
+              and u.GetAncestor(self.toolbar,2)==self.root and u.IsWindowVisible(self.toolbar),'Lost owned toolbar')
+        return focus
+    def at(self,xy,hit_kind):
+        p=super().at(xy,hit_kind)
+        hit=self.u.WindowFromPoint(p)
+        check(hit==self.parent or self.u.IsChild(self.parent,hit),'Point ceased to hit the exact page container')
+        return p
+
+
+class Reports:
+    def __init__(self,root,proc):
+        self.path=Path(root)/'workflow.log';self.proc=proc;self.index=0
+    def step(self,pattern,timeout=30):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            if self.path.exists():
+                # The native log can be observed mid-write: process complete
+                # newline-terminated records only, without replaying any input.
+                lines=self.path.read_text(encoding='utf-8').splitlines(keepends=True)
+                while self.index<len(lines):
+                    line=lines[self.index]
+                    if not line.endswith('\n'):break
+                    self.index+=1;line=line.rstrip('\r\n')
+                    if line.startswith('FAIL '):raise RuntimeError('Native browser fixture failed: '+line[:220])
+                    m=re.fullmatch(pattern,line,re.ASCII)
+                    if m:return m.groups()
+                    if line.startswith('PENCIL_') or line.startswith('PASS '):raise RuntimeError('Unexpected native pencil phase')
+            check(self.proc.poll() is None,'Native browser terminated before expected phase')
+            time.sleep(.025)
+        raise RuntimeError('Native browser fixture deadline: '+pattern)
+
+
+def receipt(root,name):
+    check(name in ('baseline','draw','undo','review'),'Unknown receipt')
+    with (Path(root)/f'pencil-{name}.receipt').open('xb') as f:f.write(b'ok\n')
+
+
+def server_for(nonce):
+    hits=[]
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_GET(self):
+            if self.path=='/'+nonce+'/pencil':
+                hits.append('pencil')
+                self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8')
+                self.send_header('Content-Length',str(len(HTML)));self.send_header('Cache-Control','no-store');self.end_headers()
+                self.wfile.write(HTML)
+            else:
+                if self.path!='/favicon.ico':hits.append('unexpected')
+                self.send_response(404);self.end_headers()
+    s=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
+    return s,t,hits
+
+
+def drive(exe,action):
+    check(base.hosted(os.environ,sys.platform),'Requires disposable GitHub-hosted Windows')
+    check(exe==Path('target/release/literust-browser.exe').resolve(strict=True),'Only built checkout browser may run')
+    check(action in ('save','dismiss','revoke'),'Explicit fixture action required')
+    nonce=secrets.token_hex(16)
+    root=tempfile.mkdtemp(prefix=f'literust-wf-{nonce}-pencil-')
+    host,thread,hits=server_for(nonce)
+    try:
+        with base.preserve_primary(lambda:base.cleanup_profile(root),'browser profile'):
+            env={k:v for k,v in os.environ.items() if not k.upper().startswith(('WEBVIEW2_','LITERUST_')) and k.upper() not in ('LOCALAPPDATA','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY')}
+            env.update(LOCALAPPDATA=root,LITERUST_WF_NONCE=nonce,LITERUST_WF_PHASE='pencil',
+                       LITERUST_WF_PORT=str(host.server_address[1]),LITERUST_PENCIL_TEST_ACTION=action)
+            proc=subprocess.Popen([str(exe),'--session-self-test','navigation-workflows'],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            errors=[]
+            def drain():
+                for line in proc.stderr:
+                    errors.append(line.decode('utf-8',errors='replace')[-500:])
+                    if len(errors)>16:errors.pop(0)
+            threading.Thread(target=drain,daemon=True).start()
+            with base.preserve_primary(lambda:base.stop_process(proc),'browser process'):
+                try:
+                    report=Reports(root,proc)
+                    hwnds=tuple(map(int,report.step(r'PENCIL_BASELINE (\d+) (\d+) (\d+)',40)))
+                    d=BrowserDesktop(proc,*hwnds)
+                    a1,a2,b1,b2=(92,112),(140,116),(202,154),(242,170)
+                    for p in (a1,a2,b1,b2):check(d.color(p,'page')==draw.BLUE,'Unexpected baseline, no OS input')
+                    receipt(root,'baseline')
+                    (handle,)=report.step(r'PENCIL_DRAW (\d+)');d.canvas=int(handle)
+                    d.token=d.u.GetPropW(d.canvas,'LiteRustPencilSurfaceOwner')
+                    d.focus=d.guard()
+                    blank=d.settle('active product pencil',a1,'draw',lambda v:draw.channel_delta(v,draw.BLUE)>=12)
+                    for p in (a2,b1,b2):check(d.color(p,'draw')==blank,'Uneven blank active canvas')
+                    for points,probes in ((draw.FIRST,(a1,a2)),(draw.SECOND,(b1,b2))):
+                        d.drag(points)
+                        for p in probes:d.settle('native bent segment',p,'draw',lambda v:draw.channel_delta(v,blank)>=48)
+                    check(d.color((116,128),'draw')==blank,'Expected bent line, got chord')
+                    d.drag(draw.SCRATCH,True)
+                    d.settle('cancelled product path',(112,186),'draw',lambda v:v==blank)
+                    receipt(root,'draw')
+                    report.step(r'PENCIL_UNDO');d.focus=None
+                    for p in (b1,b2):d.settle('second path undone',p,'draw',lambda v:v==blank)
+                    for p in (a1,a2):check(draw.channel_delta(d.color(p,'draw'),blank)>=48,'First stroke erased')
+                    receipt(root,'undo')
+                    if action=='revoke':
+                        report.step(r'PENCIL_REVOKED')
+                        check(not d.u.IsWindow(d.canvas),'Native child survived same-address reload')
+                    else:
+                        report.step(r'PENCIL_REVIEW')
+                        check(not d.u.IsWindow(d.canvas),'Done failed to destroy child before review')
+                        d.canvas=None;d.focus=None
+                        for p in (a1,a2):d.settle('original page restored',p,'page',lambda v:v==draw.BLUE)
+                        # Real page input at previous ink pixel, not CDP coordinates.
+                        d.click_at(a1,'page')
+                        d.focus=d.guard()
+                        check(d.focus==d.parent or d.u.IsChild(d.parent,d.focus),'Page focus not restored after native click')
+                        for vk in base.digits('8264'):d.number(vk)
+                        receipt(root,'review')
+                    report.step(r'PASS pencil',40)
+                    check(proc.wait(timeout=5)==0,'Native browser fixture failed after report')
+                    check(hits==(['pencil','pencil'] if action=='revoke' else ['pencil']),'Unexpected owned HTTP request')
+                except BaseException:
+                    print('Owned browser stderr: '+''.join(errors)[-2000:],file=sys.stderr)
+                    raise
+    finally:
+        host.shutdown();host.server_close();thread.join(timeout=5)
+    print(f'PASS product-path pencil {action}: native paths, cancel, undo, '+('same-address reload revocation without write' if action=='revoke' else 'Done destruction, real page keys and explicit sidecar outcome'))
+
+
+if __name__=='__main__':
+    if not base.hosted(os.environ,sys.platform):raise SystemExit('UNVERIFIED: hosted Windows required')
+    check(len(sys.argv)==2,'Expected exact checkout executable')
+    exe=Path(sys.argv[1]).resolve(strict=True)
+    for action in ('save','dismiss','revoke'):drive(exe,action)

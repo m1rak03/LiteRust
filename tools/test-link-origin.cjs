@@ -28,6 +28,26 @@ const {chromium}=require('playwright');
     await page.evaluate(()=>browserUpdate({...state,settings_tab:false,service_panel:null,tabs:[{id:1,title:'L22 Source'}],active:0,url:'http://127.0.0.1/'}));
     assert(await accountClose.isHidden());
     console.log('PASS: first-run Accounts has one named Close; click requests closing that service tab, not a preference or external account.');
+    // The native driver selects only this literal tab title with one click;
+    // prove the actual toolbar title body cannot trigger the sibling Close.
+    // This is Chromium DOM evidence, not a Windows UIA provider claim.
+    await page.evaluate(()=>browserUpdate({...state,settings_tab:false,service_panel:null,
+      tabs:[{id:1,title:'L22 Source'},{id:2,title:'L22 Popup'},{id:3,title:'L22 A'},{id:4,title:'L22 B'}],
+      active:1,url:'http://127.0.0.1/'}));
+    const source=page.locator('[data-tab-id="1"]');
+    const sourceTitle=source.locator('.tab-title');
+    const sourceClose=source.locator('.tab-close');
+    assert.equal(await sourceTitle.textContent(),'L22 Source');
+    const bounds=await sourceTitle.boundingBox(), closeBounds=await sourceClose.boundingBox();
+    assert(bounds&&closeBounds&&bounds.width>=3&&bounds.height>=3);
+    assert(bounds.x+bounds.width<=closeBounds.x,'source title and sibling Close overlap');
+    const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
+    assert(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.closest('.tab-title')?.textContent==='L22 Source',{x,y}));
+    await page.evaluate(()=>{sent=[]});
+    await page.mouse.click(x,y);
+    const selects=await page.evaluate(()=>sent.filter(m=>m.action==='select_tab'||m.action==='close_tab'));
+    assert.deepEqual(selects,[{action:'select_tab',index:0,tab_id:1}]);
+    console.log('PASS: actual local source-title body chooses exactly source tab, not close; title/close bounds separated.');
     await init(tabs);
     const tab=id=>page.locator('[data-tab-id="'+id+'"]');
     const action=page.locator('#group-related');

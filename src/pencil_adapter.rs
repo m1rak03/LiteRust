@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Instant,
 };
 use webview2_com::{
@@ -69,6 +69,101 @@ pub enum Event {
 impl std::fmt::Debug for Event {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PencilAdapterEvent(<redacted>)")
+    }
+}
+
+/// Hosted test only: exact workflow arguments, nonce-bound loopback document
+/// and already-owned empty temporary-profile lock. Never enables ordinary app.
+#[derive(Clone)]
+pub struct FixturePermit {
+    source: String,
+    lock: std::sync::Weak<()>,
+}
+impl FixturePermit {
+    pub fn admit(lock: &crate::profile::ProfileLock, source: &str) -> Option<Self> {
+        use std::{env, path::PathBuf};
+        if env::args().skip(1).collect::<Vec<_>>()
+            != ["--session-self-test", "navigation-workflows"]
+            || env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+            || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+            || env::var("RUNNER_OS").as_deref() != Ok("Windows")
+            || env::var("LITERUST_WF_PHASE").as_deref() != Ok("pencil")
+            || !matches!(
+                env::var("LITERUST_PENCIL_TEST_ACTION").as_deref(),
+                Ok("save" | "dismiss" | "revoke")
+            )
+            || env::vars_os().any(|(k, _)| {
+                k.to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("WEBVIEW2_")
+            })
+        {
+            return None;
+        }
+        let nonce = env::var("LITERUST_WF_NONCE").ok()?;
+        let port: u16 = env::var("LITERUST_WF_PORT").ok()?.parse().ok()?;
+        if nonce.len() != 32
+            || !nonce
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || port == 0
+            || source != format!("http://127.0.0.1:{port}/{nonce}/pencil")
+        {
+            return None;
+        }
+        let root = PathBuf::from(env::var_os("LOCALAPPDATA")?);
+        let name = root.file_name()?.to_str()?;
+        let temp = env::temp_dir().canonicalize().ok()?;
+        use std::os::windows::fs::MetadataExt;
+        let expected = temp.join(name).join("LiteRustBrowser");
+        if !root.is_absolute()
+            || !name.starts_with(&format!("literust-wf-{nonce}-pencil-"))
+            || root.canonicalize().ok()? != temp.join(name)
+            || root.join("LiteRustBrowser").canonicalize().ok()? != expected
+            || lock.owned_root()? != expected.as_path()
+            || std::fs::symlink_metadata(&root).ok()?.file_attributes() & 0x400 != 0
+            || std::fs::symlink_metadata(&expected).ok()?.file_attributes() & 0x400 != 0
+        {
+            return None;
+        }
+        Some(Self {
+            source: source.into(),
+            lock: std::sync::Arc::downgrade(lock.pencil_token()),
+        })
+    }
+    fn matches(&self, n: &NativeSnapshot) -> bool {
+        self.lock.upgrade().is_some() && n.workspace == 0 && n.source == self.source
+    }
+    fn matches_slot(&self, slot: &PencilSlot<'_>) -> bool {
+        slot.same_fixture_lock(&self.lock)
+    }
+}
+/// Exact LivePage-owned native lifecycle latch, dropped before its WebView.
+#[derive(Default)]
+pub struct PageRevocation(Rc<RefCell<Option<Revoker>>>);
+#[derive(Clone)]
+pub struct PageWeakRevocation(Weak<RefCell<Option<Revoker>>>);
+impl PageRevocation {
+    pub fn weak(&self) -> PageWeakRevocation {
+        PageWeakRevocation(Rc::downgrade(&self.0))
+    }
+    pub fn revoke(&self) {
+        self.weak().revoke();
+    }
+}
+impl Drop for PageRevocation {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+impl PageWeakRevocation {
+    pub fn revoke(&self) {
+        if let Some(slot) = self.0.upgrade() {
+            let r = slot.borrow().clone();
+            if let Some(r) = r {
+                r.revoke();
+            }
+        }
     }
 }
 
@@ -319,6 +414,8 @@ pub struct Adapter {
     ui_scope: NativeSnapshot,
     gate: Rc<WindowGate>,
     availability_epoch: u64,
+    page: PageWeakRevocation,
+    fixture: Option<FixturePermit>,
     host: Host,
     transport: Option<Transport>,
     revoker: Option<Revoker>,
@@ -334,6 +431,8 @@ impl Adapter {
         availability_epoch: u64,
         ui_scope: NativeSnapshot,
         gate: Rc<WindowGate>,
+        page: PageWeakRevocation,
+        fixture: Option<FixturePermit>,
         events: Rc<dyn Fn(Event)>,
     ) -> Result<Self> {
         let state = State::new(owner, availability_epoch).map_err(|_| Error::State)?;
@@ -343,6 +442,8 @@ impl Adapter {
             ui_scope,
             gate,
             availability_epoch,
+            page,
+            fixture,
             host: Host::default(),
             transport: None,
             revoker: None,
@@ -353,8 +454,35 @@ impl Adapter {
             events,
         })
     }
+    fn authorized(&self) -> bool {
+        product_ready()
+            || self
+                .fixture
+                .as_ref()
+                .is_some_and(|p| p.matches(&self.ui_scope))
+    }
+    pub fn fixture_path_count(&self) -> Option<usize> {
+        self.fixture
+            .as_ref()
+            .filter(|p| p.matches(&self.ui_scope))?;
+        Some(self.state.path_count())
+    }
+    pub fn fixture_surface(&self) -> Option<HWND> {
+        if !self
+            .fixture
+            .as_ref()
+            .is_some_and(|p| p.matches(&self.ui_scope))
+        {
+            return None;
+        }
+        self.surface
+            .as_ref()
+            .filter(|s| s.current())
+            .map(Surface::handle)
+    }
     pub fn toolbar(&self, live: &Live<'_>) -> Option<Model> {
-        if !product_ready()
+        if !self.authorized()
+            || self.revoker.as_ref().is_some_and(Revoker::revoked)
             || !self.gate.current(self.availability_epoch)
             || live.checked() != Some(&self.ui_scope)
         {
@@ -384,6 +512,15 @@ impl Adapter {
     fn teardown(&mut self) {
         if let Some(r) = self.revoker.take() {
             r.revoke();
+            if let Some(page) = self.page.0.upgrade() {
+                let mut slot = page.borrow_mut();
+                if slot
+                    .as_ref()
+                    .is_some_and(|x| Rc::ptr_eq(&x.surface, &r.surface))
+                {
+                    slot.take();
+                }
+            }
         }
         self.surface = None;
         if let Some(mut d) = self.draft.take() {
@@ -409,7 +546,7 @@ impl Adapter {
     }
     pub fn command(&mut self, command: Command, live: &Live<'_>) -> Result<Option<Ack>> {
         // Guard before any host lease allocation, native call or store read.
-        if !product_ready() {
+        if !self.authorized() {
             return Err(Error::Disabled);
         }
         if !self.gate.current(self.availability_epoch) || live.checked() != Some(&self.ui_scope) {
@@ -441,6 +578,14 @@ impl Adapter {
                     lease: self.host.revoker().ok_or(Error::Owner)?,
                     surface: Rc::new(RefCell::new(None)),
                 };
+                let page = self.page.0.upgrade().ok_or(Error::Owner)?;
+                {
+                    let mut v = page.borrow_mut();
+                    if v.as_ref().is_some_and(|r| !r.revoked()) {
+                        return Err(Error::Owner);
+                    }
+                    *v = Some(revoker.clone());
+                }
                 self.revoker = Some(revoker.clone());
                 self.transport = Some(Transport::attach(
                     live.view,
@@ -542,7 +687,7 @@ impl Adapter {
         }
     }
     pub fn poll(&mut self, live: &Live<'_>) -> Result<()> {
-        if !product_ready() {
+        if !self.authorized() {
             return Err(Error::Disabled);
         }
         if self.revoker.is_none() {
@@ -580,7 +725,7 @@ impl Adapter {
         // on every guard invocation; no cache or UI message pumping.
         observe: &mut dyn FnMut() -> Option<NativeSnapshot>,
     ) -> Result<Option<Ack>> {
-        if !product_ready() {
+        if !self.authorized() {
             return Err(Error::Disabled);
         }
         let result = self.receive_inner(event, live, slot, observe);
@@ -638,10 +783,11 @@ impl Adapter {
                             .owner(live.checked(), Instant::now())
                             .ok_or(Error::Owner)?;
                         let viewport = owner.viewport;
-                        let d = slot
-                            .ok_or(Error::Storage)?
-                            .begin(owner)
-                            .map_err(|_| Error::Storage)?;
+                        let slot = slot.ok_or(Error::Storage)?;
+                        if self.fixture.as_ref().is_some_and(|p| !p.matches_slot(slot)) {
+                            return Err(Error::Disabled);
+                        }
+                        let d = slot.begin(owner).map_err(|_| Error::Storage)?;
                         let r = self.revoker.clone().ok_or(Error::Owner)?;
                         let admit = r.clone();
                         let gate = self.gate.clone();
@@ -694,6 +840,9 @@ impl Adapter {
                             return Err(Error::State);
                         }
                         let slot = slot.ok_or(Error::Storage)?;
+                        if self.fixture.as_ref().is_some_and(|p| !p.matches_slot(slot)) {
+                            return Err(Error::Disabled);
+                        }
                         let initial = observe()
                             .filter(|n| live.check_snapshot(n).is_some() && n == &self.ui_scope);
                         let authorization = self

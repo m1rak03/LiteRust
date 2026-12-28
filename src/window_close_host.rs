@@ -90,7 +90,13 @@ fn input_enabled(view: &super::WebView, _: &tao::window::Window, enable: bool) -
     view.set_visible(enable).is_ok()
 }
 impl Browser {
+    #[cfg(windows)]
+    pub(super) fn pencil_window_close_clear(&self) -> bool {
+        !self.window_close.monitor.active() && !self.window_close.held
+    }
     fn window_close_input_guard(&mut self) -> bool {
+        #[cfg(windows)]
+        self.pencil_boundary();
         if self.window_close.held {
             return true;
         }
@@ -186,6 +192,8 @@ impl Browser {
             .evaluate_script("window.smartCloseDismiss?.();");
     }
     pub(super) fn window_close_request(&mut self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         self.smart_close_dismiss();
         let snapshot = self.window_close_snapshot();
         let sites = snapshot.sites();
