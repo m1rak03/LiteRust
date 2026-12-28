@@ -56,9 +56,9 @@
     }
     editor=w.LiteRustOfficeEditor.mount(editorHost,{language,onDirtyChange:dirty,onSave(doc,ack){
       if(!revision||cleanView||!sendRequest('office_save',{expected:revision,document:doc,save_as:saveAs},{ack}))return false;
-    },onPreview(doc){
+    },onPreview(doc,isCurrent){
       if(!revision||cleanView)return;const settings=layout();if(!settings){margins.reportValidity();return;}
-      invalidate();sendRequest('office_prepare',{expected:revision,document:doc,layout:settings},{doc:structuredClone(doc),layout:settings});
+      invalidate();sendRequest('office_prepare',{expected:revision,document:doc,layout:settings},{doc:structuredClone(doc),layout:settings,isCurrent});
     }});
     editorHost.inert=true;
     let sheetDirty=false;
@@ -182,7 +182,7 @@
     show(false);
     function output(wantPdf){
       if(!preview||!revision||pending)return;
-      if(JSON.stringify(editor.getDocument())!==preview.model||JSON.stringify(layout())!==JSON.stringify(preview.layout)||!w.LiteRustOfficePrint.matchesSource(preview.snapshot,{documentId:revision.session,revision:revision.sequence})){
+      if(!preview.isCurrent()||JSON.stringify(layout())!==JSON.stringify(preview.layout)||!w.LiteRustOfficePrint.matchesSource(preview.snapshot,{documentId:revision.session,revision:revision.sequence})){
         message('Документ изменился. Создайте новый предпросмотр.','Document changed. Prepare a new preview.');invalidate();return;
       }
       sendRequest('office_output',{expected:revision,preview_request:preview.request,pdf:wantPdf});
@@ -213,6 +213,7 @@
       if(job.action==='office_prepare'){
         try{
           if(JSON.stringify(layout())!==JSON.stringify(job.layout)){invalidate();message('Параметры листа изменились. Создайте новый предпросмотр.','Page settings changed. Prepare a new preview.');finish();return false;}
+          if(!job.isCurrent()){invalidate();message('Документ изменился. Создайте новый предпросмотр.','Document changed. Prepare a new preview.');finish();return false;}
           const snapshot=w.LiteRustOfficePrint.prepare(job.doc,{documentId:revision.session,revision:revision.sequence,...job.layout});
           const parsed=new w.DOMParser().parseFromString(snapshot.html,'text/html');
           previewPage.replaceChildren(d.importNode(parsed.querySelector('main'),true));
@@ -221,7 +222,7 @@
           previewPage.style.maxWidth=width+'mm';previewPage.style.aspectRatio=width+'/'+height;
           previewPage.style.padding='clamp(0px, '+(100*job.layout.margins/width)+'%, '+job.layout.margins+'mm)';
           previewLabel.textContent=job.layout.paper+' · '+width+' × '+height+' '+t('мм','mm')+' · '+t('поля','margins')+' '+job.layout.margins+' '+t('мм','mm')+' · '+t('разбиение на страницы в PDF','pagination in PDF');
-          preview={snapshot,model:JSON.stringify(job.doc),layout:job.layout,request:job.id};previewHost.hidden=false;
+          preview={snapshot,isCurrent:job.isCurrent,layout:job.layout,request:job.id};previewHost.hidden=false;
           message('Предпросмотр привязан к версии документа и параметрам листа.','Preview is bound to this document revision and page settings.');
         }catch{invalidate();message('Не удалось создать предпросмотр.','Unable to prepare preview.');}
       }else if(data.status==='dialog'){dialogOpen=true;dialogDone.hidden=false;message('Системный диалог запрошен. После закрытия подтвердите возврат.','System dialog requested. Confirm when it is closed.');}

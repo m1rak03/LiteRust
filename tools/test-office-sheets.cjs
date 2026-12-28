@@ -106,6 +106,32 @@ async function browser(){
    assert.equal(await page.evaluate(()=>typeof LiteRustOfficeSheets.mount),'function','sheets mount entry point');
    await page.evaluate(({saved,lang})=>{window.inst=LiteRustOfficeSheets.mount(document.getElementById('s'),{language:lang,sheet:saved});},{saved,lang});
    const cell=id=>page.locator('[data-cell="'+id+'"]'), act=id=>page.locator('[data-action="'+id+'"]');
+   // Count full grid replacements at the actual Apply button, independent of machine speed.
+   const fixture=S.createSheet(24,8);
+   for(let i=0;i<24;i++){fixture.rows[i][0]=number(i+1);fixture.rows[i][1]=formula('A'+(i+1)+'*2')}
+   fixture.rows[0][2]=formula('SUM(B1:B24)');
+   await page.evaluate(sheet=>{
+     inst.setSheet(sheet,{force:true});
+     const counts=[];
+     const observer=new MutationObserver(records=>{
+       for(const record of records)for(const n of record.addedNodes)if(n.nodeName==='TABLE')counts.push(n.querySelectorAll('[data-cell]').length);
+     });
+     observer.observe(document.querySelector('.sheet-scroll'),{childList:true});
+     window.takeSheetDraws=()=>counts.splice(0);window.stopSheetDraws=()=>observer.disconnect();
+   },fixture);
+   assert.equal(await cell('C1').innerText(),'600');
+   await act('edit').fill('7');await act('apply').click();
+   const edited=await page.evaluate(()=>takeSheetDraws());
+   assert.equal(await cell('B1').innerText(),'14');assert.equal(await cell('C1').innerText(),'612');
+   assert.equal(await cell('B24').innerText(),'48');assert.equal(await page.evaluate(()=>inst.isDirty()),true);
+   assert.equal(await page.evaluate(()=>document.activeElement.dataset.cell),'A1');
+   await act('apply').click();
+   const unchanged=await page.evaluate(()=>takeSheetDraws());
+   assert.equal(await page.evaluate(()=>document.activeElement.dataset.cell),'A1');
+   assert.equal(await cell('C1').innerText(),'612');
+   console.log('Apply 24×8 rebuilt grid cells:',{edited,unchanged});
+   assert.ok(edited.length<=1&&unchanged.length===0,'Apply must not rebuild the grid twice on edit or at all without a draft');
+   await page.evaluate(sheet=>{stopSheetDraws();inst.setSheet(sheet,{force:true})},saved);
    assert.equal(await cell('B2').innerText(),'15');await cell('B1').focus();await page.keyboard.press('ArrowRight');assert.equal(await page.evaluate(()=>document.activeElement.dataset.cell),'C1');
    await page.keyboard.press('F2');await act('edit').fill('9');await page.keyboard.press('Enter');assert.equal(await cell('B2').innerText(),'16');
    // Confirming an unchanged, imported formula-shaped string must NEVER arm it.
