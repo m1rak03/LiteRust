@@ -28,7 +28,7 @@ use windows::core::HSTRING;
 use wry::{WebView, WebViewExtWindows};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-type Probe = Arc<Mutex<Option<String>>>;
+pub(super) type Probe = Arc<Mutex<Option<String>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -299,7 +299,11 @@ fn pane_visit(browser: &Browser, tab: u64, url: &str, generation: u64) -> Option
     }
     p.history.borrow().current_id()
 }
-fn poll_script(probe: &mut Option<Probe>, view: &WebView, script: &str) -> Result<Option<String>> {
+pub(super) fn poll_script(
+    probe: &mut Option<Probe>,
+    view: &WebView,
+    script: &str,
+) -> Result<Option<String>> {
     if let Some(slot) = probe.as_ref() {
         let value = slot.lock().map_err(|_| "DOM probe poisoned")?.take();
         if value.is_some() {
@@ -319,7 +323,7 @@ fn poll_script(probe: &mut Option<Probe>, view: &WebView, script: &str) -> Resul
 }
 // Controller-local CSS coordinates only. Each input waits for the previous
 // WebView2 CDP completion; no foreground window, SendInput or global cursor.
-fn mouse(view: &WebView, down: bool, pos: [f64; 2]) -> Result<Rc<Cell<Option<bool>>>> {
+pub(super) fn mouse(view: &WebView, down: bool, pos: [f64; 2]) -> Result<Rc<Cell<Option<bool>>>> {
     let result = Rc::new(Cell::new(None));
     let output = result.clone();
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {

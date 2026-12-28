@@ -19,6 +19,8 @@ mod office_ui;
 mod startup_trace;
 use startup_trace::Phase as StartupPhase;
 #[cfg(windows)]
+mod history_cross_window_self_test;
+#[cfg(windows)]
 mod history_tree_self_test;
 #[cfg(windows)]
 mod office_browser_self_test;
@@ -5257,6 +5259,7 @@ fn main() {
                 "split-private" => session_self_test::split(true),
                 "office" => office_self_test::run(),
                 "history-tree" => history_tree_self_test::run(),
+                "history-cross-window" => run(),
                 "office-browser" => office_browser_self_test::run(),
                 "office-pdf-reader" => office_pdf_reader_self_test::run(),
                 "office-dialog-files" => office_dialog_self_test::files(),
@@ -5332,6 +5335,8 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let mut cross_test = history_cross_window_self_test::Fixture::from_args()?;
     let base = app_root();
     let known_profiles = Catalog::load(&base)?;
     let args: Vec<String> = std::env::args().collect();
@@ -5563,6 +5568,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 refresh = true;
             }
         }
+        #[cfg(windows)]
+        let cross_tick = matches!(event, Event::MainEventsCleared);
         match event {
             #[cfg(windows)]
             Event::UserEvent(WindowMessage::Browser { event: AppEvent::DownloadBytesChanged, .. }) => {
@@ -5571,6 +5578,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::UserEvent(WindowMessage::Browser { window, event }) => {
+                #[cfg(windows)]
+                let event = if let Some(test) = cross_test.as_mut() {
+                    match test.before_dispatch(&windows, window, event) {
+                        Ok(Some(event)) => event,
+                        Ok(None) => return, // only the genuine in-flight selection held by this fixture
+                        Err(error) => test.fail(error),
+                    }
+                } else { event };
                 if let Some(index) = windows.iter().position(|browser| browser.window.id() == window) {
                     history_cleared = matches!(&event, AppEvent::Ui(UiCommand::ClearHistory));
                     if !private_mode {
@@ -5867,6 +5882,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for browser in &mut windows {
             browser.animate_drawer();
             browser.poll_release(now);
+        }
+        #[cfg(windows)]
+        if let Some(test) = cross_test.as_mut() {
+            if cross_tick {
+                match test.advance(&windows) {
+                    Ok(true) => { *control_flow = ControlFlow::Exit; return; }
+                    Ok(false) => (),
+                    Err(error) => test.fail(error),
+                }
+            }
+            *control_flow = ControlFlow::WaitUntil(now + std::time::Duration::from_millis(25));
+            return;
         }
         let animation_at = windows.iter().any(|browser| browser.dock_animation.is_some())
             .then(|| now + std::time::Duration::from_millis(16));

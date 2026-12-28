@@ -67,6 +67,11 @@ jobs:
         run: |
           node tools/test-history-tree-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native history tree fixture failed' }
+      - name: Native cross-window history clear (production loop)
+        shell: pwsh
+        run: |
+          node tools/test-history-cross-window-windows.cjs (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Native two-window clear fixture failed' }
       - name: Native Office document and PDF fixture (no physical printing)
         shell: pwsh
         run: |
@@ -136,6 +141,7 @@ jobs:
       - run: node tools/test-navigation-context.cjs
       - run: node tools/test-library-manager.cjs
       - run: node tools/test-library-context.cjs
+      - run: node --test tools/test-history-cross-window-fixture.cjs
       - run: node tools/test-history-tree.cjs
       - run: node tools/test-history-page.cjs
       - run: node tools/test-tab-groups.cjs
