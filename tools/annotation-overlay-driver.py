@@ -144,9 +144,15 @@ class Desktop:
               and u.IsWindowVisible(parent) and not u.IsIconic(root)
               and u.GetForegroundWindow() == root, 'Lost exact visible foreground owner')
         state = Gui(size=c.sizeof(Gui))
-        check(u.GetGUIThreadInfo(0,c.byref(state)) and state.active == root
-              and self.under(state.focus) and not (state.capture or state.menu or state.move)
-              and not (state.flags & 0x1e), 'Page focus lost, menu, capture or move in progress')
+        # One sample only. Report the first failing predicate, never window identities.
+        check(u.GetGUIThreadInfo(0,c.byref(state)), 'Page guard refused: gui-info-unavailable')
+        check(state.active == root, 'Page guard refused: active-window-mismatch')
+        check(self.under(state.focus), 'Page guard refused: focus-outside' if state.focus
+              else 'Page guard refused: focus-missing')
+        check(not state.capture, 'Page guard refused: capture-active')
+        check(not state.menu, 'Page guard refused: menu-active')
+        check(not state.move, 'Page guard refused: move-active')
+        check(not (state.flags & 0x1e), 'Page guard refused: gui-mode-active')
         if self.focus is not None:
             check(state.focus == self.focus, 'Native keyboard focus changed; no further input')
         if self.card is not None:

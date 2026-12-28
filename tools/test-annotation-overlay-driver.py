@@ -136,6 +136,60 @@ class DriverContract(unittest.TestCase):
         d.u.SendInput.assert_called_once()
 
 
+    def test_gui_sample_reports_first_failed_condition_without_input_or_resampling(self):
+        # Fake the OS boundary only. Exercise the real digit, both guard calls,
+        # and (on allowed cases only) the synthetic SendInput endpoint.
+        cases = [
+            ({'unavailable': True}, 'gui-info-unavailable'),
+            ({'active': 999, 'capture': 11}, 'active-window-mismatch'),
+            ({'focus': 0}, 'focus-missing'),
+            ({'focus': 999}, 'focus-outside'),
+            ({'capture': 11, 'menu': 12}, 'capture-active'),
+            ({'menu': 12, 'move': 13}, 'menu-active'),
+            ({'move': 13}, 'move-active'),
+        ] + [({'flags': bit}, 'gui-mode-active') for bit in (2, 4, 8, 16)]
+        cases += [({'flags': allowed}, None) for allowed in (0, 1, 0x20, 0x21)]
+        for sample_at in (1, 2):
+            for override, reason in cases:
+                with self.subTest(sample_at=sample_at, override=override):
+                    d = object.__new__(driver.Desktop)
+                    d.root, d.parent, d.focus, d.card = 100, 200, 201, None
+                    d.proc = Mock()
+                    d.proc.poll.return_value = None
+                    d.owned = lambda h: h in (100, 200)
+                    d.u = Mock(spec_set=('GetParent', 'GetAncestor', 'IsWindowVisible',
+                        'IsIconic', 'GetForegroundWindow', 'IsChild', 'GetGUIThreadInfo',
+                        'GetAsyncKeyState', 'SendInput'))
+                    d.u.GetParent.return_value = d.u.GetAncestor.return_value = d.root
+                    d.u.GetForegroundWindow.return_value = d.root
+                    d.u.IsWindowVisible.return_value = True
+                    d.u.IsIconic.return_value = False
+                    d.u.IsChild.side_effect = lambda parent, h: (parent, h) == (200, 201)
+                    d.u.GetAsyncKeyState.return_value = 0
+                    d.u.SendInput.return_value = 2
+                    def read_gui(thread, out):
+                        self.assertEqual(thread, 0)
+                        sample = driver.c.cast(out, driver.c.POINTER(driver.Gui)).contents
+                        self.assertEqual(sample.size, driver.c.sizeof(driver.Gui))
+                        sample.active, sample.focus = d.root, d.focus
+                        if d.u.GetGUIThreadInfo.call_count == sample_at:
+                            if override.get('unavailable'):
+                                return False
+                            for key, value in override.items():
+                                setattr(sample, key, value)
+                        return True
+                    d.u.GetGUIThreadInfo.side_effect = read_gui
+                    if reason is None:
+                        d.number(53)
+                        d.u.SendInput.assert_called_once()
+                        self.assertEqual(d.u.GetGUIThreadInfo.call_count, 2)
+                    else:
+                        with self.assertRaises(RuntimeError) as caught:
+                            d.number(53)
+                        self.assertEqual(str(caught.exception), 'Page guard refused: ' + reason)
+                        d.u.SendInput.assert_not_called()
+                        self.assertEqual(d.u.GetGUIThreadInfo.call_count, sample_at)
+
     def test_baseline_allows_only_guarded_read_only_settling_to_exact_blue(self):
         desktop = Mock()
         stamp = ('same synthetic owner',)
