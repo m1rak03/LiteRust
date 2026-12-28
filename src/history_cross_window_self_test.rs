@@ -1,10 +1,12 @@
 //! Opt-in Windows acceptance harness, running against the normal event loop.
 //! Never mutates browser state or builds fake HistoryVisit messages. Only one
 //! genuine B click is parked across a confirmed A clear to reproduce ordering.
+mod dialog;
 use super::{
     history_tree_self_test::{mouse, poll_script, Probe},
     AppEvent, Browser, BrowserData, UiCommand, WindowId, HISTORY, NEW_TAB,
 };
+use dialog::{Evidence, Uri};
 use std::{
     cell::Cell,
     env, fs,
@@ -15,14 +17,55 @@ use std::{
 };
 use tao::window::Window;
 use webview2_com::{
-    take_pwstr, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM,
+    CoTaskMemPWSTR, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM,
     ScriptDialogOpeningEventHandler,
 };
-use windows::core::PWSTR;
+use windows::core::{IUnknown, Interface, PWSTR};
 use wry::{WebView, WebViewBuilder, WebViewExtWindows};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+// Native WebView2 properties are CoTaskMem-owned, NUL-terminated UTF-16.
+// The consumer can compare a bounded prefix without copying the value.
+struct Text(CoTaskMemPWSTR<'static>);
+impl Text {
+    unsafe fn read(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> Option<Self> {
+        let mut raw = PWSTR::null();
+        let result = get(&mut raw);
+        let owned = Self(raw.into());
+        result.ok().map(|()| owned)
+    }
+
+    fn units(&self) -> Option<impl Iterator<Item = u16> + Clone + '_> {
+        let bound = self.0.as_ref();
+        let mut p = bound.as_pcwstr().0;
+        if p.is_null() {
+            return None;
+        }
+        // The returned iterator borrows self; it never steps past NUL.
+        Some(std::iter::from_fn(move || unsafe {
+            let unit = *p;
+            if unit == 0 {
+                None
+            } else {
+                p = p.add(1);
+                Some(unit)
+            }
+        }))
+    }
+    fn uri(value: Option<Self>) -> Uri {
+        match value {
+            None => Uri::GetterFailed,
+            Some(text) => text
+                .units()
+                .map(dialog::classify)
+                .unwrap_or(Uri::MissingPointer),
+        }
+    }
+}
 const HOME: &str = "document.readyState==='complete' && !!document.getElementById('greeting') && !!document.getElementById('q')";
+// A non-writable document-local button reference ties the subsequent click
+// to this exact verified DOM, even if a controller's document is replaced.
+const PROBE_A: &str = "(()=>{if(location.href!=='about:blank'||self!==top||frames.length!==0||document.readyState!=='complete')return false;const b=document.getElementById('clear-history');if(!b||b.disabled||typeof b.onclick!=='function')return false;Object.defineProperty(document,'__liteRustFixtureClearButton',{value:b});return true})()";
 const CLEAR_MESSAGE: &str = "Удалить всю историю посещений LiteRust?";
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Stage {
@@ -32,6 +75,7 @@ enum Stage {
     Graph(usize),
     Pressed,
     AwaitClick,
+    VerifyToolbar,
     AwaitClear,
     Empty(usize),
     Replay,
@@ -56,7 +100,8 @@ pub(super) struct Fixture {
     held: Option<AppEvent>,
     dialog: Rc<Cell<&'static str>>,
     click_result: Probe,
-    confirmation_token: Option<i64>,
+    evidence: Rc<Cell<Option<Evidence>>>,
+    confirmation_token: Option<(i64, IUnknown)>,
     new_window_seen: bool,
     shown: [bool; 2],
 }
@@ -132,6 +177,7 @@ impl Fixture {
             held: None,
             dialog: Rc::new(Cell::new("not-seen")),
             click_result: Default::default(),
+            evidence: Default::default(),
             confirmation_token: None,
             new_window_seen: false,
             shown: [false; 2],
@@ -181,8 +227,9 @@ impl Fixture {
                 .unwrap_or("unavailable");
             let _ = writeln!(
                 self.log,
-                "A clear: click={click}; dialog={}; waiting for owned ClearHistory IPC",
-                self.dialog.get()
+                "A clear: click={click}; dialog={}; evidence={:?}",
+                self.dialog.get(),
+                self.evidence.get()
             );
         }
         let _ = writeln!(self.log, "FAIL {:?}: {error}", self.stage);
@@ -208,8 +255,13 @@ impl Fixture {
         if self.owners[0] != Some(a.window.id()) || self.confirmation_token.is_some() {
             return Err("Clear requested on an unprimed or duplicate toolbar".into());
         }
+        let view = a.toolbar.webview();
+        let identity = view.cast::<IUnknown>()?;
+        // Retain the identity with the registration, not inside its callback.
+        let owner_id = identity.as_raw();
         let dialog = self.dialog.clone();
-        let handler = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
+        let evidence = self.evidence.clone();
+        let handler = ScriptDialogOpeningEventHandler::create(Box::new(move |sender, args| {
             if dialog.replace("inspecting") != "not-seen" {
                 dialog.set("duplicate");
                 return Ok(());
@@ -219,38 +271,44 @@ impl Fixture {
                 return Ok(());
             };
             unsafe {
+                let owner = sender
+                    .as_ref()
+                    .and_then(|s| s.cast::<IUnknown>().ok())
+                    .is_some_and(|id| id.as_raw() == owner_id);
+                let source = Text::uri(sender.and_then(|s| Text::read(|p| s.Source(p))));
+                let event = Text::uri(Text::read(|p| args.Uri(p)));
                 let mut kind = Default::default();
-                args.Kind(&mut kind)?;
-                let mut uri = PWSTR::null();
-                args.Uri(&mut uri)?;
-                let uri = take_pwstr(uri);
-                let mut message = PWSTR::null();
-                args.Message(&mut message)?;
-                let message = take_pwstr(message);
-                if uri != "about:blank" {
-                    dialog.set("wrong-document");
+                let confirm = args
+                    .Kind(&mut kind)
+                    .ok()
+                    .map(|()| kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM);
+                let message = Text::read(|p| args.Message(p))
+                    .and_then(|s| s.units().map(|u| u.eq(CLEAR_MESSAGE.encode_utf16())));
+                let observed = Evidence {
+                    owner,
+                    source,
+                    event,
+                    confirm,
+                    message,
+                };
+                evidence.set(Some(observed));
+                if !observed.permits() {
+                    dialog.set("rejected");
                     return Ok(());
                 }
-                if kind != COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM {
-                    dialog.set("wrong-dialog-kind");
-                    return Ok(());
+                if args.Accept().is_ok() {
+                    dialog.set("accepted");
+                } else {
+                    dialog.set("accept-failed");
                 }
-                if message != CLEAR_MESSAGE {
-                    dialog.set("wrong-confirmation-message");
-                    return Ok(());
-                }
-                dialog.set("accept-pending");
-                args.Accept()?;
-                dialog.set("accepted");
             }
             Ok(())
         }));
-        let view = a.toolbar.webview();
         let mut token = 0;
         unsafe {
             view.add_ScriptDialogOpening(&handler, &mut token)?;
         }
-        self.confirmation_token = Some(token);
+        self.confirmation_token = Some((token, identity));
         writeln!(
             self.log,
             "A toolbar: owner-matched dialog handler installed; owner focused={}",
@@ -258,7 +316,7 @@ impl Fixture {
         )?;
         let result = self.click_result.clone();
         a.toolbar.evaluate_script_with_callback(
-            "(()=>{if(location.href!=='about:blank'||document.readyState!=='complete')return 1;const b=document.getElementById('clear-history');if(!b||b.disabled||typeof b.onclick!=='function')return 2;b.click();return 3})()",
+            "(()=>{if(location.href!=='about:blank'||self!==top||frames.length!==0||document.readyState!=='complete')return 1;const b=document.getElementById('clear-history');if(!b||b.disabled||document.__liteRustFixtureClearButton!==b||typeof b.onclick!=='function')return 2;b.click();return 3})()",
             move |value| {
                 if let Ok(mut slot) = result.lock() { *slot = Some(value); }
             },
@@ -316,12 +374,8 @@ impl Fixture {
                         return Err("Initial selection did not match its displayed document".into());
                     }
                     self.held = Some(event);
-                    self.stage = Stage::AwaitClear;
-                    self.confirmed_clear(&windows[0])?;
-                    writeln!(
-                        self.log,
-                        "Held genuine controller-local B graph click; invoked A toolbar clear"
-                    )?;
+                    self.stage = Stage::VerifyToolbar;
+                    writeln!(self.log, "Held genuine controller-local B graph click")?;
                     return Ok(None);
                 } else if self.stage == Stage::Replay
                     && self.held.is_none()
@@ -347,6 +401,11 @@ impl Fixture {
                         "Wrong clear command owner/order or missing explicit confirmation".into(),
                     );
                 }
+                writeln!(
+                    self.log,
+                    "A clear: dialog=accepted; evidence={:?}",
+                    self.evidence.get()
+                )?;
                 self.stage = Stage::Empty(0);
                 writeln!(self.log,"Observed confirmed ClearHistory UserEvent from A; normal peer propagation and persistence follow")?;
             }
@@ -493,6 +552,20 @@ return card.contains(document.elementFromPoint(x,y))?[x,y]:false;}})()"#,
         )
     }
     pub(super) fn advance(&mut self, windows: &[Browser]) -> Result<bool> {
+        if matches!(
+            self.dialog.get(),
+            "duplicate" | "missing-event" | "rejected" | "accept-failed"
+        ) {
+            return Err("Native confirmation refused; no further clear or replay".into());
+        }
+        if self.stage == Stage::AwaitClear
+            && self.click_result.lock().is_ok_and(|slot| {
+                slot.as_deref()
+                    .is_some_and(|v| v != "3" || self.dialog.get() != "accepted")
+            })
+        {
+            return Err("Toolbar click returned without the expected accepted dialog".into());
+        }
         if self.start.elapsed() > Duration::from_secs(95) {
             return Err("Timed out waiting for native evidence".into());
         }
@@ -628,10 +701,41 @@ return card.contains(document.elementFromPoint(x,y))?[x,y]:false;}})()"#,
                 )?);
                 self.stage = Stage::AwaitClick;
             }
+            Stage::VerifyToolbar => {
+                let a = &windows[0];
+                match poll_script(&mut self.probe, &a.toolbar, PROBE_A)?.as_deref() {
+                    None => return Ok(false),
+                    Some("true") => (),
+                    _ => {
+                        return Err(
+                            "Expected the owned A toolbar document and original clear control"
+                                .into(),
+                        )
+                    }
+                }
+                self.stage = Stage::AwaitClear;
+                self.confirmed_clear(a)?;
+                writeln!(
+                    self.log,
+                    "Verified A top-level toolbar document; invoked its original clear control"
+                )?;
+            }
             Stage::Empty(i) => {
+                // IPC can arrive before ExecuteScript's completion. Require both
+                // before inspecting the peer or replaying its held selection.
+                match self
+                    .click_result
+                    .lock()
+                    .map_err(|_| "A click result unavailable")?
+                    .as_deref()
+                {
+                    None => return Ok(false),
+                    Some("3") => (),
+                    _ => return Err("Confirmed IPC without the captured A control click".into()),
+                }
                 self.clean_live(windows)?;
                 let a = &windows[0];
-                if let Some(token) = self.confirmation_token.take() {
+                if let Some((token, _identity)) = self.confirmation_token.take() {
                     unsafe {
                         a.toolbar.webview().remove_ScriptDialogOpening(token)?;
                     }
