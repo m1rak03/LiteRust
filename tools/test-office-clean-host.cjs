@@ -3,13 +3,46 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  const b=await chromium.launch({headless:true,...(process.env.LITERUST_CHROMIUM?{executablePath:process.env.LITERUST_CHROMIUM}:{})});
  try{
   const p=await b.newPage({viewport:{width:720,height:800}}),errors=[];p.on('pageerror',e=>errors.push(e.message));
-  await p.setContent('<main id="host"></main>');
-  for(const name of ['editor','print','sheets','formats','clean-export','host'])await p.addScriptTag({content:fs.readFileSync('ui/office-'+name+'.js','utf8')});
-  await p.addStyleTag({content:fs.readFileSync('ui/office-clean-export.css','utf8')});
-  await p.evaluate(()=>{window.sent=[];window.host=LiteRustOfficeHost.mount(document.querySelector('#host'),{language:'en',send:(action,data)=>sent.push({action,...data})});});
+  let html=fs.readFileSync('ui/toolbar.html','utf8').replace('<html lang="ru">','<html lang="en">').replace('/* APPEARANCE_SCRIPT */',fs.readFileSync('ui/appearance.js','utf8'));
+  for(const name of ['editor','print','sheets','formats','clean','host']){
+   const stem='ui/office-'+(name==='clean'?'clean-export':name);
+   html=html.replace('/* OFFICE_'+name.toUpperCase()+'_SCRIPT */',fs.readFileSync(stem+'.js','utf8'));
+   if(['editor','sheets','clean'].includes(name))html=html.replace('/* OFFICE_'+name.toUpperCase()+'_CSS */',fs.readFileSync(stem+'.css','utf8'));
+  }
+  await p.setContent(html);
+  await p.evaluate(()=>{
+   window.sent=[];window.ipc={postMessage:s=>sent.push(JSON.parse(s))};
+   browserUpdate({tabs:[{id:26,title:'Office'}],active:0,live_ids:[],url:'literust://office',service_panel:'office',print_source:null,hidden_tools:[],window_count:1,settings_tab:false});
+  });
   const last=()=>p.evaluate(()=>sent.at(-1)),revision={session:'0123456789abcdef0123456789abcdef',sequence:0};
   const source={title:'Synthetic sample',blocks:[{kind:'paragraph',runs:[{text:'Contact person@example.invalid, keep this sentence.'}]}]};
-  let load=await last();await p.evaluate(({load,revision,source})=>host.reply({request:load.request,ok:true,revision,document:source}),{load,revision,source});
+  const load=await p.evaluate(()=>sent.find(x=>x.action==='office_load'));await p.evaluate(({load,revision,source})=>officeReply({request:load.request,ok:true,revision,document:source}),{load,revision,source});
+  // The preview is added below the trigger, often below the fold in a short window.
+  // Verify actual keyboard activation and focus visibility in the service's scrollport.
+  const openClean=p.locator('#office-clean-export'),clean=p.locator('#office-clean-host');
+  for(const [width,height,zoom] of [[690,400,1],[690,500,1.5],[690,400,2]]){
+   await p.setViewportSize({width,height});
+   await p.evaluate(z=>document.documentElement.style.zoom=z,zoom);
+   await openClean.press('Enter');
+   const focusState=()=>p.evaluate(()=>{
+    const active=document.activeElement,r=active.getBoundingClientRect(),pane=document.querySelector('#office').getBoundingClientRect();
+    return {target:active.id||active.tagName,visible:r.width>0&&r.height>0&&r.top>=pane.top&&r.bottom<=pane.bottom};
+   });
+   const opened=await focusState();
+   await p.keyboard.press('Tab');
+   const next=await p.evaluate(()=>document.activeElement.dataset.cleanExport);
+   const cancel=clean.locator('[data-clean-export=cancel]');
+   for(let i=0;i<24&&!await cancel.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press('Tab');
+   assert(await cancel.evaluate(e=>e===document.activeElement),'Cancel reachable with Tab');
+   await p.keyboard.press('Enter');
+   const closed=await focusState();
+   assert.deepEqual({opened,next,closed},{opened:{target:'H2',visible:true},next:'refresh',closed:{target:'office-clean-export',visible:true}},
+    'Clean export keyboard round-trip at '+width+'x'+height+' zoom '+zoom+': '+JSON.stringify({opened,next,closed}));
+   assert(await clean.isHidden());
+   console.log('PASS clean export keyboard focus entry, next action, cancel and return',width+'x'+height,zoom*100+'%');
+  }
+  await p.evaluate(()=>document.documentElement.style.zoom='');
+  await p.setViewportSize({width:720,height:800});
   await p.locator('#office-clean-export').click();assert.equal((await last()).action,'office_clean_preview');assert.equal((await last()).open,true);
   assert(await p.locator('.lr-clean-export').isVisible());assert(await p.locator('[data-clean-export=export]').isDisabled());
   await p.locator('[data-clean-kind~=email] input[type=checkbox]').first().check();await p.locator('[data-clean-export=apply]').click();
@@ -17,11 +50,11 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   assert((await p.locator('.office-editor__body').innerText()).includes('person@example.invalid'));
   await p.locator('[data-clean-export=review]').check();await p.locator('[data-clean-export=export]').click();
   const req=await last();assert.equal(req.action,'office_clean_export');assert.equal(req.text,cleaned);assert.deepEqual(req.expected,revision);
-  await p.evaluate(({req,revision})=>host.reply({request:req.request,ok:false,revision}),{req,revision});
+  await p.evaluate(({req,revision})=>officeReply({request:req.request,ok:false,revision}),{req,revision});
   await p.waitForFunction(()=>/not saved/i.test(document.querySelector('[data-clean-export=status]').textContent));
   assert.equal(await p.locator('[data-clean-export=text]').inputValue(),cleaned);
   await p.locator('[data-clean-export=export]').click();const retry=await last();assert.equal(retry.text,cleaned);
-  await p.evaluate(({retry,revision})=>host.reply({request:retry.request,ok:true,revision,status:'clean_saved'}),{retry,revision});
+  await p.evaluate(({retry,revision})=>officeReply({request:retry.request,ok:true,revision,status:'clean_saved'}),{retry,revision});
   await p.waitForFunction(()=>/text copy saved/i.test(document.querySelector('[data-clean-export=status]').textContent));
   await p.locator('[data-clean-export=cancel]').click();assert.equal((await last()).action,'office_clean_preview');assert.equal((await last()).open,false);
   assert((await p.locator('.office-editor__body').innerText()).includes('person@example.invalid'));assert.deepEqual(errors,[]);

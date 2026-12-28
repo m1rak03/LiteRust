@@ -143,6 +143,34 @@ const fixture = {title:'Заявление',blocks:[
     assert.equal(await p.evaluate(()=>previews.length),count+1);
     assert.deepEqual(await p.evaluate(()=>previews.at(-1)),written);
     assert.deepEqual(await p.evaluate(()=>docKeys),[]);
+    // Chromium delivers the printed Cyrillic character in key, and the
+    // physical position in code. Exercise both without changing the host OS.
+    const cdp=await p.context().newCDPSession(p);
+    async function shortcut(code,key,modifiers=2){
+      for(const type of ['rawKeyDown','keyUp'])await cdp.send('Input.dispatchKeyEvent',
+        {type,code,key,modifiers,windowsVirtualKeyCode:code.charCodeAt(3)});
+    }
+    // Rebind to callbacks so this layout check cannot change the file used by the reopen test.
+    await p.evaluate(d=>{editor.destroy();bind('ru');editor.setDocument(d);},written);
+    await title.fill('Черновик');
+    const lengths=()=>p.evaluate(()=>[saves.length,previews.length]);
+    const [saveCount,previewCount]=await lengths();
+    await shortcut('KeyP','з');await shortcut('KeyS','ы');
+    assert.deepEqual(await lengths(),[saveCount+1,previewCount+1],'Ctrl+S/P in a Cyrillic layout');
+    assert.deepEqual(await p.evaluate(()=>[saves.at(-1).doc.title,previews.at(-1).title]),['Черновик','Черновик']);
+    await p.evaluate(()=>saves.at(-1).ack(true));assert.equal(await isDirty(),false);
+    await shortcut('KeyZ','я');assert.equal(await title.inputValue(),written.title);
+    await shortcut('KeyY','н');assert.equal(await title.inputValue(),'Черновик');
+    await shortcut('KeyZ','я');await shortcut('KeyZ','Я',10);
+    assert.equal(await title.inputValue(),'Черновик','Ctrl+Shift+Z in a Cyrillic layout');
+    assert.deepEqual(await p.evaluate(()=>docKeys),[],'editor shortcuts do not reach browser commands');
+    // Alternate Latin layouts still follow their logical key; Ctrl+Alt must not trigger saving.
+    await shortcut('KeyS','o');await shortcut('KeyS','ы',3);
+    assert.deepEqual(await lengths(),[saveCount+1,previewCount+1]);
+    assert.deepEqual(await p.evaluate(()=>docKeys),['o','ы']);
+    await shortcut('KeyO','s');assert.deepEqual(await lengths(),[saveCount+2,previewCount+1]);
+    await cdp.detach();
+    pass('layout-aware editor save/preview/undo/redo and Latin-layout/AltGr guards');
     await p.close();
     const other=await browser.newPage();
     await other.context().setOffline(true);
