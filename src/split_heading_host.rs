@@ -1,6 +1,8 @@
 //! Native owner-side policy for the trusted Split toolbar (not a site IPC API).
 use crate::navigation_context::{Document, HeadingSync, Motion, Outline, Resolution, Stop, Ticket};
+use crate::section_rail::{Direction, Gate};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VisibleSplit {
@@ -15,8 +17,21 @@ pub enum Sender {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Set { revision: String, enabled: bool },
-    Align { revision: String },
+    Set {
+        revision: String,
+        enabled: bool,
+    },
+    Align {
+        revision: String,
+    },
+    Rail {
+        revision: String,
+        enabled: bool,
+    },
+    Step {
+        revision: String,
+        direction: Direction,
+    },
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -40,6 +55,7 @@ pub enum Status {
 pub struct ToolbarState {
     pub revision: String,
     pub status: Status,
+    pub rail: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +68,7 @@ enum Phase {
 #[derive(Default)]
 pub struct Control {
     machine: HeadingSync,
+    rail: Gate,
     live: Option<VisibleSplit>,
     active: Option<(Ticket, Phase)>,
     binding: Option<u64>,
@@ -64,6 +81,7 @@ impl Control {
             self.revision = next;
             true
         } else {
+            self.rail.enabled = false;
             self.machine.disable();
             self.binding = None;
             self.active = None;
@@ -93,6 +111,7 @@ impl Control {
             .zip(current)
             .is_some_and(|(old, new)| old.panes == new.panes);
         let was_on = self.status == Status::On;
+        self.rail.enabled = false;
         self.machine.disable();
         self.active = None;
         self.binding = None;
@@ -117,11 +136,21 @@ impl Control {
         ToolbarState {
             revision: self.revision.to_string(),
             status: self.status,
+            rail: self.rail.enabled && self.status == Status::On,
         }
     }
     /// Only the toolbar controller receives Sender::Toolbar. Never grant it
     /// based on a document URL, page-supplied origin, or JSON field.
     pub fn command(&mut self, sender: Sender, current: Option<VisibleSplit>, c: Command) -> Action {
+        self.command_at(sender, current, c, Instant::now())
+    }
+    pub fn command_at(
+        &mut self,
+        sender: Sender,
+        current: Option<VisibleSplit>,
+        c: Command,
+        now: Instant,
+    ) -> Action {
         if sender != Sender::Toolbar {
             return Action::Ignore;
         }
@@ -129,7 +158,10 @@ impl Control {
         let Some(live) = self.live else {
             return Action::Ignore;
         };
-        let (Command::Set { ref revision, .. } | Command::Align { ref revision }) = c;
+        let (Command::Set { ref revision, .. }
+        | Command::Align { ref revision }
+        | Command::Rail { ref revision, .. }
+        | Command::Step { ref revision, .. }) = c;
         if revision.len() > 20 || revision != &self.revision.to_string() {
             return Action::Ignore;
         }
@@ -139,6 +171,7 @@ impl Control {
                     return Action::Ignore;
                 }
                 self.active = None;
+                self.rail.enabled = false;
                 self.machine.disable();
                 self.binding = None;
                 if enabled {
@@ -151,7 +184,25 @@ impl Control {
                 };
                 Action::Changed
             }
-            Command::Align { .. } => {
+            Command::Rail { enabled, .. } => {
+                if self.status != Status::On || self.rail.enabled == enabled || !self.bump() {
+                    return Action::Ignore;
+                }
+                self.active = None;
+                self.machine.disable();
+                self.binding = self.machine.enable(live.panes);
+                self.rail.enabled = enabled && self.binding.is_some();
+                if self.binding.is_none() {
+                    self.status = Status::Off;
+                }
+                Action::Changed
+            }
+            Command::Align { .. } | Command::Step { .. } => {
+                if matches!(c, Command::Step { .. })
+                    && (self.active.is_some() || !self.rail.admit(now))
+                {
+                    return Action::Ignore;
+                }
                 let Some(bind) = self.binding else {
                     return Action::Ignore;
                 };
@@ -194,6 +245,7 @@ impl Control {
         }
         if let Resolution::Stopped(reason) = result {
             self.binding = None;
+            self.rail.enabled = false;
             self.status = match reason {
                 Stop::DocumentsChanged => Status::Changed,
                 Stop::UnsupportedOutline => Status::Unsupported,
@@ -203,6 +255,12 @@ impl Control {
             self.bump();
         }
         result
+    }
+    pub fn edge(&mut self, current: Option<VisibleSplit>, t: Ticket) {
+        self.update(current);
+        if self.active == Some((t, Phase::Capturing)) {
+            self.active = None;
+        }
     }
     /// Revalidate and consume exactly once, immediately before sending the
     /// previous finish result to the retained target execution context.
@@ -233,6 +291,7 @@ impl Control {
         if self.active.map(|(ticket, _)| ticket) != Some(t) {
             return;
         }
+        self.rail.enabled = false;
         self.machine.disable();
         self.active = None;
         self.binding = None;

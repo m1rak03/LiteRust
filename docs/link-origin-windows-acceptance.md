@@ -13,6 +13,8 @@ Use an interactive console (not piped stdin/stdout). Follow the printed prompts 
 |Before approval, no group; after approval and normal exit, exactly A/B share the new named blue group; popup, source and new tab remain outside|Normal DPAPI opening of the newly created fixture profile, not a user profile|
 |Reordered/missing requests, extra unexpected targets, wrong membership and unrelated popup rejected by these oracles; fixture navigation and ordinary popup|Portable fixture test in Chromium, **not** native menu evidence|
 
+The separate [scoped UIA positive gate](link-origin-uia-gate.md) requires two native selections and durable grouping. Neither it nor a portable preflight replaces these attended negative checks.
+
 This is an attended acceptance, not an unattended CI gate or automatic proof of COM event delivery. It does not distinguish a delayed callback from native dismissal if the old menu disappears. The callback-serial unit test covers the stale-receipt rejection separately. A failing guard or unsupported WebView2 version must fail this run; never substitute the built-in open-in-new-tab command.
 
     node tools/test-link-origin.cjs

@@ -88,6 +88,40 @@ const toolbar=read('toolbar.html').replace('/* APPEARANCE_SCRIPT */',read('appea
    await p.evaluate(()=>pageEvidenceUpdate(inPanel));await done();
    await p.evaluate(()=>pageEvidenceUpdate({...inPanel,entries:[]}));assert.equal(await result.textContent(),'');
   });
+  await check('only the explicitly removed annotation loses its draft after durable acknowledgement',async({p,commands})=>{
+   await p.evaluate(()=>{window.other={...row,id:13};window.both={...inPanel,entries:[row,other]};pageEvidenceUpdate(both)});
+   const card=id=>p.locator('[data-evidence-id="'+id+'"]'),drafts=()=>p.evaluate(()=>windowCloseDrafts()&16);
+   const requestRemove=async id=>{
+    const button=card(id).locator('[data-evidence=remove-entry]');
+    await button.click();await button.click();
+    const command=(await commands()).at(-1);
+    assert.deepEqual(command,{kind:'remove',scope:'42:0',request:command.request,id});return command.request;
+   };
+   const receipt=(request,status,removed)=>p.evaluate(x=>pageEvidenceReply(x),{request,status,removed});
+   await card(12).locator('textarea').fill('first pending');
+   await card(13).locator('textarea').fill('second pending');
+   // An empty payload off-panel is not an authoritative deletion.
+   await p.evaluate(()=>{openPanel(null);pageEvidenceUpdate(onPage);openPanel('page-evidence');pageEvidenceUpdate(both)});
+   assert.equal(await card(12).locator('textarea').inputValue(),'first pending');
+   const first=await requestRemove(12),target={scope:'42:0',id:12};
+   await receipt(first,'save'); // durable write was rejected
+   assert.equal(await card(12).locator('textarea').inputValue(),'first pending');
+   const retry=await requestRemove(12);
+   await receipt(first,'saved',target);
+   await receipt(retry,'saved',{scope:'42:1',id:12});
+   await receipt(retry,'saved',{scope:'42:0',id:13});
+   await receipt(retry,'saved'); // no receipt
+   assert.equal(await card(12).locator('textarea').inputValue(),'first pending');
+   assert(await card(12).locator('[data-evidence=remove-entry]').isDisabled(),'unrelated replies cannot settle this removal');
+   await receipt(retry,'saved',target);
+   await p.evaluate(()=>pageEvidenceUpdate({...inPanel,entries:[other]}));
+   assert.equal(await card(12).count(),0);
+   assert.equal(await card(13).locator('textarea').inputValue(),'second pending');assert.equal(await drafts(),16);
+   const second=await requestRemove(13);
+   await receipt(second,'saved',{scope:'42:0',id:13});
+   await p.evaluate(()=>pageEvidenceUpdate({...inPanel,entries:[]}));
+   assert.equal(await drafts(),0,'no inaccessible note should remain in the window close review');
+  });
   await check('request matching, same and private resets',async({p,start,reply,result,notice,commands})=>{
    const request=await start();await reply(request+2,'different',{saved:'LATE',current:'LATE!'});assert.equal(await result.textContent(),'');
    await reply(request,'same');assert.match(await result.textContent(),lang==='en'?/match/:/совпада/);assert.equal(await result.locator('mark').count(),0);

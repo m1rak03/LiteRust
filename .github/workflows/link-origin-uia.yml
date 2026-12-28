@@ -1,0 +1,46 @@
+name: "Link-origin native menu (#22)"
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/**','ui/**','Cargo.*','tools/link-origin-*.cjs','tools/link-origin-uia/**','tools/test-link-origin-*.cjs','.github/workflows/link-origin-uia.yml']
+permissions:
+  contents: read
+jobs:
+  real-menu:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Build the production candidate and separate UI Automation driver
+        shell: pwsh
+        run: |
+          node tools/test-link-origin-uia-preflight.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Loopback preflight failed' }
+          cargo build --locked --release --bin literust-browser
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          cargo build --locked --manifest-path tools/link-origin-uia/Cargo.toml --target-dir target/uia
+          if ($LASTEXITCODE -ne 0) { throw 'Test driver build failed' }
+          $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1[\\/]x64[\\/]WebView2Loader\.dll$' })
+          if ($loader.Count -ne 1) { throw 'Expected exactly one pinned x64 WebView2 loader' }
+          Copy-Item $loader[0].FullName target/release/WebView2Loader.dll
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash
+          "L22_BUILD_SHA=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          git rev-parse HEAD "HEAD^{tree}"
+          Get-ChildItem -LiteralPath "${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application" -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName msedgewebview2.exe) } | ForEach-Object { Write-Output "Installed WebView2 runtime: $($_.Name)" }
+          Write-Output "Candidate SHA256 $hash; OS $([Environment]::OSVersion.VersionString)"
+      - name: Require actual custom menu selections and durable grouping
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $driver = (Resolve-Path target/uia/debug/literust-link-origin-uia.exe).Path
+          $rt = Start-Process $exe -ArgumentList '--check-runtime' -PassThru -Wait
+          if ($rt.ExitCode -ne 0) { throw 'WebView2 runtime missing' }
+          node tools/test-link-origin-uia-windows.cjs $exe $env:L22_BUILD_SHA $driver
+          if ($LASTEXITCODE -ne 0) { throw 'No native acceptance. Review this runner’s interactive desktop, WebView2 version and owned UIA provider.' }

@@ -39,7 +39,7 @@ fn explicit_goal_actions_bind_current_space_tab_and_both_revisions() {
             }],
         })
         .unwrap();
-    let space = data.workspaces.create("Work").unwrap();
+    let space = data.create_workspace("Work").unwrap();
     data.workspace.current = Some(space);
     data.tabs = vec![
         Tab::web("https://site.invalid/SECRET?secret#secret"),

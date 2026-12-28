@@ -89,4 +89,5 @@ async function run() {
   }
   console.log('PASS (operator-assisted Windows): named native selections and preview witnessed by operator; independently checked loopback documents, no pre-confirm group and exact persisted A+B membership before/after clean exit. '+staleOutcome+'; EXE SHA256 '+known);
 }
+module.exports={fixtureProfile};
 if(require.main===module)run().catch(e=>{console.error(e.message);process.exitCode=1;});

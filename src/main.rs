@@ -259,6 +259,9 @@ enum UiCommand {
         tab_index: usize,
         context_key: String,
     },
+    TabObservationRefresh {
+        key: String,
+    },
     CheckpointRefresh {
         key: String,
     },
@@ -617,6 +620,11 @@ enum AppEvent {
         serial: u64,
     },
     #[cfg(windows)]
+    ObservationInvalidated {
+        tab_id: u64,
+        generation: u64,
+    },
+    #[cfg(windows)]
     NativeHistoryTitle {
         tab_id: u64,
         generation: u64,
@@ -642,8 +650,6 @@ enum AppEvent {
     #[cfg(windows)]
     HeadingReply(split_heading_ui::Reply),
     #[cfg(windows)]
-    HeadingTimeout(literust_browser::navigation_context::Ticket),
-    #[cfg(windows)]
     OfficePdfReaderStatus {
         id: u64,
         status: office_pdf_reader::ReaderStatus,
@@ -664,6 +670,8 @@ enum AppEvent {
         revision: u64,
         result: std::io::Result<(Catalog, ProfileDetails)>,
     },
+    #[cfg(windows)]
+    LiveRevisitCdp(page_evidence_host::live_revisit::Reply),
     PageEvidenceCdp {
         nonce: u64,
         stage: page_evidence_host::Stage,
@@ -817,6 +825,8 @@ struct ToolbarState<'a> {
     print_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint_return: Option<checkpoint_return_host::Card<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab_observation: Option<checkpoint_return_host::TabObservation>,
     sidebar: &'a layout::Sidebar,
     local_profiles: Catalog,
     profile_details: Option<&'a ProfileDetails>,
@@ -1620,6 +1630,7 @@ impl Browser {
     fn select_workspace(&mut self, id: workspaces::Id) {
         #[cfg(windows)]
         if id != self.workspace_id() {
+            self.cancel_live_revisit();
             self.heading_boundary();
         }
         let previous = self.workspace_id();
@@ -1752,6 +1763,7 @@ impl Browser {
             service_panel: storage::service_panel(url),
             print_source: self.print_source(),
             checkpoint_return: self.checkpoint_return_card(),
+            tab_observation: self.tab_observation(),
             base_palette: &self.data.base_palette,
             saved_palettes: &self.data.saved_palettes,
             password_autosave: self.data.password_autosave && !self.private_mode,
@@ -2480,6 +2492,8 @@ impl Browser {
                         }
                     } else {
                         state.borrow_mut().missing_metadata();
+                        let _ = start_proxy
+                            .send_event(AppEvent::ObservationInvalidated { tab_id, generation });
                     }
                 },
                 move |complete| {
@@ -2502,6 +2516,8 @@ impl Browser {
                         }
                     } else {
                         state.borrow_mut().missing_metadata();
+                        let _ = finish_proxy
+                            .send_event(AppEvent::ObservationInvalidated { tab_id, generation });
                     }
                 },
             )
@@ -2829,6 +2845,8 @@ impl Browser {
         page.history_shell.set((url == HISTORY).then_some(token));
         page.history_shell_delivered.set(None);
         page.navigation_serial.set(token);
+        #[cfg(windows)]
+        self.bind_explicit_revisit(id, url, token);
         // Explicit navigation/reload always uses the latest full Home template.
         self.forget_home_refresh(id);
         let html = match url {
@@ -3395,16 +3413,18 @@ impl Browser {
                 self.shared_home_changed = true;
                 self.persist();
             }
-            UiCommand::WorkspaceCreate { name } => {
-                if let Some(id) = self.data.workspaces.create(&name) {
+            UiCommand::WorkspaceCreate { name } => match self.data.create_workspace(&name) {
+                Ok(id) => {
                     self.workspace_request = Some(id);
                     self.persist();
-                } else {
-                    self.notice_localized(
-                        "Введите уникальное имя пространства. Доступно до 12 пространств.",
-                    );
                 }
-            }
+                Err(workspaces::CreateError::InvalidName) => {
+                    self.notice_localized("Введите уникальное имя пространства.")
+                }
+                Err(workspaces::CreateError::NoFreeSlot) => self.notice_localized(
+                    "Все 12 мест заняты пространствами или зарезервированы снимками задач.",
+                ),
+            },
             UiCommand::WorkspaceSwitch { id } => {
                 if id == 0 || self.data.workspaces.get(id).is_some() {
                     self.workspace_request = Some(id);
@@ -3731,6 +3751,7 @@ impl Browser {
                 context_key,
             } => self.open_checkpoint_tab(id, tab_index, &context_key),
             UiCommand::CheckpointRefresh { key } => self.refresh_checkpoint_tab(&key),
+            UiCommand::TabObservationRefresh { key } => self.refresh_observed_tab(&key),
             UiCommand::CheckpointObserve {
                 id,
                 tab_index,
@@ -4462,6 +4483,7 @@ impl Browser {
                 }
             }
             UiCommand::AppearancePanel { open, name } => {
+                let had_tools = self.panel.as_deref() == Some("tools");
                 if open != self.appearance_open
                     || (open && name.as_deref() != self.panel.as_deref())
                 {
@@ -4493,6 +4515,10 @@ impl Browser {
                     );
                 }
                 self.resize();
+                if had_tools != (self.panel.as_deref() == Some("tools")) {
+                    self.sync_toolbar();
+                    return;
+                }
                 self.sync_manager();
                 self.sync_work_center();
                 self.sync_page_evidence();
@@ -4679,6 +4705,8 @@ impl Browser {
     }
 
     fn invalidate_history_runtime(&mut self) {
+        #[cfg(windows)]
+        self.cancel_live_revisit();
         #[cfg(windows)]
         self.link_origin.boundary();
         #[cfg(windows)]
@@ -4963,6 +4991,7 @@ impl Browser {
             }
         }
         self.on_page_event(tab_id, generation, event.url, false);
+        self.finish_revisit_navigation(tab_id, generation);
     }
 
     fn on_wry_page(&mut self, tab_id: u64, generation: u64, url: String, loading: bool) {
@@ -5753,6 +5782,7 @@ fn run_browser(
     // Keep an explicit history clear pending until both recovery and primary
     // snapshots are saved, even when a write fails and is retried later.
     let mut pending_clear = storage::PendingHistoryClear::default();
+    let mut writeback = storage::ProfileWriteback::default();
     startup_log("Entering event loop");
 
     event_loop.run(move |event, target, control_flow| {
@@ -5845,6 +5875,7 @@ fn run_browser(
                             #[cfg(windows)]
                             if !windows_platform::is_foreground_window(&browser.window) {
                                 browser.sync_lineage();
+                                browser.cancel_live_revisit();
                                 browser.heading_invalidate();
                             }
                             if !browser.smart_close_foreground() {
@@ -6086,7 +6117,8 @@ fn run_browser(
         if placement_due { placement_save_at = None; }
         let note_save_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let notes_due = note_save_at.is_some_and(|deadline| deadline <= now);
-        let save = !private_mode && (dirty || placement_due || notes_due || restart);
+        let last_window_close = windows.len() == 1 && windows[0].close_requested;
+        let save = writeback.request(private_mode, dirty || placement_due || notes_due, restart || last_window_close);
         let backup = windows.iter().position(|browser| browser.backup_requested);
         let mut persisted = false;
         if save || backup.is_some() {
@@ -6109,6 +6141,7 @@ fn run_browser(
                                     "Some oldest history branches were removed to fit the total profile size limit.",
                                 ));
                             }
+                            writeback.committed();
                             persisted = true;
                             placement_save_at = None;
                             if cleared.visits {
@@ -6141,7 +6174,22 @@ fn run_browser(
         if home_changed {
             windows.iter().for_each(|browser| browser.sync_home(persisted));
         }
-        if restart {
+        if (restart || last_window_close) && !writeback.permits_exit(private_mode, &pending_clear) {
+            // A close approval is one-shot. Release its modal/input guards;
+            // recovering storage alone must never replay the user's old click.
+            if last_window_close {
+                let browser = &mut windows[0];
+                browser.window_close_dismiss();
+                // Office preflight already consumed close_allow before this write.
+                if browser.office.has_session() {
+                    let _ = browser.toolbar.evaluate_script("window.officeUnfreeze?.();");
+                }
+            }
+            windows[first].notice(windows[first].ui_language.pick(
+                "Профиль не сохранён. Браузер остался открыт. Проверьте место на диске и права доступа, затем повторите закрытие или перезапуск.",
+                "Profile not saved. The browser stayed open. Check disk space and permissions, then try closing or restarting again.",
+            ));
+        } else if restart {
             match std::env::current_exe().and_then(|exe| Command::new(exe).arg("--profile").arg(current_profile_id()).arg("--resume-after-restart").spawn()) {
                 Ok(_) => {
                     #[cfg(windows)] { system_vpn.take(); vpn_tunnel.take(); }
@@ -6150,8 +6198,7 @@ fn run_browser(
                 }
                 Err(_) => windows[first].notice_localized("Настройки VPN сохранены. Закройте и заново запустите LiteRust для применения."),
             }
-        }
-        if windows.len() == 1 && windows[0].close_requested {
+        } else if last_window_close {
             note_diagnostic(diagnostics::Event::WindowClosed);
             #[cfg(windows)] { system_vpn.take(); vpn_tunnel.take(); }
             *control_flow = ControlFlow::Exit;
@@ -6161,6 +6208,7 @@ fn run_browser(
             browser.animate_drawer();
             browser.poll_release(now);
             browser.poll_smart_close(now);
+            #[cfg(windows)] browser.heading_poll(now);
             if browser.reminder_deadline().is_some_and(|deadline| deadline <= now) {
                 browser.sync_work_reminders();
                 if browser.panel.as_deref()==Some("work-center") {browser.sync_work_center();}
@@ -6179,6 +6227,10 @@ fn run_browser(
             *control_flow = ControlFlow::WaitUntil(now + std::time::Duration::from_millis(25));
             return;
         }
+        #[cfg(windows)]
+        let section_at=windows.iter().filter_map(Browser::heading_deadline).min();
+        #[cfg(not(windows))]
+        let section_at=None;
         let work_due_at=windows.iter().filter_map(Browser::reminder_deadline).min();
         let animation_at = windows.iter().any(|browser| browser.dock_animation.is_some())
             .then(|| now + std::time::Duration::from_millis(16));
@@ -6188,7 +6240,7 @@ fn run_browser(
         let smart_close_at = windows.iter().flat_map(|b|[b.smart_close_deadline(),b.window_close_deadline()]).flatten().min();
         let checkpoint_at=windows.iter().flat_map(|b|[b.checkpoint_capture_deadline(),b.checkpoint_refresh_deadline()]).flatten().min();
         let evidence_at = windows.iter().filter_map(Browser::evidence_deadline).min();
-        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at, smart_close_at, checkpoint_at, evidence_at, work_due_at].into_iter().flatten().min()
+        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at, smart_close_at, checkpoint_at, evidence_at, work_due_at, section_at].into_iter().flatten().min()
             .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         // Self-test steps only exercise owned controls; normal dispatch, durable writes,
         // checkpoint window creation, focus checks and WebView callbacks above are unmodified.
@@ -6392,6 +6444,10 @@ fn create_browser_with_fixture_toolbar(
             .replace(
                 "/* HEADING_CONTROL_SCRIPT */ null",
                 include_str!("../ui/split-heading-control.js"),
+            )
+            .replace(
+                "/* SECTION_RAIL_SCRIPT */ null",
+                include_str!("../ui/section-rail.js"),
             )
             .replace(
                 "/* WORK_REMINDERS_SCRIPT */",
@@ -6618,8 +6674,6 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
         #[cfg(windows)]
         AppEvent::HeadingReply(reply) => browser.heading_reply(reply),
         #[cfg(windows)]
-        AppEvent::HeadingTimeout(ticket) => browser.heading_timeout(ticket),
-        #[cfg(windows)]
         AppEvent::ExternalUrl(url) => browser.new_tab(Some(&url)),
         #[cfg(windows)]
         AppEvent::OfficePdfReaderStatus { id, status } => browser.office_reader_status(id, status),
@@ -6643,7 +6697,15 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
-        AppEvent::Ui(cmd) => browser.handle(cmd),
+        #[cfg(windows)]
+        AppEvent::LiveRevisitCdp(reply) => browser.live_revisit_reply(reply),
+        AppEvent::Ui(cmd) => {
+            #[cfg(windows)]
+            let selected = browser.prepare_explicit_revisit(&cmd);
+            browser.handle(cmd);
+            #[cfg(windows)]
+            browser.finish_explicit_revisit(selected);
+        }
         AppEvent::SuggestionsReady(results) => browser.suggestions_ready(results),
         AppEvent::ProfilesScanned { revision, result } => {
             browser.on_profiles_scanned(revision, result)
@@ -6873,6 +6935,15 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                     && p.history.borrow().can_end_loading_hint()
             }) {
                 page.loading = false;
+                browser.sync_toolbar();
+            }
+        }
+        #[cfg(windows)]
+        AppEvent::ObservationInvalidated { tab_id, generation } => {
+            if browser.active_id() == tab_id
+                && browser.matching_view(tab_id, generation)
+                && browser.panel.as_deref() == Some("tools")
+            {
                 browser.sync_toolbar();
             }
         }

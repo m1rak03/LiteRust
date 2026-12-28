@@ -135,19 +135,6 @@ impl Catalog {
         self.0.iter_mut().find(|item| item.id == id)
     }
 
-    pub fn create(&mut self, name: &str) -> Option<Id> {
-        let name = self.available_name(None, name)?;
-        let id = (1..=MAX_WORKSPACES as Id).find(|id| self.get(*id).is_none())?;
-        self.0.push(Workspace {
-            id,
-            name: name.into(),
-            display: Display::default(),
-            home: None,
-            session: None,
-        });
-        Some(id)
-    }
-
     pub fn update(&mut self, id: Id, name: &str, display: Display) -> bool {
         let Some(name) = self.available_name(Some(id), name) else {
             return false;
@@ -200,6 +187,41 @@ impl Catalog {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum CreateError {
+    InvalidName,
+    NoFreeSlot,
+}
+
+impl crate::storage::ProfileData {
+    pub fn create_workspace(&mut self, name: &str) -> Result<Id, CreateError> {
+        let name = self
+            .workspaces
+            .available_name(None, name)
+            .ok_or(CreateError::InvalidName)?;
+        // A recovered profile can keep valid checkpoints for a missing workspace.
+        // Leave those records intact; their IDs are not available for new owners.
+        let id = (1..=MAX_WORKSPACES as Id)
+            .find(|id| {
+                self.workspaces.get(*id).is_none()
+                    && !self
+                        .task_checkpoints
+                        .entries()
+                        .iter()
+                        .any(|c| c.workspace == Some(*id))
+            })
+            .ok_or(CreateError::NoFreeSlot)?;
+        self.workspaces.0.push(Workspace {
+            id,
+            name: name.into(),
+            display: Display::default(),
+            home: None,
+            session: None,
+        });
+        Ok(id)
+    }
+}
+
 fn valid_name(name: &str) -> Option<&str> {
     let value = name.trim();
     (!value.is_empty() && value.chars().count() <= 48 && !value.chars().any(char::is_control))
@@ -211,13 +233,77 @@ mod tests {
     use super::*;
     use crate::{split_view::Pane, storage::BrowserData};
 
+    fn checkpoint(data: &mut BrowserData, workspace: Option<Id>) {
+        use crate::task_checkpoint::CheckpointSource;
+        let session = TabSession {
+            tabs: vec![Tab::new()],
+            ..Default::default()
+        };
+        let source = CheckpointSource::from(&session);
+        let source = workspace.map_or(source, |id| source.in_workspace(id));
+        data.task_checkpoints
+            .save(source, "fixture", "keep", 1)
+            .unwrap();
+    }
+
+    #[test]
+    fn recovered_checkpoint_owners_remain_reserved_across_restart_without_rewriting_data() {
+        let mut data = BrowserData::default();
+        let kept = data.create_workspace("Kept").unwrap();
+        let missing = data.create_workspace("Invalid after recovery").unwrap();
+        for owner in [None, Some(0), Some(kept), Some(missing)] {
+            checkpoint(&mut data, owner);
+        }
+        let a = data
+            .history_tree
+            .record(None, "https://a.test/", "A", 1)
+            .unwrap();
+        data.history_tree
+            .record(Some(a), "https://b.test/", "B", 2)
+            .unwrap();
+        let mut wire = serde_json::to_value(&data).unwrap();
+        wire["workspaces"][1]["name"] = "".into();
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("fixture.json");
+        std::fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
+        let mut recovered = BrowserData::load(&path).unwrap();
+        assert!(recovered.workspaces.get(missing).is_none());
+        assert_eq!(recovered.create_workspace("New"), Ok(3));
+        recovered.save(&path).unwrap();
+        let mut restarted = BrowserData::load(&path).unwrap();
+        assert_eq!(restarted.create_workspace("Next"), Ok(4));
+        let after = serde_json::to_value(&restarted).unwrap();
+        for field in ["task_checkpoints", "history_tree"] {
+            assert_eq!(after[field], wire[field], "{field}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_workspace_is_allocated_if_all_named_slots_have_checkpoint_owners() {
+        let mut data = BrowserData::default();
+        for owner in 1..=MAX_WORKSPACES as Id {
+            checkpoint(&mut data, Some(owner));
+        }
+        let before = serde_json::to_value(&data).unwrap();
+        assert_eq!(data.create_workspace("New"), Err(CreateError::NoFreeSlot));
+        assert_eq!(serde_json::to_value(&data).unwrap(), before);
+    }
+
     #[test]
     fn validates_named_spaces_and_keeps_them_profile_local() {
         let mut first = BrowserData::default();
         let mut second = BrowserData::default();
-        let id = first.workspaces.create("  Work ").unwrap();
-        assert!(first.workspaces.create("work").is_none());
-        assert!(first.workspaces.create("bad\nname").is_none());
+        let id = first.create_workspace("  Work ").unwrap();
+        assert_eq!(
+            first.create_workspace("work"),
+            Err(CreateError::InvalidName)
+        );
+        assert_eq!(
+            first.create_workspace("bad\nname"),
+            Err(CreateError::InvalidName)
+        );
         assert!(first.workspaces.update(
             id,
             "Projects",
@@ -226,7 +312,7 @@ mod tests {
                 compact_tabs: Some(true)
             }
         ));
-        assert_eq!(second.workspaces.create("Work"), Some(id));
+        assert_eq!(second.create_workspace("Work"), Ok(id));
         assert_eq!(first.workspaces.get(id).unwrap().name, "Projects");
         assert_eq!(second.workspaces.get(id).unwrap().name, "Work");
     }
@@ -234,8 +320,8 @@ mod tests {
     #[test]
     fn two_windows_restore_separate_workspaces_and_startup_keeps_named_sessions() {
         let mut data = BrowserData::default();
-        let work = data.workspaces.create("Work").unwrap();
-        let study = data.workspaces.create("Study").unwrap();
+        let work = data.create_workspace("Work").unwrap();
+        let study = data.create_workspace("Study").unwrap();
         data.tabs = vec![Tab::web("https://work.example/")];
         data.workspace.current = Some(work);
         data.workspace.ordinary = Some(TabSession {

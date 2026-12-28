@@ -339,6 +339,30 @@ impl BrowserData {
     }
 }
 
+/// Process-local writeback state. A failure stays dirty without scheduling a
+/// tight retry loop. A fresh edit, scheduled save, close or restart retries the
+/// full assembled session; private windows never request a write.
+#[derive(Default)]
+pub struct ProfileWriteback {
+    pending: bool,
+}
+
+impl ProfileWriteback {
+    pub fn request(&mut self, private: bool, changed_or_due: bool, ending: bool) -> bool {
+        let attempt = !private && (changed_or_due || ending);
+        self.pending |= attempt;
+        attempt
+    }
+
+    pub fn committed(&mut self) {
+        self.pending = false;
+    }
+
+    pub fn permits_exit(&self, private: bool, clear: &PendingHistoryClear) -> bool {
+        private || (!self.pending && !clear.visits && !clear.downloads)
+    }
+}
+
 /// Clears are acknowledged only after the requested snapshot has been committed.
 #[derive(Default)]
 pub struct PendingHistoryClear {
@@ -2508,8 +2532,8 @@ mod expanded_settings_tests {
     fn cached_library_lookup_uses_the_owning_workspace_not_the_active_tab_id() {
         use crate::workspaces::TabSession;
         let mut data = BrowserData::default();
-        let current = data.workspaces.create("Active").unwrap();
-        let parked = data.workspaces.create("Parked").unwrap();
+        let current = data.create_workspace("Active").unwrap();
+        let parked = data.create_workspace("Parked").unwrap();
         data.workspace.current = Some(current);
         let mut web = Tab::web("https://example.test/");
         web.id = 7;
@@ -2561,7 +2585,7 @@ mod expanded_settings_tests {
             },
             ..Default::default()
         });
-        let id = data.workspaces.create("Parked").unwrap();
+        let id = data.create_workspace("Parked").unwrap();
         data.workspaces.get_mut(id).unwrap().session = Some(std::rc::Rc::new(TabSession {
             tabs: vec![visited(5)],
             ..Default::default()

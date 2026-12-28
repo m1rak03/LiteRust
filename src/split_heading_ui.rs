@@ -15,6 +15,9 @@ enum Step {
     Captured,
     VerifyPair,
     Apply,
+    RailSource,
+    RailRecheck,
+    RailTarget,
     Done,
 }
 
@@ -194,6 +197,7 @@ mod native {
     use crate::{AppEvent, Browser};
     use literust_browser::{
         navigation_context::{Document, Outline, Resolution, Scope, TabKey, Ticket},
+        section_rail::{Direction, Progress},
         split_heading_host::{Action, Command, Control, Sender, ToolbarState, VisibleSplit},
     };
     use serde_json::{json, Value};
@@ -239,6 +243,9 @@ mod native {
         live: VisibleSplit,
         deadline: Instant,
         panes: [Pane; 2],
+        direction: Option<Direction>,
+        progress: Progress,
+        indices: [usize; 2],
     }
     pub(crate) struct Reply {
         ticket: Ticket,
@@ -250,6 +257,14 @@ mod native {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("HeadingReply(<redacted>)")
         }
+    }
+    fn rail_args(object: &str, t: Ticket, index: usize, verify: bool) -> Value {
+        let function = if verify {
+            "function(id,index){return this.sectionAt(id,index);}"
+        } else {
+            "function(id,index){return this.advance(id,index);}"
+        };
+        json!({"objectId":object,"functionDeclaration":function,"arguments":[{"value":t.capture_id()},{"value":index}],"returnByValue":true,"silent":true,"userGesture":false})
     }
     fn group(ticket: Ticket) -> String {
         format!("liteRustHeading-{}", ticket.capture_id())
@@ -387,6 +402,9 @@ mod native {
             };
         }
         fn heading_release_pending(&self, p: Pending) {
+            if let Some((ru, en)) = p.progress.interrupted() {
+                self.notice(self.ui_language.pick(ru, en));
+            }
             for doc in p.live.panes {
                 self.heading_release(p.ticket, doc);
             }
@@ -425,6 +443,10 @@ mod native {
             payload
         }
         pub(crate) fn heading_command(&mut self, command: Command) {
+            let direction = match &command {
+                Command::Step { direction, .. } => Some(*direction),
+                _ => None,
+            };
             let _ = self.heading_state();
             let current = self.heading_live();
             let (action, pending) = {
@@ -432,7 +454,11 @@ mod native {
                 let mut action = Action::Ignore;
                 // A capture holds at most two isolated object groups. Ignore
                 // another Align until the result/deadline; allow explicit Off.
-                if state.pending.is_none() || matches!(command, Command::Set { enabled: false, .. })
+                if state.pending.is_none()
+                    || matches!(
+                        command,
+                        Command::Set { enabled: false, .. } | Command::Rail { enabled: false, .. }
+                    )
                 {
                     action = state.control.command(Sender::Toolbar, current, command);
                 }
@@ -455,6 +481,9 @@ mod native {
                     live,
                     deadline: Instant::now() + DEADLINE,
                     panes: Default::default(),
+                    direction,
+                    progress: Progress::Idle,
+                    indices: [0; 2],
                 });
                 for document in live.panes {
                     self.heading_send(
@@ -465,15 +494,30 @@ mod native {
                         json!({}),
                     );
                 }
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(DEADLINE);
-                    let _ = proxy.send_event(AppEvent::HeadingTimeout(ticket));
-                });
             }
             self.sync_toolbar();
         }
-        pub(crate) fn heading_timeout(&self, ticket: Ticket) {
+        pub(crate) fn heading_deadline(&self) -> Option<Instant> {
+            self.heading_sync
+                .inner
+                .borrow()
+                .pending
+                .as_ref()
+                .map(|p| p.deadline)
+        }
+        pub(crate) fn heading_poll(&self, now: Instant) {
+            let ticket = self
+                .heading_sync
+                .inner
+                .borrow()
+                .pending
+                .as_ref()
+                .and_then(|p| (p.deadline <= now).then_some(p.ticket));
+            if let Some(ticket) = ticket {
+                self.heading_timeout(ticket);
+            }
+        }
+        fn heading_timeout(&self, ticket: Ticket) {
             let _ = self.heading_state();
             let current = self.heading_live();
             let old = {
@@ -590,6 +634,48 @@ mod native {
                         p.panes[i].step = Step::Captured;
                         Some(("", Value::Null))
                     }
+                    Step::RailSource | Step::RailTarget => {
+                        match val.pointer("/result/value")?.as_str()? {
+                            "confirmed" if reply.step == Step::RailSource => {
+                                p.progress = Progress::SourceConfirmed;
+                                let obj = p.panes[i].object.as_ref()?;
+                                p.panes[i].step = Step::RailRecheck;
+                                Some((
+                                    "Runtime.callFunctionOn",
+                                    rail_args(obj, p.ticket, p.indices[i], true),
+                                ))
+                            }
+                            "confirmed" => {
+                                p.progress = Progress::Complete;
+                                self.heading_sync
+                                    .inner
+                                    .borrow_mut()
+                                    .control
+                                    .applied(current, p.ticket, true);
+                                Some(("", Value::Null))
+                            }
+                            "refused" => {
+                                p.progress = if reply.step == Step::RailTarget {
+                                    Progress::TargetRefused
+                                } else {
+                                    Progress::Idle
+                                };
+                                None
+                            }
+                            _ => None,
+                        }
+                    }
+                    Step::RailRecheck => {
+                        if val.pointer("/result/value")?.as_bool() != Some(true) {
+                            return None;
+                        }
+                        // After first write: repeat the full two-loader barrier, no
+                        // compensating scroll, no command to a replacement object.
+                        for pane in &mut p.panes {
+                            pane.step = Step::Captured;
+                        }
+                        Some(("", Value::Null))
+                    }
                     Step::Apply => {
                         let success = val
                             .pointer("/result/value")
@@ -616,7 +702,13 @@ mod native {
                 self.sync_toolbar();
                 return;
             };
-            if reply.step == Step::Apply {
+            if matches!(reply.step, Step::Apply | Step::RailTarget) {
+                if p.progress == Progress::Complete {
+                    self.notice(self.ui_language.pick(
+                        "Обе панели подтвердили переход к разделу.",
+                        "Both panes confirmed the section move.",
+                    ));
+                }
                 self.heading_release_pending(p);
                 self.sync_toolbar();
                 return;
@@ -651,10 +743,50 @@ mod native {
             if p.panes.iter().all(|pane| pane.step == Step::Done) {
                 let source = p.live.focused;
                 let target = 1 - source;
+                if p.progress == Progress::SourceConfirmed {
+                    let ticket = p.ticket;
+                    let doc = p.live.panes[target];
+                    let args = rail_args(
+                        p.panes[target].object.as_ref().unwrap(),
+                        ticket,
+                        p.indices[target],
+                        false,
+                    );
+                    p.panes[target].step = Step::RailTarget;
+                    p.progress = Progress::TargetDispatched;
+                    self.heading_sync.inner.borrow_mut().pending = Some(p);
+                    self.heading_send(
+                        ticket,
+                        doc,
+                        Step::RailTarget,
+                        "Runtime.callFunctionOn",
+                        args,
+                    );
+                    return;
+                }
                 let from = p.panes[source].outline.as_ref().unwrap();
                 let to = p.panes[target].outline.as_ref().unwrap();
                 let a = from.labels.iter().map(String::as_str).collect::<Vec<_>>();
                 let b = to.labels.iter().map(String::as_str).collect::<Vec<_>>();
+                let mut wanted = from.current;
+                if let (Some(dir), Some(cur)) = (p.direction, from.current) {
+                    let Some(index) = dir.adjacent(cur, from.labels.len()) else {
+                        self.heading_sync
+                            .inner
+                            .borrow_mut()
+                            .control
+                            .edge(current, p.ticket);
+                        self.notice(self.ui_language.pick(
+                            "В этом направлении больше нет разделов.",
+                            "There are no more sections in this direction.",
+                        ));
+                        self.heading_release_pending(p);
+                        self.sync_toolbar();
+                        return;
+                    };
+                    wanted = Some(index);
+                    p.indices[source] = index;
+                }
                 let resolution = self.heading_sync.inner.borrow_mut().control.finish(
                     current,
                     p.ticket,
@@ -662,7 +794,7 @@ mod native {
                         ticket: p.ticket,
                         document: p.live.panes[source],
                         labels: &a,
-                        current: from.current,
+                        current: wanted,
                     },
                     Outline {
                         ticket: p.ticket,
@@ -680,6 +812,28 @@ mod native {
                         .control
                         .take_scroll(current, p.ticket)
                     {
+                        if p.direction.is_some() {
+                            p.indices[target] = index;
+                            let ticket = p.ticket;
+                            let doc = p.live.panes[source];
+                            let args = rail_args(
+                                p.panes[source].object.as_ref().unwrap(),
+                                ticket,
+                                p.indices[source],
+                                false,
+                            );
+                            p.panes[source].step = Step::RailSource;
+                            p.progress = Progress::SourceDispatched;
+                            self.heading_sync.inner.borrow_mut().pending = Some(p);
+                            self.heading_send(
+                                ticket,
+                                doc,
+                                Step::RailSource,
+                                "Runtime.callFunctionOn",
+                                args,
+                            );
+                            return;
+                        }
                         let object = p.panes[target].object.as_ref().unwrap();
                         let args = json!({"objectId":object,"functionDeclaration":"function(id,index){return this.scroll(id,index);}","arguments":[{"value":p.ticket.capture_id()},{"value":index}],"returnByValue":true,"silent":true,"userGesture":false});
                         p.panes[target].step = Step::Apply;

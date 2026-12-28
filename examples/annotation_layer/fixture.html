@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>LiteRust annotation fixture</title><style>
+*{box-sizing:border-box}body{margin:0;font:17px sans-serif}button{position:fixed;inset:0;border:0;background:#163e73;color:white;display:block;text-align:left}
+strong{position:absolute;left:24px;top:20px}small{position:absolute;left:24px;top:218px}</style>
+<button id="base"><strong>Click here first to create the test note.</strong><small>Then click the note itself and type its four digits. No other window should receive input.</small></button>
+<script>
+let started=false;const b=document.getElementById('base');
+b.onclick=e=>{if(!e.isTrusted||e.button!==0||e.detail<1||e.pointerType!=='mouse'||e.ctrlKey||e.altKey||e.shiftKey||e.metaKey)return;if(!started){started=true;window.ipc.postMessage('start');return}
+window.ipc.postMessage(JSON.stringify({x:Math.round(e.clientX*devicePixelRatio),y:Math.round(e.clientY*devicePixelRatio)}))};
+b.onkeydown=e=>{if(e.isTrusted&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[0-9]$/.test(e.key))window.ipc.postMessage('digit:'+e.key)};
+requestAnimationFrame(()=>requestAnimationFrame(()=>window.ipc.postMessage('ready')));
+</script>

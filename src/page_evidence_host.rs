@@ -13,6 +13,9 @@ use literust_browser::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc};
+#[cfg(windows)]
+#[path = "live_revisit_host.rs"]
+pub(crate) mod live_revisit;
 #[path = "quote_reopen_host.rs"]
 mod quote_reopen;
 const SCRIPT: &str = include_str!("../ui/page-evidence.js");
@@ -50,6 +53,13 @@ impl Operation {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
+    SetRevisit {
+        request: u64,
+        scope: String,
+        id: u64,
+        previous: bool,
+        enabled: bool,
+    },
     ReopenQuote {
         request: u64,
         scope: String,
@@ -142,6 +152,13 @@ struct Offer {
     saved_at: u64,
 }
 enum Edit {
+    Revisit {
+        request: u64,
+        scope: String,
+        id: u64,
+        previous: bool,
+        enabled: bool,
+    },
     Save {
         request: u64,
         offer: Offer,
@@ -161,6 +178,8 @@ enum Edit {
 }
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(windows)]
+    pub(crate) live: live_revisit::Host,
     flight: Option<Flight>,
     reopen: Option<quote_reopen::Pending>,
     offer: Option<Offer>,
@@ -230,7 +249,12 @@ impl Browser {
             && !self.window.is_minimized()
     }
     fn evidence_reply(&self, request: u64, status: &str, comparison: Option<Value>) {
-        let p = script_json(&json!({"request":request,"status":status,"comparison":comparison}));
+        self.send_evidence_reply(
+            json!({"request":request,"status":status,"comparison":comparison}),
+        );
+    }
+    fn send_evidence_reply(&self, reply: Value) {
+        let p = script_json(&reply);
         let _ = self
             .toolbar
             .evaluate_script(&format!("window.pageEvidenceReply?.({p});"));
@@ -244,17 +268,21 @@ impl Browser {
             .as_ref()
             .filter(|o| self.evidence_current(&o.stamp, false));
         // The toolbar is privileged, but never deliver ordinary data in a private window.
+        #[cfg(windows)]
+        let marks = self.revisit_marks();
+        #[cfg(not(windows))]
+        let marks = std::collections::BTreeMap::<u64, Option<bool>>::new();
         let entries: Vec<_> = if self.private_mode || self.panel.as_deref() != Some("page-evidence")
         {
             Vec::new()
         } else {
             self.data.page_evidence.entries(self.workspace_id()).map(|e|json!({
                 "id":e.id(),"kind":e.kind(),"source":e.source(),"literal":e.literal(),"saved_at":e.saved_at(),
-                "reopenable":e.reopenable(),"annotation":self.data.page_evidence.annotation(self.workspace_id(),e.id())
+                "revisit_allowed":e.revisit_allowed(),"revisit_enabled":e.revisit_enabled(),"mark":marks.get(&e.id()).copied().flatten(),"reopenable":e.reopenable(),"annotation":self.data.page_evidence.annotation(self.workspace_id(),e.id())
             })).collect()
         };
         let state = json!({"private_mode":self.private_mode,"supported":cfg!(windows),"scope":self.evidence_scope(),
-            "context":stamp.as_ref().map(Stamp::key),"can_capture":stamp.is_some(),"entries":entries,
+            "revisit_badge":if marks.is_empty(){None}else if marks.values().any(|m|*m==Some(false)){Some("missing")}else if marks.values().any(Option::is_none){Some("unknown")}else{Some("present")},"context":stamp.as_ref().map(Stamp::key),"can_capture":stamp.is_some(),"entries":entries,
             "busy":self.page_evidence_host.reopen.is_some()||self.page_evidence_host.flight.is_some()||self.page_evidence_host.pending.is_some(),
             "offer":offer.map(|o|json!({"token":o.stamp.nonce.to_string(),"operation":o.op,"source":o.stamp.url,
                 "text":o.text,"saved_at":o.saved_at}))});
@@ -279,6 +307,8 @@ impl Browser {
             .or_else(|| self.page_evidence_host.reopen.as_ref().map(|r| r.deadline))
     }
     pub(super) fn invalidate_page_evidence(&mut self) {
+        #[cfg(windows)]
+        self.poll_live_revisit();
         self.poll_quote_reopen();
         let flight = self
             .page_evidence_host
@@ -319,6 +349,29 @@ impl Browser {
     pub(super) fn page_evidence_command(&mut self, command: Command) {
         let ordinary_request = |v: u64| v > 0 && v < (1 << 53);
         match command {
+            Command::SetRevisit {
+                request,
+                scope,
+                id,
+                previous,
+                enabled,
+            } => {
+                if !cfg!(windows)
+                    || !ordinary_request(request)
+                    || self.page_evidence_host.pending.is_some()
+                    || !self.evidence_panel(&scope)
+                {
+                    self.evidence_reply(request, "unavailable", None);
+                    return;
+                }
+                self.page_evidence_host.pending = Some(Edit::Revisit {
+                    request,
+                    scope,
+                    id,
+                    previous,
+                    enabled,
+                });
+            }
             Command::ReopenQuote { request, scope, id } => {
                 if !ordinary_request(request) || !self.evidence_panel(&scope) {
                     self.evidence_reply(request, "unavailable", None);
@@ -717,14 +770,37 @@ pub(super) fn process_pending(
         return;
     };
     let request = match &edit {
-        Edit::Save { request, .. }
+        Edit::Revisit { request, .. }
+        | Edit::Save { request, .. }
         | Edit::Annotation { request, .. }
         | Edit::Remove { request, .. } => *request,
     };
     let mut snapshot = window_snapshot(windows, index, pending);
     let b = &windows[index];
     let result = (|| {
+        let mut removed = None;
         match edit {
+            Edit::Revisit {
+                scope,
+                id,
+                previous,
+                enabled,
+                ..
+            } => {
+                if !b.evidence_panel(&scope) {
+                    return Err("stale");
+                }
+                snapshot
+                    .page_evidence
+                    .set_revisit(b.workspace_id(), id, previous, enabled)
+                    .map_err(|e| {
+                        if e == model::Error::Limit {
+                            "limit"
+                        } else {
+                            "stale"
+                        }
+                    })?;
+            }
             Edit::Save { offer, .. } => {
                 if !b.evidence_current(&offer.stamp, false) {
                     return Err("stale");
@@ -786,19 +862,27 @@ pub(super) fn process_pending(
                 {
                     return Err("invalid");
                 }
+                removed = Some((scope, id));
             }
         };
         clear
             .save_explicit(&snapshot, path.ok_or("save")?)
-            .map_err(|_| "save")
+            .map_err(|_| "save")?;
+        Ok(removed)
     })();
     match result {
-        Ok(()) => {
+        Ok(removed) => {
             let profile: Rc<storage::ProfileData> = snapshot.profile.clone();
             for browser in windows.iter_mut() {
                 browser.use_shared_profile(profile.clone());
             }
-            windows[index].evidence_reply(request, "saved", None);
+            if let Some((scope, id)) = removed {
+                windows[index].send_evidence_reply(
+                    json!({"request":request,"status":"saved","removed":{"scope":scope,"id":id}}),
+                );
+            } else {
+                windows[index].evidence_reply(request, "saved", None);
+            }
             for browser in windows.iter() {
                 browser.sync_toolbar()
             }

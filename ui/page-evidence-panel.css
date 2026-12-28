@@ -9,3 +9,5 @@
 .page-evidence-panel button:focus-visible,#page-evidence-quick:focus-visible{outline:2px solid var(--accent,#96c9ef);outline-offset:1px}
 #page-evidence-quick{font-weight:700}
 .page-evidence-panel mark{text-decoration:underline;text-decoration-thickness:0.13em}
+
+#page-evidence-revisit[hidden]{display:none}

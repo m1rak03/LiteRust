@@ -1,0 +1,233 @@
+"""OS-routed input only on a disposable GitHub-hosted x64 Windows desktop.
+
+Not a production browser test. Never activate another window, restore focus,
+install hooks, use CDP input, or retry a failed input. No screenshots: sample
+one pixel at a fixed point of the synthetic, foreground-owned fixture.
+"""
+import ctypes as c
+from ctypes import wintypes as w
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+def hosted(env, platform):
+    return (platform == 'win32' and env.get('GITHUB_ACTIONS') == 'true'
+            and env.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+            and env.get('RUNNER_OS') == 'Windows')
+
+
+def digits(s):
+    if not re.fullmatch(r'[0-9]{4}', s, re.ASCII):
+        raise ValueError('Invalid synthetic key challenge')
+    return list(s.encode('ascii'))
+
+
+def painted(before, after):
+    # COLORREF order is 0x00bbggrr. Background is the fixture CSS #163e73.
+    if before != 0x733e16 or not 0 <= after <= 0xffffff:
+        return False
+    return max(abs(((before >> i) & 255) - ((after >> i) & 255)) for i in (0,8,16)) >= 48
+
+
+def check(condition, why):
+    if not condition:
+        raise RuntimeError(why)
+
+
+class Gui(c.Structure):
+    _fields_ = [('size', w.DWORD), ('flags', w.DWORD)] + [
+        (n, w.HWND) for n in ('active','focus','capture','menu','move','caret')] + [('rect',w.RECT)]
+
+
+class Mouse(c.Structure):
+    _fields_ = [('dx',w.LONG),('dy',w.LONG),('data',w.DWORD),('flags',w.DWORD),
+                ('time',w.DWORD),('extra',c.c_size_t)]
+
+
+class Key(c.Structure):
+    _fields_ = [('vk',w.WORD),('scan',w.WORD),('flags',w.DWORD),('time',w.DWORD),('extra',c.c_size_t)]
+
+
+class Payload(c.Union):
+    _fields_ = [('mouse',Mouse),('key',Key)]
+
+
+class Input(c.Structure):
+    _fields_ = [('kind',w.DWORD),('payload',Payload)]
+
+
+class Desktop:
+    def __init__(self, process, root, parent):
+        self.proc, self.root, self.parent = process,root,parent
+        self.focus = self.card = None
+        self.u = c.WinDLL('user32',use_last_error=True)
+        self.g = c.WinDLL('gdi32',use_last_error=True)
+        h, b, ptr = w.HWND, w.BOOL, c.POINTER
+        api = {
+            'GetWindowThreadProcessId':(w.DWORD,h,ptr(w.DWORD)), 'GetForegroundWindow':(h,),
+            'GetAncestor':(h,h,w.UINT), 'GetParent':(h,h), 'IsChild':(b,h,h),
+            'IsWindowVisible':(b,h), 'IsIconic':(b,h), 'GetGUIThreadInfo':(b,w.DWORD,ptr(Gui)),
+            'GetWindowRect':(b,h,ptr(w.RECT)), 'WindowFromPoint':(h,w.POINT),
+            'ClientToScreen':(b,h,ptr(w.POINT)), 'GetDpiForWindow':(w.UINT,h),
+            'GetCursorPos':(b,ptr(w.POINT)), 'SetCursorPos':(b,c.c_int,c.c_int),
+            'GetAsyncKeyState':(c.c_short,c.c_int), 'SendInput':(w.UINT,w.UINT,ptr(Input),c.c_int),
+            'IsWindow':(b,h), 'PostMessageW':(b,h,w.UINT,w.WPARAM,w.LPARAM),
+            'GetDC':(w.HDC,h), 'ReleaseDC':(c.c_int,h,w.HDC),
+            'GetPropW':(h,h,w.LPCWSTR), 'GetClassNameW':(c.c_int,h,w.LPWSTR,c.c_int),
+            'SetProcessDpiAwarenessContext':(b,c.c_void_p), 'GetThreadDpiAwarenessContext':(c.c_void_p,),
+            'AreDpiAwarenessContextsEqual':(b,c.c_void_p,c.c_void_p),
+        }
+        for name,(ret,*args) in api.items():
+            f = getattr(self.u,name)
+            f.restype, f.argtypes = ret,args
+        self.g.GetPixel.argtypes = [w.HDC,c.c_int,c.c_int]
+        self.g.GetPixel.restype = w.DWORD
+        self.u.SetProcessDpiAwarenessContext(c.c_void_p(-4))
+        check(self.u.AreDpiAwarenessContextsEqual(self.u.GetThreadDpiAwarenessContext(),c.c_void_p(-4)),
+              'Cannot verify physical DPI coordinates')
+        check(c.sizeof(Input) == 40 and c.sizeof(Gui) == 72, 'Expected x64 Win32 ABI')
+        self.guard()
+        self.dpi = self.u.GetDpiForWindow(parent)
+        check(48 <= self.dpi <= 768, 'Invalid fixture DPI')
+
+    def owned(self, hwnd):
+        pid = w.DWORD()
+        return hwnd and self.u.GetWindowThreadProcessId(hwnd,c.byref(pid)) and pid.value == self.proc.pid
+
+    def under(self, hwnd):
+        return hwnd and (hwnd == self.parent or self.u.IsChild(self.parent,hwnd))
+
+    def guard(self):
+        u, root, parent = self.u,self.root,self.parent
+        check(self.proc.poll() is None and self.owned(root) and self.owned(parent)
+              and u.GetParent(parent) == root and u.GetAncestor(parent,2) == root
+              and u.IsWindowVisible(parent) and not u.IsIconic(root)
+              and u.GetForegroundWindow() == root, 'Lost exact visible foreground owner')
+        state = Gui(size=c.sizeof(Gui))
+        check(u.GetGUIThreadInfo(0,c.byref(state)) and state.active == root
+              and self.under(state.focus) and not (state.capture or state.menu or state.move)
+              and not (state.flags & 0x1e), 'Page focus lost, menu, capture or move in progress')
+        if self.focus is not None:
+            check(state.focus == self.focus, 'Native keyboard focus changed; no further input')
+        if self.card is not None:
+            name = c.create_unicode_buffer(32)
+            check(self.owned(self.card) and u.GetParent(self.card) == parent and u.IsWindowVisible(self.card)
+                  and u.GetPropW(self.card,'LiteRustAnnotationFixtureOwner')
+                  and u.GetClassNameW(self.card,name,len(name)) and name.value.lower() == 'static',
+                  'Missing exact fixture-owned visible card')
+        return state.focus
+
+    def point(self, x, y):
+        self.guard()
+        p = w.POINT(round(x*self.dpi/96),round(y*self.dpi/96))
+        check(self.u.ClientToScreen(self.parent,c.byref(p)), 'Cannot map fixture point')
+        hit = self.u.WindowFromPoint(p)
+        check(self.under(hit) and hit != self.card and self.u.GetAncestor(hit,2) == self.root,
+              'Point no longer hits the underlying fixture WebView')
+        if self.card:
+            rect = w.RECT()
+            check(self.u.GetWindowRect(self.card,c.byref(rect)) and
+                  rect.left+2 < p.x < rect.right-2 and rect.top+2 < p.y < rect.bottom-2,
+                  'Point is not strictly inside the native overlay')
+        return p
+
+    def sample(self):
+        p = self.point(300,150)
+        dc = self.u.GetDC(None)
+        check(dc, 'No display DC for synthetic point')
+        try:
+            color = self.g.GetPixel(dc,p.x,p.y)
+        finally:
+            self.u.ReleaseDC(None,dc)
+        self.point(300,150)
+        return color
+
+    def send(self, events):
+        self.guard()
+        for vk in (1,2,4,5,6,0x10,0x11,0x12,0x5b,0x5c):
+            check(self.u.GetAsyncKeyState(vk) >= 0, 'Input or modifier already held')
+        pack = (Input*len(events))(*events)
+        self.guard()
+        check(self.u.SendInput(len(pack),pack,c.sizeof(Input)) == len(pack),'Incomplete Win32 input; abort')
+
+    def click(self):
+        target = self.point(265,136)
+        check(self.u.SetCursorPos(target.x,target.y),'Cannot position cursor at owned synthetic point')
+        now = w.POINT()
+        self.point(265,136)
+        check(self.u.GetCursorPos(c.byref(now)) and (now.x,now.y)==(target.x,target.y), 'Cursor moved')
+        self.send([Input(0,Payload(mouse=Mouse(flags=i))) for i in (2,4)])
+
+    def number(self, vk):
+        check(48 <= vk <= 57, 'Only one digit permitted')
+        check(self.u.GetAsyncKeyState(vk) >= 0, 'Digit already held')
+        self.send([Input(1,Payload(key=Key(vk=vk,flags=f))) for f in (0,2)])
+
+
+def drive(exe):
+    check(hosted(os.environ,sys.platform), 'OS input restricted to disposable GitHub-hosted Windows')
+    check(exe == Path('target/release/examples/annotation_overlay_fixture.exe').resolve(strict=True),
+          'Only the example from this checkout may run')
+    with tempfile.TemporaryDirectory(prefix='literust-overlay-ci-') as isolated:
+        proc = subprocess.Popen([str(exe),'--hosted-synthetic-window'], text=True, encoding='utf-8',
+                                env=os.environ | {'TEMP':isolated,'TMP':isolated}, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,stderr=None)
+        lines = queue.Queue()
+        def read():
+            for s in proc.stdout:
+                lines.put(s.rstrip())
+            lines.put(None)
+        threading.Thread(target=read,daemon=True).start()
+        try:
+            def expect(pattern, timeout=20):
+                s = lines.get(timeout=timeout)
+                m = re.fullmatch(pattern,s or '',re.ASCII)
+                check(m, f'Expected {pattern}, got {s!r}')
+                return m.groups()
+            root,parent = (int(x) for x in expect(r'READY ([0-9]+) ([0-9]+)'))
+            d = Desktop(proc,root,parent)
+            before = d.sample()
+            check(before == 0x733e16,'Baseline not painted as the fixture; no input sent')
+            d.click()
+            card, focus, challenge = expect(r'SHOWN ([0-9]+) ([0-9]+) ([0-9]{4})')
+            d.card, d.focus = int(card), int(focus)
+            # No retry of an input or owner/focus loss. Allow only compositor settling.
+            end = time.monotonic()+3
+            while not painted(before,d.sample()):
+                check(time.monotonic()<end,'Native card did not paint over the blue page')
+                time.sleep(.03)
+            d.click()
+            expect(r'CROSSED')
+            for i,vk in enumerate(digits(challenge),1):
+                d.number(vk)
+                expect(r'DIGIT '+str(i))
+            expect(r'CLEARED')
+            check(not d.u.IsWindow(d.card), 'Native card still exists')
+            d.card = None
+            end = time.monotonic()+3
+            while d.sample() != before:
+                check(time.monotonic()<end, 'Exposed page did not repaint its original blue')
+                time.sleep(.03)
+            d.guard()
+            check(d.u.PostMessageW(d.root,0x10,0,0), 'Could not close the verified fixture')
+            expect(r'PASS native synthetic fixture: .*')
+            check(proc.wait(timeout=5) == 0,'Native fixture did not exit successfully')
+            print('PASS hosted Windows standalone: painted layer, exact owner and focus, OS mouse and four keys passed through, native child destroyed.')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+            proc.stdout.close()
+
+
+if __name__ == '__main__':
+    if not hosted(os.environ, sys.platform):
+        raise SystemExit('UNVERIFIED: requires an explicitly dispatched disposable GitHub-hosted Windows runner')
+    drive(Path('target/release/examples/annotation_overlay_fixture.exe').resolve(strict=True))

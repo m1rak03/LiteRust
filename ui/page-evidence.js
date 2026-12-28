@@ -14,7 +14,7 @@
   'use strict';
   const MAX_PAGE = 32 * 1024, MAX_SELECTION = 8 * 1024, MAX_NODES = 6000,
     MAX_DEPTH = 96, MAX_RECTS = 4096, MAX_URL = 8192;
-  const actions = ['selection', 'snapshot', 'locate'];
+  const actions = ['selection', 'snapshot', 'locate','revisit'];
   const result = status => ({ status });
   const excludedTags = new Set(['script','style','noscript','template','iframe','frame','portal',
     'fencedframe','embed','object','canvas','svg','math','audio','video','form','input',
@@ -29,7 +29,7 @@
     if (typeof request.url !== 'string' || request.url.length > MAX_URL ||
         location.href !== request.url) return result('stale');
     // Top-layer rendering may make ordinary document layout misleading.
-    if (document.querySelector(':modal,:popover-open')) return result('incomplete');
+    if (request.action!=='revisit' && document.querySelector(':modal,:popover-open')) return result('incomplete');
     const selectionMode = request.action === 'selection';
     const limit = selectionMode ? MAX_SELECTION : MAX_PAGE;
     let selected = null;
@@ -51,12 +51,38 @@
         !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(t) &&
         budget.encode(t).length <= max;
     }
+    const revisit=request.action==='revisit';
+    if (revisit && (document.visibilityState!=='visible' || location.href.includes('?') ||
+        location.href.includes('#') || !Array.isArray(request.literals) ||
+        request.literals.length<1 || request.literals.length>4 ||
+        !request.literals.every(q=>bounded(q,MAX_SELECTION)&&q.trim()))) return result('unknown');
+    if(revisit){
+      // A pointer-transparent positioned overlay or generated box can cover
+      // normal-flow glyphs without being reported by elementFromPoint. Decline
+      // complex paint before looking at any text. Never inspect control values,
+      // textContent, generated strings, or descendant frame documents.
+      const walk=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_ELEMENT);
+      const start=performance.now(),neg=s=>['marginTop','marginBottom','marginLeft','marginRight'].some(k=>parseFloat(s[k])<0);
+      const layers=s=>s.position!=='static'||s.transform!=='none'||s.cssFloat!=='none'||neg(s);
+      let el=document.documentElement,n=0;
+      do{
+        if(++n>512 || performance.now()-start>50)return result('unknown');
+        const css=getComputedStyle(el);
+        if(css.display==='none'||css.visibility!=='visible')continue;
+        if(el.matches(':modal,:popover-open') || layers(css) ||
+           css.mixBlendMode!=='normal' || css.pointerEvents==='none' || css.textShadow!=='none' ||
+           el.shadowRoot || el.localName.includes('-') ||
+           ['::before','::after'].some(p=>layers(getComputedStyle(el,p))))
+          return result('unknown');
+      }while((el=walk.nextNode()));
+    }
     if (request.action === 'locate' && (!bounded(request.expected,MAX_PAGE) ||
         !bounded(request.literal,MAX_SELECTION) || !request.literal.trim() ||
         !Number.isSafeInteger(request.start) || !Number.isSafeInteger(request.end) ||
         request.start < 0 || request.start >= request.end || request.end > request.expected.length))
       return result('ineligible');
 
+    let partialRevisit=false;
     let text='', bytes=0, examined=0, rects=0, lastBlock=null, gap=false, lineBreak=false;
     const spans=[], barriers=[];
     const append = value => {
@@ -141,6 +167,15 @@
       let visible=0, clipped=0;
       for (const b of boxes) {
         if (!b.width || !b.height) continue;
+        if(revisit){
+          // Passive reads are stricter than an explicit snapshot: never fetch
+          // text from an off-viewport or covered range. Such omissions cannot
+          // establish absence, and joining across them cannot establish a match.
+          const y=(b.top+b.bottom)/2;
+          if(b.left<0 || b.top<0 || b.right>innerWidth || b.bottom>innerHeight ||
+              ![b.left+b.width*0.1,(b.left+b.right)/2,b.right-b.width*0.1].every(
+                x=>document.elementFromPoint(x,y)===node.parentElement))return {kind:'partial'};
+        }
         let hidden=(b.right+scrollX<=0 || b.bottom+scrollY<=0 ||
           b.left+scrollX>=docWidth || b.top+scrollY>=docHeight);
         let partial=(b.left+scrollX < -1 || b.top+scrollY < -1 ||
@@ -183,6 +218,7 @@
       if (node.nodeType!==Node.TEXT_NODE) continue;
       const f=textRange(node,parent);
       if (f.kind==='empty') continue;
+      if (f.kind==='partial'){gap=true;partialRevisit=true;continue}
       if (f.kind==='unknown') return result('incomplete');
       if (f.kind==='limit') return result('limit');
       if (f.kind==='skip') {
@@ -203,6 +239,15 @@
     }
     if (location.href!==request.url) return result('stale');
     if (selectionMode && !text.trim()) return result('ineligible');
+    if (revisit) {
+      // No page text, offsets or replacement values leave this isolated call.
+      // Never infer a match across a form or another excluded branch.
+      const marks=request.literals.map(q=>{
+        const pos=text.indexOf(q);
+        return pos<0?(partialRevisit?null:false):barriers.some(b=>pos<=b && b<pos+q.length)?null:true;
+      });
+      return {status:'checked',marks};
+    }
     if (request.action!=='locate') return {status:'ok',url:request.url,text};
 
     // Recompute the complete eligible representation for EVERY location

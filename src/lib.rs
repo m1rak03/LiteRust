@@ -72,6 +72,7 @@ pub mod task_checkpoint;
 
 pub mod work_center;
 
+pub mod section_rail;
 pub mod smart_close;
 pub mod split_heading_host;
 

@@ -39,7 +39,7 @@
     return {saved,current,coarse:false};
   }
   window.LiteRustPageEvidence={mount(root,options){
-    const {quick,send,openPanel}=options,en=options.language==='en';
+    const {quick,badge,send,openPanel}=options,en=options.language==='en';
     const t=(ru,english)=>en?english:ru;
     const routeMessages={
         quote_missing:t('Точной цитаты нет. Найдите часть текста вручную (Ctrl+F).','No exact quote. Search manually for part of the text (Ctrl+F).'),
@@ -73,10 +73,24 @@
       clearOutput();notice.textContent='';
       const id=++counter;
       const compare=kind==='start'&&['compare_selection','compare_snapshot'].includes(operation.kind);
-      waiting={id,scope:state.scope,compare,context:state.context,entry:operation.id,bookmark:preparedKind==='live_bookmark'};
+      waiting={id,scope:state.scope,compare,context:state.context,entry:operation.id,bookmark:preparedKind==='live_bookmark',
+        removeId:kind==='remove'?extra.id:null};
       send('page_evidence',{command:{kind,request:id,...extra}});render();
     }
+    const revisitLabels={
+      present:t('Сохранённый текст найден на этой странице.','Saved text found on this page.'),
+      missing:t('Сохранённый текст не найден в проверенной части страницы.','Saved text not found in the checked page text.'),
+      unknown:t('Совпадение не подтверждено.','Match not verified.')
+    };
+    if(badge)badge.onclick=()=>{if(!badge.hidden&&!state.private_mode)openPanel('page-evidence')};
     function syncQuick(){
+      if(badge){
+        const k=state.revisit_badge,shown=!state.private_mode&&state.supported&&Object.hasOwn(revisitLabels,k);
+        badge.hidden=!shown;
+        badge.textContent=({missing:'☆!',present:'☆✓',unknown:'☆?'})[k]||'☆';
+        badge.title=shown?t('Живые закладки: ','Live bookmarks: ')+revisitLabels[k]:'';
+        badge.setAttribute('aria-label',badge.title);
+      }
       const label=labels[operation.kind]||labels.quote;
       quick.title=label;quick.setAttribute('aria-label',label);
       quick.textContent=({quote:'❞',live_bookmark:'☆',snapshot:'▣',compare_selection:'≋',compare_snapshot:'≋',locate:'↪'})[operation.kind]||'❞';
@@ -153,6 +167,18 @@
         const compare=btn(t('Подготовить сравнение','Prepare comparison'),'prepare-compare',()=>prepare({kind:row.kind==='snapshot'?'compare_snapshot':'compare_selection',id:row.id},row.kind));
         compare.disabled=state.busy||!!waiting;
         card.append(heading,source,literal,compare);
+        if(row.kind==='live_bookmark'){
+          if(row.revisit_allowed===true){
+            const enabled=row.revisit_enabled===true,scope=state.scope,id=row.id;
+            const toggle=btn(t('Проверять при повторном открытии','Check on revisit'),'revisit-toggle',()=>{
+              if(state.scope===scope && (state.entries||[]).some(e=>e.id===id&&e.revisit_allowed===true&&e.revisit_enabled===enabled))
+                request('set_revisit',{scope,id,previous:enabled,enabled:!enabled});
+            });
+            toggle.setAttribute('aria-pressed',String(enabled));toggle.disabled=compare.disabled;
+            card.append(element('p',t('Включайте только для несекретного адреса. При переходе из адресной строки или выборе открытой вкладки проверяется точный фрагмент. Фоновых запросов нет; новый текст не сохраняется. До 4 закладок на адрес.','Enable only for a non-sensitive address. Opening it from the address bar or selecting its loaded tab checks the exact saved text. No background requests or new text saved. Up to 4 bookmarks per address.')),toggle,
+              element('p',enabled?revisitLabels[row.mark===true?'present':row.mark===false?'missing':'unknown']:t('Проверка выключена.','Revisit checking is off.'),'revisit-status'));
+          }else card.append(element('p',t('Совпадение не подтверждено: автоматическая проверка этого адреса недоступна.','Match not verified: this address is not eligible for revisit checks.'),'revisit-status'));
+        }
         if(row.kind!=='snapshot'){const locate=btn(t('Подготовить переход к цитате','Prepare locate quote'),'prepare-locate',()=>prepare({kind:'locate',id:row.id}));locate.disabled=compare.disabled;card.append(locate)}
         if(row.kind!=='snapshot'){
           if(row.reopenable===true){
@@ -165,9 +191,11 @@
         }
         card.append(note,save);
         if(item.previous!==previous)card.append(element('p',t('Заметка изменилась в другом окне.','Annotation changed in another window.')),btn(t('Обновить','Refresh'),'refresh-note',()=>{draft.delete(row.id);renderKey='';render()}));
+        const rowScope=state.scope;
         const remove=btn(armed===row.id?t('Подтвердить удаление','Confirm remove'):t('Удалить запись','Remove entry'),'remove-entry',()=>{
+          if(state.scope!==rowScope||!(state.entries||[]).some(e=>e.id===row.id))return;
           if(armed!==row.id){armed=row.id;renderKey='';render();return}
-          request('remove',{scope:state.scope,id:row.id});armed=null
+          request('remove',{scope:rowScope,id:row.id});armed=null
         });
         remove.disabled=state.busy||!!waiting;card.append(remove);
         list.append(card);
@@ -186,6 +214,13 @@
     }
     function reply(data){
       if(!waiting||data?.request!==waiting.id||state.scope!==waiting.scope||state.private_mode)return;
+      // Off-panel entry lists may be empty. Only the matching successful
+      // native deletion can discard this record's uncommitted annotation.
+      if(waiting.removeId!==null&&data.status==='saved'){
+        if(data.removed?.scope!==waiting.scope||data.removed?.id!==waiting.removeId)return;
+        draft.delete(waiting.removeId);
+        state={...state,entries:(state.entries||[]).filter(e=>e.id!==waiting.removeId)};
+      }
       const pending=waiting;waiting=null;clearOutput();
       const comparing=data.status==='same'||data.status==='different';
       // Never turn a non-comparison acknowledgement or malformed native

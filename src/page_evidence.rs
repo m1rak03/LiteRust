@@ -8,6 +8,43 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+/// Per-window, in-memory read budget. A decision (including throttling) uses
+/// that document's attempt. Never poll/retry after a cooldown expires.
+#[derive(Default)]
+pub struct RevisitBudget {
+    seen: BTreeMap<(u64, u64), u64>,
+    last: Option<std::time::Instant>,
+}
+impl RevisitBudget {
+    pub fn claim(
+        &mut self,
+        tab: u64,
+        controller: u64,
+        navigation: u64,
+        now: std::time::Instant,
+        alive: impl Fn(u64, u64) -> bool,
+    ) -> bool {
+        self.seen.retain(|(tab, view), _| alive(*tab, *view));
+        if navigation == 0
+            || !alive(tab, controller)
+            || self
+                .seen
+                .get(&(tab, controller))
+                .is_some_and(|n| *n >= navigation)
+        {
+            return false;
+        }
+        self.seen.insert((tab, controller), navigation);
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_secs(8))
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
 pub const MAX_ENTRIES: usize = 128;
 pub const MAX_SELECTION_BYTES: usize = 8 * 1024;
 pub const MAX_VISIBLE_BYTES: usize = 32 * 1024;
@@ -151,6 +188,8 @@ pub struct Entry {
         skip_serializing_if = "std::ops::Not::not"
     )]
     source_shortened: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    revisit: bool,
     literal: String,
     saved_at: u64,
 }
@@ -177,6 +216,78 @@ impl Entry {
             && !self.source_shortened
             && !self.source.contains(['?', '#'])
             && safe_url(&self.source)
+    }
+    /// Automatic checks use only ordinary explicit public-looking paths. This
+    /// filter is conservative, not a detector of arbitrary secrets; enabling
+    /// one requires reviewing the exact address as non-sensitive in the panel.
+    pub fn revisit_allowed(&self) -> bool {
+        if self.kind != Kind::LiveBookmark || !self.reopenable() {
+            return false;
+        }
+        let Ok(u) = url::Url::parse(&self.source) else {
+            return false;
+        };
+        let Some(url::Host::Domain(domain)) = u.host() else {
+            return false;
+        };
+        if !domain.contains('.')
+            || domain.ends_with(".local")
+            || domain.ends_with(".localhost")
+            || u.port().is_some()
+        {
+            return false;
+        }
+        let Some(parts) = u.path_segments() else {
+            return false;
+        };
+        parts.into_iter().all(|s| {
+            s.len() <= 48
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b == b'-' || b.is_ascii_digit())
+                && s.split('-').all(|word| {
+                    word.len() <= 20
+                        && ![
+                            "auth",
+                            "oauth",
+                            "login",
+                            "logout",
+                            "session",
+                            "token",
+                            "key",
+                            "password",
+                            "passwd",
+                            "reset",
+                            "recovery",
+                            "recover",
+                            "invite",
+                            "invitation",
+                            "secret",
+                            "private",
+                            "account",
+                            "settings",
+                            "verify",
+                            "verification",
+                            "activate",
+                            "magic",
+                            "share",
+                            "shared",
+                            "signature",
+                            "signed",
+                            "admin",
+                            "callback",
+                            "sso",
+                            "access",
+                        ]
+                        .contains(&word)
+                })
+                && !s
+                    .as_bytes()
+                    .windows(9)
+                    .any(|w| w.iter().all(u8::is_ascii_hexdigit))
+        })
+    }
+    pub fn revisit_enabled(&self) -> bool {
+        self.revisit && self.revisit_allowed()
     }
     pub fn saved_at(&self) -> u64 {
         self.saved_at
@@ -311,6 +422,40 @@ impl EvidenceStore {
     pub fn entries(&self, space: u32) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |e| e.workspace == space)
     }
+    pub fn revisit_targets<'a>(
+        &'a self,
+        space: u32,
+        url: &'a str,
+    ) -> impl Iterator<Item = &'a Entry> {
+        self.entries(space)
+            .filter(move |e| e.revisit && e.exact_source(url) && e.revisit_allowed())
+    }
+    pub fn set_revisit(
+        &mut self,
+        space: u32,
+        id: u64,
+        previous: bool,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        let e = self.get(space, id)?;
+        if !e.revisit_allowed() || e.revisit != previous || previous == enabled {
+            return Err(Error::Invalid);
+        }
+        if enabled && self.revisit_targets(space, e.source()).count() >= 4 {
+            return Err(Error::Limit);
+        }
+        let i = self
+            .entries
+            .iter()
+            .position(|e| e.id == id)
+            .ok_or(Error::NotFound)?;
+        self.entries[i].revisit = enabled;
+        if !self.fits() {
+            self.entries[i].revisit = previous;
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
     pub fn reopen_quote_source(&self, space: u32, id: u64) -> Option<&str> {
         self.get(space, id)
             .ok()
@@ -351,6 +496,7 @@ impl EvidenceStore {
             kind,
             source: p.url.into(),
             source_shortened: false,
+            revisit: false,
             literal: text.into(),
             saved_at: time,
         });
@@ -519,7 +665,7 @@ impl From<serde_json::Value> for EvidenceStore {
             }
         }
         for raw in rows.drain(..) {
-            let Ok(e) = serde_json::from_value::<Entry>(raw) else {
+            let Ok(mut e) = serde_json::from_value::<Entry>(raw) else {
                 continue;
             };
             if !(1..=MAX_ID).contains(&e.id)
@@ -529,6 +675,11 @@ impl From<serde_json::Value> for EvidenceStore {
                 || literal(&e.literal, limit_for(e.kind), e.kind == Kind::Snapshot).is_err()
             {
                 continue;
+            }
+            if e.revisit
+                && (!e.revisit_allowed() || s.revisit_targets(e.workspace, &e.source).count() >= 4)
+            {
+                e.revisit = false
             }
             s.entries.push(e);
             if !s.fits() {

@@ -14,7 +14,7 @@
     opacityProperty:true, visibilityProperty:true, contentVisibilityAuto:true
   });
   const encoder = new TextEncoder();
-  let highest = 0n, last = null;
+  let highest = 0n, last = null, applied = null;
 
   // A limited simple-text profile, not a universal accessibility/render tree.
   // Unsupported rich/CSS headings fail the whole capture, not just the row:
@@ -103,14 +103,34 @@
     return {elements,labels,current};
   }
 
+  const unchanged=(fresh,saved)=>!!fresh&&fresh.elements.length===saved.elements.length&&
+    fresh.elements.every((n,i)=>n===saved.elements[i]&&fresh.labels[i]===saved.labels[i]);
   return Object.freeze({
     capture(id) {
       if (typeof id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(id) || BigInt(id) <= highest) return null;
-      highest = BigInt(id); last = null;
+      highest = BigInt(id); last = applied = null;
       const s = scan();
       if (!s) return null;
-      last = { id, elements:s.elements, labels:s.labels.slice() };
+      last = { id, elements:s.elements, labels:s.labels.slice(), current:s.current };
       return {labels:s.labels, current:s.current};
+    },
+    advance(id,index) {
+      if (!last || last.id!==id) return 'refused';
+      const saved=last; last=null;
+      if (!Number.isSafeInteger(index)||index<0||index>=saved.elements.length) return 'refused';
+      const fresh=scan();
+      if (!unchanged(fresh,saved)||fresh.current!==saved.current) return 'refused';
+      // scrollIntoView can be clamped or redirected by the layout. Confirm the
+      // reading line actually reached the requested section, not merely dispatch.
+      saved.elements[index].scrollIntoView({block:'start',inline:'nearest',behavior:'instant'});
+      const result=scan();
+      if(!unchanged(result,saved)||result.current!==index)return 'unconfirmed';
+      applied={id,index,saved};return 'confirmed';
+    },
+    sectionAt(id,index) {
+      if(!applied||id!==applied.id||index!==applied.index)return false;
+      const record=applied;applied=null;
+      const fresh=scan();return unchanged(fresh,record.saved)&&fresh.current===index;
     },
     scroll(id,index) {
       if (!last || last.id !== id) return false;

@@ -1,6 +1,9 @@
 //! Owned Windows/WebView2 acceptance driver. The normal application event loop
 //! executes every mutation, callback, save and separate-window restore.
 //! No remote debugging listener, injected IPC, OS-wide input or existing profile.
+mod decision;
+#[path = "navigation_checkpoint_layout_fixture.rs"]
+mod layout;
 use super::{AppEvent, Browser, UiCommand};
 use literust_browser::{
     page_evidence::Kind,
@@ -50,7 +53,12 @@ fn seed(phase: &str, url: &str) -> BrowserData {
         }),
         ..Default::default()
     };
+    if phase == "layout" {
+        layout::seed(&mut data, url);
+        return data.clean();
+    }
     match phase {
+        "decision" => decision::seed_allocator(&mut data, url),
         "smart" => {
             data.tabs.push(Tab::web(url));
             data.active = 1;
@@ -60,12 +68,15 @@ fn seed(phase: &str, url: &str) -> BrowserData {
     }
     data.clean()
 }
-fn opened(bytes: &[u8]) -> Result<BrowserData> {
+fn open_bounded(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() || bytes.len() >= LIMIT as usize || !bytes.starts_with(b"LiteRustDPAPI1\0")
     {
         return Err("Expected bounded Windows-protected primary".into());
     }
-    Ok(serde_json::from_slice(&protected_data::open(bytes)?)?)
+    Ok(protected_data::open(bytes)?)
+}
+fn opened(bytes: &[u8]) -> Result<BrowserData> {
+    Ok(serde_json::from_slice(&open_bounded(bytes)?)?)
 }
 fn primary(path: &Path) -> Result<BrowserData> {
     if fs::symlink_metadata(path)?.len() >= LIMIT {
@@ -90,6 +101,9 @@ fn check_work(data: &BrowserData, title: &str) -> Result<()> {
 fn safe_reopen(bytes: &[u8], title: &str) -> Result<()> {
     let d = opened(bytes)?;
     check_work(&d, title)?;
+    minimal_startup(d)
+}
+fn minimal_startup(d: BrowserData) -> Result<()> {
     // Reject other profile features, remote URLs, windows, groups and changes
     // to defaults before the ordinary startup loader sees the relayed bytes.
     let mut expected = seed("work", "");
@@ -131,7 +145,14 @@ pub(super) fn run() -> Result<()> {
         || port == 0
         || !matches!(
             phase.as_str(),
-            "work" | "reopen" | "smart" | "checkpoint" | "evidence"
+            "work"
+                | "reopen"
+                | "smart"
+                | "checkpoint"
+                | "evidence"
+                | "decision"
+                | "decision-reopen"
+                | "layout"
         )
     {
         return Err("Invalid workflow configuration".into());
@@ -153,19 +174,29 @@ pub(super) fn run() -> Result<()> {
     let url = format!(
         "http://127.0.0.1:{port}/{nonce}/{}",
         match phase.as_str() {
+            "decision" | "decision-reopen" => "decision-b",
+            "layout" => "left",
             "smart" => "form",
             "checkpoint" => "scroll",
             "evidence" => "evidence",
             _ => "unused",
         }
     );
-    let title = format!("Native task {nonce}");
+    let title = if decision::phase(&phase) {
+        format!("Native comparison {nonce}")
+    } else {
+        format!("Native task {nonce}")
+    };
     let path = super::profile_root().join("browser-data.json");
     fs::create_dir(super::profile_root())?;
-    if phase == "reopen" {
+    if matches!(phase.as_str(), "reopen" | "decision-reopen") {
         let mut bytes = Vec::new();
         std::io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
-        safe_reopen(&bytes, &title)?;
+        if phase == "decision-reopen" {
+            decision::safe_reopen(&bytes, &title, &url)?;
+        } else {
+            safe_reopen(&bytes, &title)?;
+        }
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -187,10 +218,13 @@ pub(super) fn run() -> Result<()> {
         log,
         plan,
         i: 0,
+        layout: layout::State::default(),
         io: Io::default(),
         seen: Vec::new(),
         original: None,
         sibling: None,
+        decision_key: None,
+        open_armed: false,
         focus_requested: false,
         start: Instant::now(),
     }))
@@ -207,6 +241,7 @@ enum Surface {
 #[derive(Clone, Copy, Debug)]
 enum Check {
     Begin,
+    Decision(decision::Stage),
     Work,
     WindowGuard,
     WindowKept,
@@ -221,6 +256,7 @@ enum Check {
 }
 #[derive(Clone)]
 enum Op {
+    Layout(layout::Step),
     Host(Check),
     Tools,
     Wait(Surface, String),
@@ -233,8 +269,11 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     let wait = |view, s: &str| Op::Wait(view, s.into());
     let click = |view, s| Op::Click(view, s, 1);
     let ty = |view, s, text: &str| Op::Type(view, s, text.into());
+    if phase == "layout" {
+        return layout::plan();
+    }
     let mut p = vec![("owned foreground and initial model", Op::Host(Check::Begin))];
-    if matches!(phase, "work" | "reopen" | "checkpoint") {
+    if matches!(phase, "work" | "reopen" | "checkpoint") || decision::phase(phase) {
         if phase == "checkpoint" {
             p.push(("set source scroll before any capture",wait(P,"document.querySelector('#long') && (scrollTo(0,519), scrollX===0 && scrollY===519)")));
         }
@@ -244,6 +283,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
         ]);
     }
     match phase{
+        "decision"|"decision-reopen"=>p.extend(decision::plan(phase,title,url)),
         "work"|"reopen"=>{
             if phase=="work"{p.extend([
                 ("create task",click(T,"#work-items-root .wi-new:first-child")),
@@ -260,6 +300,12 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
             p.extend([
                 ("focus synthetic form",click(P,"#draft")),
                 ("type into real form",ty(P,"#draft",DRAFT)),
+                ("open selected-tab observation on the edited page", Op::Tools),
+                ("require successful load observation on the selected ordinary tab",wait(T,"Number.isSafeInteger(state.tab_observation?.age_secs) && state.tab_observation?.key && document.querySelector('#tab-observation output')?.textContent.includes('ago')")),
+                ("explicit refresh of the edited tab must be refused",click(T,"#tab-observation button")),
+                ("verify refusal from native preflight",wait(T,"document.querySelector('#notice')?.textContent.startsWith('Page not reloaded.')")),
+                ("leave observation tools",click(T,"#tools .close-panel")),
+                ("check entered draft after refused refresh",Op::Wait(P,format!("document.querySelector('#draft')?.value==={}",json!(DRAFT)))),
                 ("request ordinary window close using its toolbar X",click(T,"#window-close")),
                 ("verify current window inventory without title or field text",wait(T,"document.querySelector('#smart-close-dialog[data-window-review]')?.open && document.querySelector('#smart-close-text').textContent==='Tab 2: edits observed' && document.activeElement?.id==='smart-close-keep'")),
                 ("verify owned page/dock input paused, toolbar usable",Op::Host(Check::WindowGuard)),
@@ -321,7 +367,12 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
             ("open saved quote in a new active tab",click(T,"[data-evidence=reopen-quote]")),
             ("wait for confirmed exact quote, not a candidate",wait(T,"document.querySelector('[data-evidence=notice]')?.textContent==='Quote located.'")),
             ("verify the actual reloaded quote entered the viewport",wait(P,"scrollY>200 && document.querySelector('#quotation')?.getBoundingClientRect().top>=0 && document.querySelector('#quotation').getBoundingClientRect().bottom<=innerHeight")),
-            ("verify new native owner and one explicit locate",Op::Host(Check::QuoteReturned))
+            ("verify new native owner and one explicit locate",Op::Host(Check::QuoteReturned)),
+            ("open ordinary selected-tab observation tools",Op::Tools),
+            ("capture observed controller for this quoted tab",wait(T,"state.tab_observation?.key && Number.isSafeInteger(state.tab_observation.age_secs) && (window.fixtureObservedKey=state.tab_observation.key)")),
+            ("reload only this selected read-only tab",click(T,"#tab-observation button")),
+            ("await another observed successful document",wait(T,"state.tab_observation?.key && state.tab_observation.key!==window.fixtureObservedKey && Number.isSafeInteger(state.tab_observation.age_secs)")),
+            ("verify actual top-level reload",wait(P,"performance.getEntriesByType('navigation')[0]?.type==='reload' && document.querySelector('#quotation')"))
         ]),
         _=>unreachable!(),
     }
@@ -566,6 +617,7 @@ enum Input<'a> {
     Text(&'a str),
 }
 pub(super) struct Driver {
+    layout: layout::State,
     phase: String,
     url: String,
     title: String,
@@ -577,6 +629,8 @@ pub(super) struct Driver {
     seen: Vec<&'static str>,
     original: Option<Stamp>,
     sibling: Option<u64>,
+    decision_key: Option<(u64, u64)>,
+    open_armed: bool,
     focus_requested: bool,
     start: Instant,
 }
@@ -584,6 +638,13 @@ impl Driver {
     pub(super) fn observe(&mut self, e: &AppEvent) {
         use super::page_evidence_host::{Command, Operation, Stage};
         use AppEvent::Ui;
+        if decision::phase(&self.phase) && self.observe_decision(e) {
+            return;
+        }
+        if self.phase == "layout" {
+            self.layout.observe(e);
+            return;
+        }
         let name = match e {
             Ui(UiCommand::WorkItemsMutate { .. }) => "work mutation",
             Ui(UiCommand::CheckpointMutate { .. }) => "checkpoint mutation",
@@ -672,7 +733,9 @@ impl Driver {
                 if !b.smart_close_foreground() {
                     return Ok(false);
                 }
-                if matches!(self.phase.as_str(), "work" | "reopen") {
+                if decision::phase(&self.phase) {
+                    self.decision_start(b)?;
+                } else if matches!(self.phase.as_str(), "work" | "reopen") {
                     if b.current_url() != NEW_TAB || b.data.tabs.len() != 1 {
                         return Err("Unexpected work startup tab".into());
                     }
@@ -715,6 +778,7 @@ impl Driver {
                     }
                 }
             }
+            Check::Decision(stage) => return self.decision_check(windows, stage),
             Check::Work => {
                 self.require(if self.phase == "reopen" {
                     &[]
@@ -991,6 +1055,10 @@ impl Driver {
         }
         let (label, op) = self.plan[self.i].clone();
         let done = match op {
+            Op::Layout(step) => {
+                self.layout
+                    .advance(step, w, &self.url, &self.path, &mut self.io)?
+            }
             Op::Host(check) => self.host(w, check)?,
             Op::Tools => {
                 let Some((b, view, owner)) = surface(w, Surface::Dock, &self.url) else {
@@ -1026,7 +1094,18 @@ impl Driver {
                     return Ok(false);
                 };
                 self.io.bind(owner)?;
-                self.io.input(b, view, v, &self.url, sel, Input::Click(n))?
+                let done = self.io.input(b, view, v, &self.url, sel, Input::Click(n))?;
+                // The grant starts only once the release at the exact second-row
+                // control has been sent; rendering/cancel/hover/down cannot grant it.
+                if self.phase == "decision-reopen"
+                    && sel == decision::SOURCE_TWO
+                    && self.io.n == 1
+                    && self.io.sent.is_some()
+                    && self.seen.is_empty()
+                {
+                    self.open_armed = true;
+                }
+                done
             }
             Op::Type(v, sel, text) => {
                 let Some((b, view, owner)) = surface(w, v, &self.url) else {

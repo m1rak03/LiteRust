@@ -62,7 +62,7 @@ jobs:
           if ($runtime.ExitCode -ne 0) { throw 'The native VPN test requires WebView2; not a passing smoke test' }
           node tools/test-vpn-switch-windows.cjs $exe
           if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
-      - name: Native navigation workflows (four independent phases; synthetic data only)
+      - name: Native navigation workflows (independent phases; synthetic data only)
         shell: pwsh
         run: |
           node tools/test-nav-workflow-launcher.cjs
@@ -71,7 +71,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Navigation fixture Chromium input preflight failed' }
           $exe = (Resolve-Path target/release/literust-browser.exe).Path
           $failed = @()
-          foreach ($phase in @('work','smart','checkpoint','evidence')) {
+          foreach ($phase in @('work','smart','checkpoint','evidence','decision')) {
             node tools/test-nav-workflows-windows.cjs $exe $phase
             if ($LASTEXITCODE -ne 0) { $failed += $phase }
           }
@@ -147,6 +147,7 @@ jobs:
           cd "$UI_DEPS"
           npx --no-install playwright install --with-deps chromium
       - run: node tools/test-omnibox.cjs
+      - run: node tools/test-omnibox-badge-layout.cjs
       - run: node tools/test-security.cjs
       - run: node tools/test-diagnostics.cjs
       - run: node tools/test-vpn-ui-state.cjs
@@ -162,18 +163,25 @@ jobs:
       - run: node tools/test-goal-session.cjs
       - run: node tools/test-task-checkpoint.cjs
       - run: node tools/test-checkpoint-return.cjs
+      - run: node tools/test-tab-observation.cjs
       - run: node tools/test-checkpoint-refresh-probe.cjs
       - run: node tools/test-checkpoint-scroll-script.cjs
       - run: node tools/test-work-center-host.cjs
+      - run: node tools/test-work-reminders-split.cjs
       - run: node tools/test-page-evidence.cjs
       - run: node tools/test-quote-reopen.cjs
       - run: node tools/test-page-evidence-panel.cjs
       - run: node tools/test-page-evidence-toolbar.cjs
       - run: node tools/test-page-comparison.cjs
+      - run: node tools/test-live-revisit.cjs
+      - run: node tools/test-live-revisit-panel.cjs
       - run: node tools/test-page-evidence-isolated.cjs
       - run: node tools/test-navigation-headings.cjs
       - run: node tools/test-split-heading-control.cjs
       - run: node tools/test-split-heading-native-transport.cjs
+      - run: node tools/test-section-rail-address.cjs
+      - run: node tools/test-section-rail.cjs
+      - run: node tools/test-section-rail-transport.cjs
       - run: node tools/test-smart-close.cjs
       - run: node tools/test-smart-close-ui.cjs
       - run: node tools/test-window-close-ui.cjs

@@ -88,6 +88,28 @@ pub fn same_root(original: &Frame, value: &Value, expected: &str) -> bool {
         .is_some_and(|current| current.id == original.id && current.loader == original.loader)
 }
 
+/// Only per-record ternary marks may cross the passive read boundary.
+pub fn revisit_marks(v: &Value, count: usize) -> Option<Vec<Option<bool>>> {
+    let r = evaluated(v)?;
+    if !(1..=4).contains(&count) || r.len() != 2 || r.get("status")?.as_str()? != "checked" {
+        return None;
+    }
+    let marks = r.get("marks")?.as_array()?;
+    if marks.len() != count {
+        return None;
+    }
+    marks
+        .iter()
+        .map(|v| {
+            if v.is_null() {
+                Some(None)
+            } else {
+                v.as_bool().map(Some)
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

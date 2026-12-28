@@ -4,7 +4,7 @@ use literust_browser::{
     history_cursor::{Commit, Cursor, Intent, Outcome, Scope},
     security,
 };
-use std::{collections::HashSet, fmt};
+use std::{collections::HashSet, fmt, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -28,6 +28,7 @@ struct Flight {
     html: bool,
     host: bool,
     graph: bool,
+    observable: bool,
 }
 
 /// Completion owns its source and title read in the matching native callback.
@@ -43,6 +44,7 @@ pub(super) struct Finished {
     pub host: bool,
     pub recordable: bool,
     pub barrier_invalidated: bool,
+    observed_at: Option<Instant>,
     graph: bool,
 }
 
@@ -54,6 +56,7 @@ impl fmt::Debug for Finished {
 
 #[derive(Clone)]
 struct Document {
+    observed_at: Option<Instant>,
     scope: Scope,
     sequence: u64,
     url: String,
@@ -82,7 +85,7 @@ pub(super) struct Runtime {
     // attribution merely because the latest observed request finished.
     unresolved: bool,
     recording: bool,
-    first_quote_direct: bool,
+    direct_new: bool,
     outstanding: HashSet<u64>,
     unknown_pending: bool,
     rebind_notice: bool,
@@ -126,7 +129,7 @@ impl Runtime {
             ready: None,
             unresolved: false,
             recording,
-            first_quote_direct: false,
+            direct_new: false,
             outstanding: HashSet::new(),
             unknown_pending: false,
             rebind_notice: false,
@@ -164,7 +167,7 @@ impl Runtime {
     }
 
     pub(super) fn boundary(&mut self, recording: bool) {
-        self.first_quote_direct = false;
+        self.direct_new = false;
         self.last_event = "boundary";
         self.document = None;
         self.recording = recording;
@@ -207,7 +210,7 @@ impl Runtime {
     }
 
     pub(super) fn gap(&mut self) {
-        self.first_quote_direct = false;
+        self.direct_new = false;
         self.document = None;
         // A same-document move can alter the shell/native stack correspondence.
         // A missing native ID or unmatched request may never safely be guessed.
@@ -219,6 +222,7 @@ impl Runtime {
         }
         if let Some(flight) = &mut self.active {
             flight.graph = false;
+            flight.observable = false;
         } else if !self.unresolved {
             self.cursor.confirm_idle(self.scope);
         }
@@ -254,7 +258,7 @@ impl Runtime {
     }
 
     pub(super) fn issue(&mut self, intent: Intent, target: &str) {
-        self.first_quote_direct = false;
+        self.direct_new = false;
         self.last_event = "issue";
         self.document = None;
         self.settle();
@@ -304,7 +308,7 @@ impl Runtime {
         };
         if let Some(flight) = self.active.as_mut().filter(|f| f.id == id) {
             if redirected && !html && !flight.html {
-                self.first_quote_direct = false;
+                self.direct_new = false;
                 flight.url = url;
                 if flight.graph {
                     self.cursor
@@ -361,8 +365,7 @@ impl Runtime {
             self.unknown_pending = true;
             self.cursor.break_chain();
         }
-        self.first_quote_direct = sequence == 1
-            && host
+        self.direct_new = host
             && kind == Kind::New
             && matches!(expected, Some(Expected::Web(Intent::New, _)))
             && issued_scope == self.scope
@@ -386,6 +389,7 @@ impl Runtime {
             id,
             sequence,
             scope: issued_scope,
+            observable: !html && !redirected && !self.unresolved && self.outstanding.len() == 1,
             url,
             html,
             host,
@@ -423,6 +427,16 @@ impl Runtime {
         Some(Finished {
             sequence: flight.sequence,
             scope: self.scope,
+            // Native completion time, never tab activation time, UI dispatch
+            // time, the page clock, HTTP status or a background probe.
+            observed_at: (flight.observable
+                && current_scope
+                && valid
+                && !self.unresolved
+                && !self.unknown_pending
+                && self.expected.is_none()
+                && self.outstanding.is_empty())
+            .then(Instant::now),
             url: if valid {
                 url.unwrap_or(source)
             } else {
@@ -478,6 +492,7 @@ impl Runtime {
         self.settle();
         if event.success && !event.html {
             self.document = Some(Document {
+                observed_at: event.observed_at,
                 scope: self.scope,
                 sequence: event.sequence,
                 url: event.url.clone(),
@@ -498,10 +513,24 @@ impl Runtime {
             })
     }
 
+    /// No native getter or renderer access here. A recreated controller,
+    /// same-document gap, pending navigation or missing metadata has no age.
+    pub(super) fn observation_age_secs(&self, url: &str, now: Instant) -> Option<u64> {
+        if !self.verified_scroll_source(url) {
+            return None;
+        }
+        now.checked_duration_since(self.document.as_ref()?.observed_at?)
+            .map(|d| d.as_secs())
+    }
+
     /// An ordinary successful load of the same URL, a redirect back to it, or
     /// a later reload is not authorization to read a newly opened document.
     pub(super) fn verified_first_quote_source(&self, url: &str) -> bool {
-        self.first_quote_direct && self.verified_scroll_source(url)
+        self.sequence == 1 && self.verified_direct_source(url)
+    }
+
+    pub(super) fn verified_direct_source(&self, url: &str) -> bool {
+        self.direct_new && self.verified_scroll_source(url)
     }
 
     pub(super) fn capture_title(&self, source: &str, title: String) -> Option<TitleUpdate> {
@@ -653,6 +682,66 @@ mod tests {
     }
 
     #[test]
+    fn observation_belongs_only_to_a_current_unambiguous_top_level_success() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        for mode in [
+            "success",
+            "failed",
+            "wrong-url",
+            "gap",
+            "in-flight-gap",
+            "new-issue",
+            "prior-epoch",
+            "overlap",
+            "recreated",
+            "missing",
+        ] {
+            let mut r = Runtime::new(8, false); // independent of persistent history
+            if mode == "overlap" {
+                r.start(6, B, false, Kind::New);
+            }
+            r.start(9, A, false, Kind::New);
+            if mode == "in-flight-gap" {
+                r.same_document(Some(A));
+            }
+            if mode == "prior-epoch" {
+                r.boundary(false);
+            }
+            let mut e = r
+                .finish(
+                    9,
+                    mode != "failed",
+                    (if mode == "wrong-url" { B } else { A }).into(),
+                    String::new(),
+                )
+                .unwrap();
+            // A delayed UI dispatch must not refresh the observation time.
+            if let Some(t) = &mut e.observed_at {
+                *t = now;
+            }
+            assert_eq!(r.observation_age_secs(A, now), None);
+            assert!(r.consume(&e, |_| panic!("must not persist")));
+            match mode {
+                "gap" => r.same_document(Some(A)),
+                "new-issue" => r.issue(Intent::Reload, A),
+                "overlap" => {
+                    r.finish(6, true, B.into(), String::new());
+                }
+                "recreated" => r = Runtime::new(9, false),
+                "missing" => r.missing_metadata(),
+                _ => {}
+            }
+            assert_eq!(
+                r.observation_age_secs(A, now + Duration::from_secs(125)),
+                (mode == "success").then_some(125),
+                "{mode}"
+            );
+            assert_eq!(r.observation_age_secs(B, now), None);
+        }
+    }
+
+    #[test]
     fn initial_quote_route_requires_consumed_first_direct_host_commit_not_merely_equal_url() {
         for mode in [
             "direct",
@@ -699,6 +788,26 @@ mod tests {
             assert_eq!(r.verified_first_quote_source(A), mode == "direct", "{mode}");
             assert!(!r.verified_first_quote_source(B));
         }
+    }
+
+    #[test]
+    fn revisit_navigation_requires_direct_consumed_controller_document_at_later_sequence() {
+        let mut r = Runtime::new(9, true);
+        nav(&mut r, 1, Intent::New, B, |_| Some(1));
+        r.issue(Intent::New, A);
+        assert!(r.start(23, A, false, Kind::New));
+        let done = r.finish(23, true, A.into(), String::new()).unwrap();
+        assert!(!r.verified_direct_source(A));
+        assert!(r.consume(&done, |_| Some(2)));
+        assert!(r.verified_direct_source(A));
+        assert!(!r.verified_first_quote_source(A));
+        r.issue(Intent::New, A);
+        assert!(r.start(24, A, false, Kind::New));
+        r.start(24, B, true, Kind::New);
+        r.start(24, A, true, Kind::New);
+        let done = r.finish(24, true, A.into(), String::new()).unwrap();
+        assert!(r.consume(&done, |_| Some(3)));
+        assert!(!r.verified_direct_source(A));
     }
 
     #[test]
