@@ -62,6 +62,20 @@ jobs:
           if ($runtime.ExitCode -ne 0) { throw 'The native VPN test requires WebView2; not a passing smoke test' }
           node tools/test-vpn-switch-windows.cjs $exe
           if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
+      - name: Native navigation workflows (four independent phases; synthetic data only)
+        shell: pwsh
+        run: |
+          node tools/test-nav-workflow-launcher.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Navigation fixture transport preflight failed' }
+          node tools/test-nav-workflow-input.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Navigation fixture Chromium input preflight failed' }
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $failed = @()
+          foreach ($phase in @('work','smart','checkpoint','evidence')) {
+            node tools/test-nav-workflows-windows.cjs $exe $phase
+            if ($LASTEXITCODE -ne 0) { $failed += $phase }
+          }
+          if ($failed.Count) { throw "Native workflow phases failed: $($failed -join ', ')" }
       - name: Native history tree with loopback fixtures
         shell: pwsh
         run: |
@@ -111,7 +125,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - run: cargo test --locked --no-default-features --lib
+      - run: cargo test --locked --no-default-features
       - run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
       - run: python3 -B tools/test-tab-benchmark.py
       - run: pwsh -NoLogo -NoProfile -File tools/test-memory-sampling.ps1
@@ -144,6 +158,26 @@ jobs:
       - run: node --test tools/test-history-cross-window-fixture.cjs
       - run: node tools/test-history-tree.cjs
       - run: node tools/test-history-page.cjs
+      - run: node tools/test-work-items.cjs
+      - run: node tools/test-goal-session.cjs
+      - run: node tools/test-task-checkpoint.cjs
+      - run: node tools/test-checkpoint-return.cjs
+      - run: node tools/test-checkpoint-refresh-probe.cjs
+      - run: node tools/test-checkpoint-scroll-script.cjs
+      - run: node tools/test-work-center-host.cjs
+      - run: node tools/test-page-evidence.cjs
+      - run: node tools/test-quote-reopen.cjs
+      - run: node tools/test-page-evidence-panel.cjs
+      - run: node tools/test-page-evidence-toolbar.cjs
+      - run: node tools/test-page-comparison.cjs
+      - run: node tools/test-page-evidence-isolated.cjs
+      - run: node tools/test-navigation-headings.cjs
+      - run: node tools/test-split-heading-control.cjs
+      - run: node tools/test-split-heading-native-transport.cjs
+      - run: node tools/test-smart-close.cjs
+      - run: node tools/test-smart-close-ui.cjs
+      - run: node tools/test-window-close-ui.cjs
+      - run: node tools/test-link-origin.cjs
       - run: node tools/test-tab-groups.cjs
       - run: node tools/test-workspaces.cjs
       - run: node tools/test-split-view.cjs
@@ -195,6 +229,12 @@ jobs:
   office-candidate-installer:
     needs: [windows, core, ui]
     if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/dot/0.21.0-office-center'
+    uses: ./.github/workflows/office-candidate-installer.yml
+    permissions:
+      contents: read
+  navigation-candidate-installer:
+    needs: [windows, core, ui]
+    if: github.repository == 'm1rak03/LiteRust' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/dot/0.22.0-navigation'
     uses: ./.github/workflows/office-candidate-installer.yml
     permissions:
       contents: read

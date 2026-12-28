@@ -82,6 +82,7 @@ pub(super) struct Runtime {
     // attribution merely because the latest observed request finished.
     unresolved: bool,
     recording: bool,
+    first_quote_direct: bool,
     outstanding: HashSet<u64>,
     unknown_pending: bool,
     rebind_notice: bool,
@@ -125,6 +126,7 @@ impl Runtime {
             ready: None,
             unresolved: false,
             recording,
+            first_quote_direct: false,
             outstanding: HashSet::new(),
             unknown_pending: false,
             rebind_notice: false,
@@ -162,6 +164,7 @@ impl Runtime {
     }
 
     pub(super) fn boundary(&mut self, recording: bool) {
+        self.first_quote_direct = false;
         self.last_event = "boundary";
         self.document = None;
         self.recording = recording;
@@ -204,6 +207,7 @@ impl Runtime {
     }
 
     pub(super) fn gap(&mut self) {
+        self.first_quote_direct = false;
         self.document = None;
         // A same-document move can alter the shell/native stack correspondence.
         // A missing native ID or unmatched request may never safely be guessed.
@@ -250,6 +254,7 @@ impl Runtime {
     }
 
     pub(super) fn issue(&mut self, intent: Intent, target: &str) {
+        self.first_quote_direct = false;
         self.last_event = "issue";
         self.document = None;
         self.settle();
@@ -299,6 +304,7 @@ impl Runtime {
         };
         if let Some(flight) = self.active.as_mut().filter(|f| f.id == id) {
             if redirected && !html && !flight.html {
+                self.first_quote_direct = false;
                 flight.url = url;
                 if flight.graph {
                     self.cursor
@@ -355,6 +361,12 @@ impl Runtime {
             self.unknown_pending = true;
             self.cursor.break_chain();
         }
+        self.first_quote_direct = sequence == 1
+            && host
+            && kind == Kind::New
+            && matches!(expected, Some(Expected::Web(Intent::New, _)))
+            && issued_scope == self.scope
+            && !self.unresolved;
         let graph = self.recording
             && issued_scope == self.scope
             && !self.unresolved
@@ -474,6 +486,24 @@ impl Runtime {
         true
     }
 
+    /// The scroll checkpoint is independent of history recording; however,
+    /// it may only sample a committed, quiescent exact native document.
+    pub(super) fn verified_scroll_source(&self, url: &str) -> bool {
+        self.can_end_loading_hint()
+            && !self.unresolved
+            && !self.unknown_pending
+            && self.outstanding.is_empty()
+            && self.document.as_ref().is_some_and(|doc| {
+                doc.scope == self.scope && doc.sequence == self.sequence && doc.url == url
+            })
+    }
+
+    /// An ordinary successful load of the same URL, a redirect back to it, or
+    /// a later reload is not authorization to read a newly opened document.
+    pub(super) fn verified_first_quote_source(&self, url: &str) -> bool {
+        self.first_quote_direct && self.verified_scroll_source(url)
+    }
+
     pub(super) fn capture_title(&self, source: &str, title: String) -> Option<TitleUpdate> {
         let document = self.document.as_ref()?;
         if canonical(source).as_ref() != Some(&document.url) {
@@ -520,7 +550,7 @@ impl Drop for SourceGuard {
 
 #[cfg(windows)]
 // Only WebView2's task-allocated, NUL-terminated string properties are passed.
-unsafe fn read_native_string(
+pub(super) unsafe fn read_native_string(
     max_bytes: usize,
     getter: impl FnOnce(*mut windows::core::PWSTR) -> windows::core::Result<()>,
 ) -> Option<String> {
@@ -620,6 +650,55 @@ mod tests {
         let e = r.finish(id, true, url.into(), "Synthetic".into()).unwrap();
         assert!(e.success);
         assert!(r.consume(&e, commit));
+    }
+
+    #[test]
+    fn initial_quote_route_requires_consumed_first_direct_host_commit_not_merely_equal_url() {
+        for mode in [
+            "direct",
+            "redirect-return",
+            "same-doc-gap",
+            "mismatched-url",
+            "failed",
+            "barrier",
+            "observed",
+            "reloaded",
+            "superseded",
+        ] {
+            let mut r = Runtime::new(9, false);
+            if mode != "observed" {
+                r.issue(Intent::New, A)
+            }
+            assert!(r.start(414, A, false, Kind::New));
+            if mode == "redirect-return" {
+                r.start(414, B, true, Kind::New);
+                r.start(414, A, true, Kind::New);
+            }
+            if mode == "same-doc-gap" {
+                r.same_document(Some(A));
+            }
+            if mode == "barrier" {
+                r.boundary(false)
+            }
+            let e = r
+                .finish(
+                    414,
+                    mode != "failed",
+                    if mode == "mismatched-url" { B } else { A }.into(),
+                    "".into(),
+                )
+                .unwrap();
+            assert!(!r.verified_first_quote_source(A));
+            assert!(r.consume(&e, |_| panic!("recording off")));
+            if mode == "reloaded" {
+                nav(&mut r, 415, Intent::New, A, |_| panic!());
+            }
+            if mode == "superseded" {
+                r.issue(Intent::Reload, A)
+            }
+            assert_eq!(r.verified_first_quote_source(A), mode == "direct", "{mode}");
+            assert!(!r.verified_first_quote_source(B));
+        }
     }
 
     #[test]
@@ -814,6 +893,32 @@ mod tests {
             Some(2)
         });
     }
+    #[test]
+    fn scroll_gate_requires_current_quiescent_native_document_even_when_recording_off() {
+        let mut r = Runtime::new(1, false);
+        assert!(!r.verified_scroll_source(A));
+        nav(&mut r, 1, Intent::New, A, |_| panic!("recording off"));
+        assert!(r.verified_scroll_source(A));
+        assert!(!r.verified_scroll_source(B));
+        r.issue(Intent::Reload, A);
+        assert!(!r.verified_scroll_source(A));
+        r.start(2, A, false, Kind::Reload);
+        assert!(!r.verified_scroll_source(A));
+        let event = r.finish(2, true, A.into(), String::new()).unwrap();
+        assert!(!r.verified_scroll_source(A));
+        assert!(r.consume(&event, |_| panic!("recording off")));
+        assert!(r.verified_scroll_source(A));
+        r.missing_metadata();
+        assert!(!r.verified_scroll_source(A));
+
+        let mut r = Runtime::new(2, true);
+        nav(&mut r, 1, Intent::New, A, |_| Some(1));
+        assert!(r.verified_scroll_source(A));
+        r.same_document(Some(B));
+        assert!(!r.verified_scroll_source(B));
+        assert!(!r.verified_scroll_source(A));
+    }
+
     #[test]
     fn title_snapshot_only_updates_the_current_committed_document() {
         let mut r = Runtime::new(1, true);

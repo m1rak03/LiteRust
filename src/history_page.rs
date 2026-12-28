@@ -1,6 +1,6 @@
 use crate::{
     history_tree::HistoryNode,
-    storage::{HistoryEntry, Language},
+    storage::{HistoryEntry, HistoryViewMode, Language},
 };
 
 const VISIT_PREFIX: &str = "literust://history-visit/";
@@ -87,9 +87,29 @@ pub fn visit_id(uri: &str) -> Option<u64> {
     id.parse::<u64>().ok().filter(|id| *id < (1 << 53))
 }
 
+/// This route carries exactly a shell token and one fixed enum; never a query.
+pub fn mode_request(uri: &str) -> Option<(u64, HistoryViewMode)> {
+    let (token, mode) = uri
+        .strip_prefix("literust://history-mode/")?
+        .split_once('/')?;
+    if token.len() > 20 {
+        return None;
+    }
+    let id = token.parse::<u64>().ok()?;
+    if id.to_string() != token {
+        return None;
+    }
+    match mode {
+        "list" => Some((id, HistoryViewMode::List)),
+        "tree" => Some((id, HistoryViewMode::Tree)),
+        _ => None,
+    }
+}
+
 /// Insert only trusted history controls into an application-owned template.
 /// Must run before untrusted list rows are inserted.
-pub fn enhance(template: &str, language: Language, token: u64) -> String {
+pub fn enhance(template: &str, language: Language, token: u64, mode: HistoryViewMode) -> String {
+    let restore_tree = mode == HistoryViewMode::Tree;
     let list = language.pick("Список", "List");
     let tree = language.pick("Дерево", "Tree");
     let hint = language.pick(
@@ -174,11 +194,16 @@ pub fn enhance(template: &str, language: Language, token: u64) -> String {
     }}
     section.append(fragment);
     if(done){{
-      complete=true;status.hidden=true;filter.disabled=false;treeButton.disabled=false;filter.oninput();empty.hidden=seen!==0;
+      complete=true;status.hidden=true;filter.disabled=false;treeButton.disabled=false;filter.oninput();showTree({restore_tree});
     }}
   }};
-  listButton.addEventListener('click',()=>showTree(false));
-  treeButton.addEventListener('click',()=>showTree(true));
+  function select(event,value) {{
+    showTree(value);
+    // Hydration and programmatic rendering never write a preference.
+    if(complete && event.isTrusted) location.href='literust://history-mode/'+token+'/'+(value?'tree':'list');
+  }}
+  listButton.addEventListener('click',e=>select(e,false));
+  treeButton.addEventListener('click',e=>select(e,true));
 }})();
 </script>"#
     );
@@ -200,11 +225,32 @@ mod tests {
     fn initial_shell_never_contains_history_payload() {
         let mut graph = HistoryTree::default();
         graph.record(None, "https://private-fixture.test/a", "Sensitive label", 7);
-        let html = enhance(TEMPLATE, Language::En, u64::MAX);
+        let html = enhance(TEMPLATE, Language::En, u64::MAX, HistoryViewMode::List);
         assert!(
             !html.contains("private-fixture.test"),
             "private history payload must not be embedded in initial NavigateToString document"
         );
+    }
+
+    #[test]
+    fn mode_route_accepts_only_the_exact_shell_token_and_view() {
+        assert_eq!(
+            mode_request("literust://history-mode/3/list"),
+            Some((3, HistoryViewMode::List))
+        );
+        assert_eq!(
+            mode_request("literust://history-mode/18446744073709551615/tree"),
+            Some((u64::MAX, HistoryViewMode::Tree))
+        );
+        for invalid in [
+            "literust://history-mode/03/list",
+            "literust://history-mode/18446744073709551616/tree",
+            "literust://history-mode/3/tree?query=anything",
+            "literust://history-mode/3/other",
+            "literust://history-mode/3/tree/",
+        ] {
+            assert_eq!(mode_request(invalid), None);
+        }
     }
 
     #[test]
@@ -241,7 +287,7 @@ mod tests {
                 2,
             )
             .unwrap();
-        let html = enhance(TEMPLATE, Language::En, u64::MAX);
+        let html = enhance(TEMPLATE, Language::En, u64::MAX, HistoryViewMode::List);
         assert!(html.contains("id=\"history-list-mode\""));
         assert!(html.contains("id=\"history-tree-mode\""));
         assert!(html.contains("id=\"history-tree-panel\""));
@@ -304,7 +350,7 @@ mod tests {
             graph
                 .record(Some(first), "https://fixture.test/b", "Child", 2)
                 .unwrap();
-            let html = enhance(TEMPLATE, Language::Ru, u64::MAX);
+            let html = enhance(TEMPLATE, Language::Ru, u64::MAX, HistoryViewMode::List);
             assert!(html.len() < 1024 * 1024 && html.encode_utf16().count() * 2 < 1024 * 1024);
             assert!(!html.contains("https://fixture.test/"));
             let scripts = batch_scripts(&history, graph.nodes(), u64::MAX);

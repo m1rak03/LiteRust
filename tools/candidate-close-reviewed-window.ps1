@@ -1,0 +1,122 @@
+# Private fixture driver: legacy Windows PowerShell loads the inbox desktop UIA assemblies.
+# Only used by the navigation candidate's verified, virgin, GitHub-hosted upgrade run.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][int]$OwnerId,
+    [Parameter(Mandatory)][long]$StartTicks,
+    [Parameter(Mandatory)][long]$Frame,
+    [Parameter(Mandatory)][ValidateRange(1,24)][int]$Ordinal
+)
+$ErrorActionPreference='Stop'
+function Assert-MatchingReview($s,[int]$index) {
+    if (-not $s -or -not $s.identity -or $s.title -cne 'Before closing this window' -or
+        $s.text -cne "Tab ${index}: unknown" -or $s.keep -cne 'Keep' -or $s.close -cne 'Close window' -or
+        $s.focused -ne $true -or $s.enabled -ne $true -or $s.visible -ne $true) {
+        throw 'Not the sole unknown synthetic tab in an enabled foreground window review'
+    }
+}
+function Invoke-OneReviewedChoice($first,[int]$index,[scriptblock]$reread,[scriptblock]$invoke) {
+    Assert-MatchingReview $first $index
+    $last=& $reread
+    Assert-MatchingReview $last $index
+    if ($first.identity -cne $last.identity) { throw 'Window review or controls changed before confirmation' }
+    & $invoke $last
+}
+if ($env:OS -cne 'Windows_NT' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
+    $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch') -or
+    $env:GITHUB_REF -cne 'refs/heads/dot/0.22.0-navigation' -or
+    $env:GITHUB_WORKFLOW_REF -cne "m1rak03/LiteRust/.github/workflows/windows-build.yml@$env:GITHUB_REF" -or
+    $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+    $env:TESTED_BROWSER_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $OwnerId -le 0 -or $Frame -eq 0) {
+    throw 'Not the checked navigation installer fixture'
+}
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CandidateFrame {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+}
+'@
+$proc=Get-Process -Id $OwnerId -ErrorAction Stop
+$exe=Join-Path $env:LOCALAPPDATA 'Programs\LiteRust\literust-browser.exe'
+$hwnd=[IntPtr]$Frame
+function Assert-OwnedForeground {
+    $proc.Refresh()
+    [uint32]$pidForFrame=0
+    if ($proc.HasExited -or $proc.StartTime.ToUniversalTime().Ticks -ne $StartTicks -or
+        $proc.MainModule.FileName -ine $exe -or $proc.MainWindowHandle -ne $hwnd -or
+        [CandidateFrame]::GetWindowThreadProcessId($hwnd,[ref]$pidForFrame) -eq 0 -or $pidForFrame -ne $OwnerId -or
+        [CandidateFrame]::GetForegroundWindow() -ne $hwnd) { throw 'Lost the original foreground candidate frame' }
+}
+function Find-UniqueId($root,[string]$id) {
+    $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
+    $matches=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$cond)
+    if ($matches.Count -gt 1) { throw "Ambiguous control: $id" }
+    if ($matches.Count -eq 1) { return $matches.Item(0) }
+}
+function Test-Visible($control) {
+    $r=$control.Current.BoundingRectangle
+    return (-not $control.Current.IsOffscreen -and -not $r.IsEmpty -and $r.Width -gt 0 -and $r.Height -gt 0)
+}
+function Read-Review {
+    Assert-OwnedForeground
+    # No desktop enumeration or search in other windows. IDs and source labels
+    # belong to the browser toolbar; the owned loopback page has no such controls.
+    $root=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    if ($root.Current.ProcessId -ne $OwnerId) { throw 'Wrong UIA root process' }
+    $dialog=Find-UniqueId $root 'smart-close-dialog'
+    if (-not $dialog) { return }
+    $keep=Find-UniqueId $dialog 'smart-close-keep'
+    $close=Find-UniqueId $dialog 'smart-close-confirm'
+    if (-not $keep -or -not $close) { return }
+    if ($keep.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+        $close.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw 'Not the review buttons' }
+    # aria-describedby can be exposed on the dialog, or as a text descendant.
+    $expected="Tab ${Ordinal}: unknown"
+    $description=$dialog.Current.HelpText
+    if ($description -cne $expected) {
+        # UIA_FullDescriptionPropertyId (Windows SDK). Older .NET Framework
+        # clients may not register this property; inspect the named text node then.
+        $full=[Windows.Automation.AutomationProperty]::LookupById(30159)
+        if ($null -ne $full) { $description=$dialog.GetCurrentPropertyValue($full,$true) }
+    }
+    if ($description -cne $expected) {
+        $p=Find-UniqueId $dialog 'smart-close-text'
+        if ($p) {
+            $textPattern=$null
+            if ($p.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$textPattern)) {
+                $description=$textPattern.DocumentRange.GetText(128).Trim()
+            } else { $description=$p.Current.Name }
+        }
+    }
+    $ids=@($dialog,$keep,$close | ForEach-Object { $_.GetRuntimeId() -join '.' })
+    if ($ids.Count -ne 3 -or @($ids | Where-Object { $_ -notmatch '^-?\d+(?:\.-?\d+)+$' }).Count -or
+        @($ids | Select-Object -Unique).Count -ne 3) { throw 'Missing or duplicated run-time identities' }
+    $identity=$ids -join '/'
+    return @{identity=$identity;title=$dialog.Current.Name;text=$description;keep=$keep.Current.Name;close=$close.Current.Name
+        focused=$keep.Current.HasKeyboardFocus;enabled=($keep.Current.IsEnabled -and $close.Current.IsEnabled)
+        visible=((Test-Visible $dialog) -and (Test-Visible $keep) -and (Test-Visible $close));target=$close}
+}
+Assert-OwnedForeground
+if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256) {
+    throw 'Installed process image differs from the tested candidate'
+}
+Assert-OwnedForeground
+if (-not $proc.CloseMainWindow()) { throw 'Original candidate frame rejected the close request' }
+$watch=[Diagnostics.Stopwatch]::StartNew()
+do {
+    $s=Read-Review
+    # A disabled Checking... prompt is not the final actionable review.
+    if ($s -and $s.enabled -and $s.focused) { break }
+    Start-Sleep -Milliseconds 100
+} while ($watch.Elapsed.TotalSeconds -lt 8)
+Invoke-OneReviewedChoice $s $Ordinal { Read-Review } {
+    param($review)
+    $pattern=$review.target.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    Assert-OwnedForeground
+    $pattern.Invoke() # exactly once via the identified visible accessibility button
+}
+'Confirmed one matching review on the owned installed candidate; process exit checked by caller.'

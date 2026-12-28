@@ -11,11 +11,16 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
     $env:GITHUB_EVENT_NAME -cnotin @('workflow_dispatch', 'push') -or
-    $env:GITHUB_REF -cne 'refs/heads/dot/0.21.0-office-center' -or
+    $env:GITHUB_REF -cnotin @('refs/heads/dot/0.21.0-office-center','refs/heads/dot/0.22.0-navigation') -or
+    $env:GITHUB_WORKFLOW_REF -cne "m1rak03/LiteRust/.github/workflows/windows-build.yml@$env:GITHUB_REF" -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     -not $env:RUNNER_TEMP -or -not $env:LOCALAPPDATA -or
     $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') {
     throw 'Candidate installer test requires the checked draft disposable LiteRust GitHub Windows job'
+}
+$navigation = $env:GITHUB_REF -ceq 'refs/heads/dot/0.22.0-navigation'
+if (($navigation -and $ExpectedVersion -cne '0.22.0') -or (-not $navigation -and $ExpectedVersion -cne '0.21.0')) {
+    throw 'Candidate version does not match checked branch'
 }
 $installer = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 $candidate = (Resolve-Path -LiteralPath $CandidateExecutable).Path
@@ -54,10 +59,16 @@ if ($null -ne (Get-ItemProperty -LiteralPath $registeredApps -Name 'LiteRust' -E
 $caseRoot = Join-Path $runnerTemp ('literust-office-upgrade-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $caseRoot | Out-Null
 $stableVersion = '0.20.0'
-$stableName = "LiteRust-$stableVersion-Setup-x64.exe"
-$stableInstaller = Join-Path $caseRoot $stableName
 $stableSize = 333816687
 $stableSha = '7f68a57fe3d6fac866c1cb37c2a561079ac035e18319536b17c13bb05f9bda92'
+if ($navigation) {
+    & (Join-Path $PSScriptRoot 'test-navigation-candidate-review.ps1')
+    $stableVersion = '0.21.0'
+    $stableSize = 334044893
+    $stableSha = 'b857af726781910e7885023fcefc264d85ec40aa23e49ff3f1d1327c52f9c10b'
+}
+$stableName = "LiteRust-$stableVersion-Setup-x64.exe"
+$stableInstaller = Join-Path $caseRoot $stableName
 # Official exact previously approved stable release, never latest.
 Invoke-WebRequest "https://github.com/m1rak03/LiteRust/releases/download/v$stableVersion/$stableName" -OutFile $stableInstaller
 if ((Get-Item -LiteralPath $stableInstaller).Length -ne $stableSize -or
@@ -119,7 +130,61 @@ function Read-FixtureProfileBytes([scriptblock]$ReadOnce = { return ,([IO.File]:
         }
     }
 }
-function Assert-FixtureProfile {
+function Get-NavigationVisit($Saved, [string]$Url) {
+    if (@($Saved.history_tree.nodes | Where-Object { $_.url -ceq 'https://history-upgrade.invalid/' }).Count) {
+        throw 'Old flat chronology was turned into an invented graph node'
+    }
+    $rows = @($Saved.history_tree.nodes | Where-Object { $_.url -ceq $Url })
+    if ($rows.Count -eq 0) { return }
+    $n = $rows[0]
+    if ($rows.Count -ne 1 -or $n.id -le 0 -or $n.visited_at -le 0 -or
+        $Saved.history_tree.high_water -lt $n.id -or $null -ne $n.parent_id) {
+        throw 'Invalid observed navigation identity or invented parent'
+    }
+    if ($n.title -ceq 'Fixture evidence') { return "$($n.id):$($n.visited_at)" }
+}
+
+function Get-FixtureCloseOrdinal($Saved, [string]$Url) {
+    if ($Url -cnotmatch '^http://127\.0\.0\.1:[1-9][0-9]{0,4}/[a-f0-9]{32}/evidence$' -or
+        @($Saved.additional_windows | Where-Object { $null -ne $_ }).Count -or $Saved.tabs.Count -notin @(1,2)) {
+        throw 'Unexpected loopback fixture or window layout before review'
+    }
+    $seen = 0
+    for ($i = 0; $i -lt $Saved.tabs.Count; $i++) {
+        $address = $Saved.tabs[$i].url
+        if ($address -ceq $Url -and $seen -eq 0) { $seen = $i + 1 }
+        elseif ($address -cne 'literust://newtab') { throw 'Unexpected or duplicated fixture tab before review' }
+    }
+    if (-not $seen -or $Saved.active -ne ($seen - 1)) { throw 'Observed site is not the active review tab' }
+    return $seen
+}
+
+function Close-InstalledVisitWithReview([System.Diagnostics.Process]$Process, [int]$Ordinal) {
+    $Process.Refresh()
+    if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Installed fixture window lost' }
+    # Use the in-box .NET Framework Windows PowerShell UIA client in a separate
+    # non-interactive, windowless helper. The parent bounds even a blocked provider.
+    $spec = [Diagnostics.ProcessStartInfo]::new()
+    $spec.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $spec.UseShellExecute = $false
+    $spec.CreateNoWindow = $true
+    foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-MTA','-File',
+        (Join-Path $PSScriptRoot 'candidate-close-reviewed-window.ps1'),'-OwnerId',$Process.Id,
+        '-StartTicks',$Process.StartTime.ToUniversalTime().Ticks,'-Frame',$Process.MainWindowHandle.ToInt64(),
+        '-Ordinal',$Ordinal)) { $spec.ArgumentList.Add([string]$arg) }
+    $driver = [Diagnostics.Process]::Start($spec)
+    try {
+        if (-not $driver.WaitForExit(20000)) {
+            $driver.Kill() # helper only; a timeout cannot certify the browser closed
+            throw 'Timed out reading the exact owned window review'
+        }
+        if ($driver.ExitCode -ne 0 -or -not $Process.WaitForExit(15000) -or $Process.ExitCode -ne 0) {
+            throw 'Installed browser did not exit normally after visible review'
+        }
+    } finally { $driver.Dispose() }
+}
+
+function Assert-FixtureProfile([switch]$PassThru, [switch]$ReviewOrdinal) {
     Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
     [byte[]]$bytes = Read-FixtureProfileBytes
     [byte[]]$magic = [Text.Encoding]::ASCII.GetBytes("LiteRustDPAPI1`0")
@@ -136,6 +201,13 @@ function Assert-FixtureProfile {
         @($saved.history | Where-Object { $_.url -ceq 'https://history-upgrade.invalid/' -and $_.title -ceq $fixtureHistoryTitle }).Count -ne 1 -or
         (Get-Content -LiteralPath $marker -Raw).Trim() -cne $fixtureMarker) {
         throw 'Stable profile preference, bookmark, history or marker was lost'
+    }
+    if ($navigation) {
+        if ($saved.browser_settings.startup -cne 'new_tab') { throw 'Fixture startup preference was lost' }
+        $visit = Get-NavigationVisit $saved $visitUrl
+        if ($expectedVisit -and $visit -cne $expectedVisit) { throw 'Original navigation visit was not preserved' }
+        if ($ReviewOrdinal) { return Get-FixtureCloseOrdinal $saved $visitUrl }
+        if ($PassThru) { return $visit }
     }
 }
 function Assert-CandidatePayload {
@@ -164,6 +236,9 @@ function Assert-CandidatePayload {
 
 $oldApp = $null
 $newApp = $null
+$pageServer = $null
+$visitUrl = 'not-yet-created'
+$expectedVisit = $null
 try {
     Invoke-VerifiedInstaller $stableInstaller
     Assert-RegisteredVersion $stableVersion
@@ -171,10 +246,11 @@ try {
     & "$PSScriptRoot/benchmark-release-windows.ps1" -OldExe (Join-Path $folder 'literust-browser.exe') -NewExe $candidate -OldVersion $stableVersion -OldBaselineContract modern -NewVersion $ExpectedVersion -OutputPath (Join-Path $evidence 'stable-candidate-benchmark.csv')
     New-Item -ItemType Directory -Path $profile -Force | Out-Null
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    @{search_engine=$fixturePreference; account_prompt_seen=$true;
+    $seed = @{search_engine=$fixturePreference; account_prompt_seen=$true;
       bookmarks=@(@{url='https://stable-upgrade.invalid/'; title=$fixtureBookmarkTitle; added_at=$now});
-      history=@(@{url='https://history-upgrade.invalid/'; title=$fixtureHistoryTitle; visited_at=$now})} |
-        ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
+      history=@(@{url='https://history-upgrade.invalid/'; title=$fixtureHistoryTitle; visited_at=$now})}
+    if ($navigation) { $seed.browser_settings = @{startup='new_tab'; language='en'} }
+    $seed | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
     $fixtureMarker | Set-Content -LiteralPath $marker
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     $oldApp = Start-Process (Join-Path $folder 'literust-browser.exe') -PassThru
@@ -192,6 +268,39 @@ try {
         throw 'Candidate did not close gracefully after upgrade'
     }
     Assert-FixtureProfile
+    if ($navigation) {
+        # The actual installed binary must produce the new visit. Never inject a graph
+        # into the old browser's profile or derive edges from its pre-existing history.
+        $nonce = [Guid]::NewGuid().ToString('N')
+        $records = Join-Path $caseRoot 'navigation-server.txt'
+        $pageServer = Start-Process -FilePath (Get-Command node -CommandType Application).Source `
+            -ArgumentList @('tools/candidate-navigation-page.cjs',$nonce) -PassThru -RedirectStandardOutput $records
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            if ($pageServer.HasExited) { throw 'Candidate loopback fixture exited' }
+            $portLine = Get-Content -LiteralPath $records -TotalCount 1
+            if ($portLine -cmatch '^[1-9][0-9]{0,4}$' -and [int]$portLine -le 65535) { break }
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'No owned fixture port' }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+        $visitUrl = "http://127.0.0.1:${portLine}/$nonce/evidence"
+        $newApp = Start-Process -FilePath (Join-Path $folder 'literust-browser.exe') `
+            -ArgumentList @('--open-url',$visitUrl) -PassThru
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        do {
+            if ($newApp.HasExited -or $pageServer.HasExited) { throw 'Owned navigation fixture exited prematurely' }
+            $visit = Assert-FixtureProfile -PassThru
+            if ($visit -and (Get-Content -LiteralPath $records) -ccontains 'SERVED') { break }
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'No verified native visit from the installed browser' }
+            Start-Sleep -Milliseconds 250
+        } while ($true)
+        $expectedVisit = $visit
+        $ordinal = Assert-FixtureProfile -ReviewOrdinal
+        Close-InstalledVisitWithReview $newApp $ordinal
+        'PASS: exact owned foreground review, one explicit Close and normal installed process exit.' |
+            Set-Content -LiteralPath (Join-Path $evidence 'navigation-reviewed-close.txt')
+        Assert-FixtureProfile
+    }
     $savedHash = (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash
     Invoke-VerifiedInstaller $installer
     Assert-RegisteredVersion $ExpectedVersion
@@ -202,6 +311,7 @@ try {
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     $newApp = Start-Process (Join-Path $folder 'literust-browser.exe') -PassThru
     Wait-BrowserReady $newApp
+    Assert-FixtureProfile
     $uninstaller = Join-Path $caseRoot 'LiteRustUninstall.exe'
     Copy-Item -LiteralPath (Join-Path $folder 'Uninstall.exe') -Destination $uninstaller
     Invoke-VerifiedInstaller $uninstaller "/S _?=$folder"
@@ -214,11 +324,15 @@ try {
         throw 'Uninstall left registered application'
     }
     Assert-FixtureProfile
+    if ($navigation) {
+        'PASS: real installed navigation visit retained across reinstall, restart and live uninstall; legacy history not backfilled.' |
+            Set-Content -LiteralPath (Join-Path $evidence 'navigation-upgrade.txt')
+    }
     Write-Output "PASS: checksum-verified $stableVersion upgrade, graceful close, native DPAPI preference/bookmark/history retained, candidate reinstall is byte-exact and live uninstall preserves the profile data"
 } finally {
-    foreach ($process in @($oldApp,$newApp)) {
+    foreach ($process in @($oldApp,$newApp,$pageServer)) {
         if ($null -ne $process -and -not $process.HasExited) {
-            # Cleanup only the two exact test processes started by this script.
+            # Cleanup only the exact owned test processes started by this script.
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
         }
     }

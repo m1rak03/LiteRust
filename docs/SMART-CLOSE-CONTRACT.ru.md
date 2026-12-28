@@ -1,0 +1,30 @@
+# LiteRust #23 — предупреждение при закрытии вкладки
+
+Статус: изолированный интеграционный кандидат на C2, tree `c32371b24140023ebdbd597c9dda81c5509b7aa4` (локальный синтетический commit `5a5ad0bfd90c5e08d852c195a414c69acaad9a25`). Реальной Windows-приёмки и публикации нет.
+
+## Поведение
+
+- X вкладки, Ctrl+W/Ctrl+F4 и команда закрытия служебной панели проходят через `Browser::handle(CloseTab)`. Для живого внешнего WebView закрытие никогда не опирается на «чистый» ответ страницы; отсутствие достоверного сигнала изменения означает Unknown. Локальные Home/Settings/Office и другие служебные страницы сохраняют свой прежний протокол (в том числе Office freeze/probe). Неактивная и уже выгруженная вкладка не имеет живого веб-черновика. Для локальных черновиков, кроме существующих Office guards, новых гарантий нет.
+- `__liteRustCloseActivity()` читает один уже существующий флаг доверенного события beforeinput/input/change. Он возвращает только `"edited"` или `"unknown"`, не читая DOM полей, значения, URL, типы, iframe или текст. Не вызывает и не меняет прежний `__liteRustReleasePosition` (отдельный автоматический ресурсный механизм, который сравнивает значения). Нет нового сохранения или передачи данных сайта.
+- Для внешней страницы всегда явное локальное предупреждение RU/EN, даже если это обычная статья без ввода: сайт/iframe/автозаполнение/программное редактирование могут скрывать черновик. Keep по умолчанию, Escape отменяет, запрос одноразовый. Отсутствие ответа за 2 с означает Unknown, а не согласие. В диалоге только ограниченный заголовок вкладки как textContent и локальное предупреждение; нет скрытого содержимого поля.
+- Host привязывает ticket к экземпляру окна, workspace, runtime ID вкладки, WebView generation, navigation_serial и смене контекста. Используется текущий снимок host перед ответом и решением. Строки u64 в IPC исключают округление больших JS Number. Дубликат/неизвестный token, чужое окно, смена контекста или navigation/recreation не закрывают ничего. Переключение окна/вкладки/панели/пространства, Split, TabGroup/MoveTab отменяют ожидающее решение. Истёкший или опоздавший JS-ответ не заменяет новую фазу.
+- `smart_close_host.rs::close_tab_now` сохраняет старый путь Office dirty/sheet/pending/dialog/preview/print и freeze, загрузки/печать, Split, closed_tabs, ID вкладки и persist. Guards повторно проверяются непосредственно перед удалением. Закрытие **последней вкладки** теперь создаёт новый Home **в этом же окне**, а не закрывает окно с возможными припаркованными страницами. Сохранены прежние строгие блокировки last-tab для всех pages и office.blocked; поскольку окно больше не закрывается, Office session freeze нужен только при закрытии самого Office. Переход на Home из очищенного последнего таба проверять отдельно в Windows.
+- Явное X окна / Alt+F4 / Restart остаются прежними отдельными операциями и сохраняют свои нативные hard guards; у них пока нет нового обзора web drafts. Разрешение одиночного закрытия никогда не устанавливает close_requested. Старый C2 CloseTab напрямую уничтожал WebView; новый путь не отключает существующие beforeunload handlers, но не обещает их вызов при уничтожении контроллера. Это следует отдельно проверить реальным WebView2.
+- Diag флаг/протокол в RAM, не сериализуется в профиль, нет network/clipboard. Обычное хранение URL закрытых вкладок остаётся прежним.
+
+## Изменения для интегратора
+
+- `src/smart_close.rs` — pure controller, 12 unit tests; `src/lib.rs` — одно объявление модуля.
+- `src/smart_close_host.rs` — новый adapter, перенесённый блок старой mutation-ветки CloseTab; `src/main.rs`: mod, два enum variants, Browser State/init, show_active/load_active_as/run_split/focus_split_pane/TabGroup/MoveTab/AppearancePanel/WindowClose hooks, CloseTab + SmartCloseDecision routing, WindowEvent::Focused(false)/CloseRequested, poll/deadline в run loop, AppEvent route.
+- `ui/page-activity.js` — 8 строк, без модификации старой release probe; `ui/toolbar.html` — изолированный dialog/CSS рядом с первым script, sender рядом с send(). В web/home/dock IPC allowlists новая команда не добавляется.
+- CI добавить `node tools/test-smart-close.cjs` и `node tools/test-smart-close-ui.cjs` к существующей Chromium матрице. Без отдельной нативной проверки rollback/one-use/kbd не считать задачу #23 закрытой.
+
+## Windows/WebView2 acceptance plan (ещё не выполнялось)
+
+Использовать штатные синтетические локальные fixture страницы и нативный self-test (src/session_self_test.rs / tools/test-sessions-windows.ps1), а не данные пользователя.
+
+1. Одна/две страницы A/B. В A реальный ввод клавиатурой; клик X фоновой B, A или Ctrl+W/Ctrl+F4 активной; Keep/Escape/Duplicate replies. После Keep та же generation/document, введённый тестовый текст и scroll, unchanged tab count/Split/closed_tabs/profile. После Close уходит только запрошенная ID, не текущий чужой index. Unknown на iframe или без формы; никогда silent.
+2. Перестановка tabs, смена workspace, другой Browser/window, Split focus и возврат, navigation/reload того же URL, redirect, SPA/hash; запустить, заменить контекст до ответа/подтверждения; ни старый callback, ни старый UI token ничего не закрывают.
+3. Отключить marker/просрочить callback; Unknown через bounded deadline, late reply не переоткрывает. Искусственный hard guard после Prompt и перед Close: active download, print/Save PDF; вкладка и операции остаются. Office: dirty document/sheet, ожидающий save/dialog/preview, чистый freeze/probe. Отмена и блокировка не повреждают файлы.
+4. Last tab A и parked B (в другом workspace); busy B всё ещё блокирует last-tab close; без busy подтверждение A создаёт Home, окно и B сохраняются, пользовательские close-window и restart проходят прежние собственные hard guards. Проверить действительный нативный фокус через toolbar dialog, Ctrl+W из веб-поля, RU/EN, узкое окно, Esc и попадание кнопок; отдельно обычный beforeunload и focus-loss/return.
+5. Проверить штатный tab-load benchmark с локальными Home, session/print/pdf/native VPN tests, Windows exact-head build/CI и реальное WebView2.

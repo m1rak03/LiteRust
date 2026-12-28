@@ -3,7 +3,7 @@ use literust_browser::{
     history_page,
     history_tree::HistoryTree,
     i18n,
-    storage::{HistoryEntry, Language},
+    storage::{HistoryEntry, HistoryViewMode, Language},
 };
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -52,7 +52,12 @@ fn main() {
     }
     let token = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
     let template = i18n::template(include_str!("../ui/library.html"), language);
-    let shell = history_page::enhance(&template, language, token)
+    let mode = if args.get(3).is_some_and(|s| s == "tree") {
+        HistoryViewMode::Tree
+    } else {
+        HistoryViewMode::List
+    };
+    let shell = history_page::enhance(&template, language, token, mode)
         .replace("__TITLE__", language.pick("История", "History"))
         .replace("__LEAD__", "");
     let batches = history_page::batch_scripts(&list, tree.nodes(), token);

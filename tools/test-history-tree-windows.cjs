@@ -67,7 +67,7 @@ async function run() {
   const parent = fs.realpathSync(process.env.RUNNER_TEMP || os.tmpdir());
   const base = fs.mkdtempSync(path.join(parent, 'literust-history-tree-'));
   try {
-    for (const phase of ['branch','clear','off','overlap','hash','push','replace','reload','failed','split']) {
+    for (const phase of ['branch','view-mode','clear','off','overlap','hash','push','replace','reload','failed','split']) {
       const root = path.join(base, phase);
       fs.mkdirSync(root);
       const nonce = randomBytes(16).toString('hex');
@@ -88,7 +88,7 @@ async function run() {
         const log = fs.existsSync(file) ? fs.readFileSync(file,'utf8') : 'No native report';
         assert.equal(exit, 0, 'Phase: ' + phase + '; owned HTTP routes: ' + JSON.stringify(host.hits) + '\n' + log + '\n' + stderr);
         assert.ok(log.includes('PASS: ' + phase + ' verified'), log);
-        const expected = {branch:['a','b','redirect','c','d'], clear:['a','slow','d'], off:['a','slow','d'],
+        const expected = {'view-mode':['a'],branch:['a','b','redirect','c','d'], clear:['a','slow','d'], off:['a','slow','d'],
           overlap:['a','slow','c','d'], hash:['a','b','c'], push:['a','b','c'], replace:['a','b','c'],
           reload:['a','a','b'], failed:['a','failed','b','c'], split:['a','b','c','d']}[phase];
         for (const page of expected) assert.ok(host.hits.includes(page), 'Missing HTTP request: ' + page);
@@ -99,8 +99,9 @@ async function run() {
           assert.ok(['sent','cancelled'].includes(host.outcome), 'Superseded response did not settle');
           console.log('Original held HTTP response: ' + host.outcome);
         }
-        if (['hash','push','replace','reload','split'].includes(phase))
+        if (['view-mode','hash','push','replace','reload','split'].includes(phase))
           assert.deepEqual(host.hits, expected, 'Unexpected request count/order for ' + phase);
+        if (phase === 'view-mode') assert.ok(log.includes('Trusted Tree and List clicks committed, then both restored in fresh History documents'),log);
         if (phase === 'split') assert.ok(log.includes('Dispatching queued NewTab via owner-window UserEvent'),
           'New tab did not use the real owner-window dispatch');
         assert.equal(host.spaRequests, 0, 'SPA requested a new document');

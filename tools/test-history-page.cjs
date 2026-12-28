@@ -2,8 +2,8 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
-const payload=(lang,kind='normal',token='18446744073709551615')=>JSON.parse(execFileSync(process.env.CARGO||'cargo',
-  ['run','--quiet','--locked','--no-default-features','--example','history_tree_fixture','--',lang,kind,token],
+const payload=(lang,kind='normal',token='18446744073709551615',mode='list')=>JSON.parse(execFileSync(process.env.CARGO||'cargo',
+  ['run','--quiet','--locked','--no-default-features','--example','history_tree_fixture','--',lang,kind,token,mode],
   {encoding:'utf8',maxBuffer:96*1024*1024}));
 const limit=256*1024;
 function bounded(data) {
@@ -45,8 +45,43 @@ const apply=async(p,data)=>{for(const s of data.batches) await p.evaluate(s);};
       assert.equal(await p.locator('.entry:visible').count(),1);
       await tree.click(); assert(await graph.isVisible());
       assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-      assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
+      assert.deepEqual(errors,[]);
+      assert.deepEqual(requests,['tree','list','tree'].map(mode=>'literust://history-mode/18446744073709551615/'+mode));
       console.log('PASS history modes',lang,width); await p.close();
+    }
+    // Opening a *new document* must restore only the chosen view, not a search.
+    {
+      const p = await browser.newPage();
+      const cdp=await p.context().newCDPSession(p);
+      await cdp.send('Page.enable');
+      const attempts=[];
+      cdp.on('Page.frameRequestedNavigation',e=>attempts.push(e.url));
+      let mode='list';
+      for (const [token,next] of [['71','tree'],['72','list'],['73','tree']]) {
+        const data=payload('en','normal',token,mode);
+        await p.goto('about:blank');await p.setContent(data.shell);
+        assert(await p.locator('#history-tree-mode').isDisabled());
+        await apply(p,data);
+        assert.equal(await p.locator('#history-'+mode+'-mode').getAttribute('aria-pressed'),'true','fresh shell restores '+mode);
+        assert.equal(await p.locator('#filter').inputValue(),'');
+        assert.equal(await p.locator('.entry').count(),2);
+        if(mode==='list')await p.locator('#filter').fill('not persisted');
+        // Script-only UI changes and hydration must not emit writes. Only a
+        // trusted click produces the exact token/enum, with no search data.
+        const n=attempts.length;
+        await p.locator('#history-'+mode+'-mode').evaluate(b=>b.click());
+        const route=new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{cdp.off('Page.frameRequestedNavigation',done); reject(Error('missing trusted mode navigation'));},3000);
+          function done(e){clearTimeout(timer);resolve(e.url);}
+          cdp.once('Page.frameRequestedNavigation',done);
+        });
+        const [url]=await Promise.all([route,p.locator('#history-'+next+'-mode').click()]);
+        assert.equal(url,'literust://history-mode/'+token+'/'+next);
+        assert.deepEqual(attempts.slice(n),[url]);
+        mode=url.split('/').pop(); // Native storage is independently exercised in Rust.
+      }
+      console.log('PASS fresh shells restore List -> Tree -> List; trusted click only, no query carried');
+      await p.close();
     }
     const p=await browser.newPage({viewport:{width:690,height:750}});
     const errors=[],requests=[];p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>requests.push(r.url()));
@@ -91,7 +126,8 @@ const apply=async(p,data)=>{for(const s of data.batches) await p.evaluate(s);};
     await p.locator('#filter').fill('missing');assert(await p.locator('#filter-empty').isHidden());
     await p.locator('#history-tree-mode').click();assert(await p.locator('#history-list-empty').isHidden());
     assert.match(await p.locator('#history-tree-mount [role=status]').textContent(),/Нет посещений/);
-    assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(requests,['83/tree','83/list','84/tree'].map(s=>'literust://history-mode/'+s));
     console.log('PASS rejected wrong token/order, explicit incomplete transfer, legacy-only and empty states');
     await p.close();
   } finally {await browser.close();}

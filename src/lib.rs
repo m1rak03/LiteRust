@@ -61,3 +61,28 @@ pub mod history_page;
 pub mod history_tree;
 
 pub mod history_cursor;
+
+pub mod goal_session;
+pub mod work_items;
+pub mod work_reminders;
+
+pub mod navigation_context;
+pub mod page_evidence;
+pub mod task_checkpoint;
+
+pub mod work_center;
+
+pub mod smart_close;
+pub mod split_heading_host;
+
+pub mod checkpoint_scroll;
+
+#[cfg(all(test, not(windows)))]
+mod split_heading_ui;
+
+pub mod link_lineage;
+pub mod page_evidence_bridge;
+pub mod window_close;
+
+#[cfg(test)]
+mod goal_session_tests;

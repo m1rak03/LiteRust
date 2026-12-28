@@ -475,6 +475,8 @@ homeQuery.onkeydown=e=>{
 
 // Called only for hidden LiteRust start pages. A missing or incomplete reply
 // keeps the view alive, as do a draft, the undo stack, and a scrolled page.
+// Read only the editor's mode flags here, not form contents or hidden DOM.
+window.windowCloseHome=()=>homeEditing||!tileDialog.hidden||!!homeUndo.length||window.__liteRustCloseActivity?.()==='edited'?'edited':'clean';
 window.canReleaseHome=()=>document.readyState==='complete'
   &&homeQuery.value===''&&!homeEditing&&!homeUndo.length
   // Closing a post-Undo save can leave an empty Undo stack before host ack.

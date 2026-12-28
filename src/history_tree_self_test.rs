@@ -7,7 +7,9 @@ use super::{
 use literust_browser::{
     local_profiles::Catalog,
     split_view::{Operation, Pane},
-    storage::{BrowserData, HistoryEntry, PendingHistoryClear, Tab, HISTORY, NEW_TAB},
+    storage::{
+        BrowserData, HistoryEntry, HistoryViewMode, PendingHistoryClear, Tab, HISTORY, NEW_TAB,
+    },
 };
 use std::{
     cell::Cell,
@@ -35,6 +37,11 @@ enum Stage {
     Home,
     A,
     BranchTitle,
+    ModeButton(HistoryViewMode),
+    ModePress(HistoryViewMode),
+    ModeRelease(HistoryViewMode),
+    ModeCommitted(HistoryViewMode),
+    ModeReopened(HistoryViewMode),
     B,
     Back,
     Forward,
@@ -81,6 +88,7 @@ impl Fixture {
         if !matches!(
             phase.as_str(),
             "branch"
+                | "view-mode"
                 | "clear"
                 | "off"
                 | "overlap"
@@ -395,6 +403,7 @@ struct Harness<'a> {
     before_slow: Visits,
     original_tab: u64,
     original_generation: u64,
+    mode_token: Option<u64>,
     other_generation: u64,
     failed_request: Option<FailedRequest>,
 }
@@ -516,7 +525,10 @@ impl Harness<'_> {
             return Ok(false);
         };
         if self.original_tab != 0
-            && !matches!(self.fixture.phase.as_str(), "branch" | "split")
+            && !matches!(
+                self.fixture.phase.as_str(),
+                "branch" | "split" | "view-mode"
+            )
             && (tab != self.original_tab || browser.data.tabs.len() != 1)
         {
             return Err("Same-tab recovery opened or switched tabs instead".into());
@@ -555,6 +567,10 @@ impl Harness<'_> {
                     persist_check(browser, false, false)?;
                     persist_check(browser, false, true)?;
                     self.stage = match self.fixture.phase.as_str() {
+                        "view-mode" => {
+                            queue_ui(browser, UiCommand::ShowHistory)?;
+                            Stage::ModeButton(HistoryViewMode::Tree)
+                        }
                         "hash" => Stage::HashSeed,
                         "push" | "replace" => Stage::Spa,
                         "reload" => Stage::ReloadSeed,
@@ -576,6 +592,96 @@ impl Harness<'_> {
                             Stage::Held
                         }
                     };
+                }
+            }
+            Stage::ModeButton(mode) if browser.current_url() == HISTORY && !page.loading => {
+                let Some(token) = page.history_shell.get() else {
+                    return Ok(false);
+                };
+                if page.history_shell_delivered.get() != Some(token) {
+                    return Ok(false);
+                }
+                let target = if mode == HistoryViewMode::Tree {
+                    "tree"
+                } else {
+                    "list"
+                };
+                let script = format!(
+                    r#"(()=>{{
+                    const t=document.getElementById('history-{target}-mode'),f=document.getElementById('filter');
+                    if(!t||t.disabled)return null;
+                    if(t.getAttribute('aria-pressed')!=='false'||!f||f.value!=='')return 'wrong initial mode or filter';
+                    if('{target}'==='tree'){{ f.value='fixture filter'; f.dispatchEvent(new Event('input')); }}
+                    t.scrollIntoView({{block:'center'}});const r=t.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+                    return document.elementFromPoint(x,y)===t?[x,y]:'button not at input position';
+                }})()"#
+                );
+                let Some(json) = poll_script(&mut self.probe, &page.view, &script)? else {
+                    return Ok(false);
+                };
+                if json == "null" {
+                    return Ok(false);
+                }
+                self.pos = serde_json::from_str(&json)
+                    .map_err(|_| format!("Mode button assertion: {json}"))?;
+                self.mode_token = Some(token);
+                self.input = Some(mouse(&page.view, true, self.pos)?);
+                self.stage = Stage::ModePress(mode);
+            }
+            Stage::ModePress(mode) | Stage::ModeRelease(mode) => {
+                let Some(done) = self.input.as_ref().and_then(|reply| reply.get()) else {
+                    return Ok(false);
+                };
+                if !done {
+                    return Err("WebView2 rejected view mode input".into());
+                }
+                if matches!(self.stage, Stage::ModePress(_)) {
+                    self.input = Some(mouse(&page.view, false, self.pos)?);
+                    self.stage = Stage::ModeRelease(mode);
+                } else {
+                    self.stage = Stage::ModeCommitted(mode);
+                }
+            }
+            Stage::ModeCommitted(mode) if browser.data.history_view_mode == mode => {
+                let path = super::profile_root().join("browser-data.json");
+                // Read primary itself (no fallback to an earlier backup).
+                let stored: BrowserData = serde_json::from_slice(
+                    &literust_browser::protected_data::open(&fs::read(path)?)?,
+                )?;
+                if stored.history_view_mode != mode {
+                    return Err("Mode not committed to the primary profile".into());
+                }
+                same_history(&stored, &browser.data)?;
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                queue_ui(browser, UiCommand::ShowHistory)?;
+                self.stage = Stage::ModeReopened(mode);
+            }
+            Stage::ModeReopened(mode)
+                if browser.current_url() == HISTORY
+                    && !page.loading
+                    && page.history_shell.get().is_some()
+                    && page.history_shell.get() != self.mode_token
+                    && page.history_shell.get() == page.history_shell_delivered.get() =>
+            {
+                let target = if mode == HistoryViewMode::Tree {
+                    "tree"
+                } else {
+                    "list"
+                };
+                let script=format!("document.getElementById('history-{target}-mode')?.getAttribute('aria-pressed')==='true' && document.getElementById('filter')?.value==='' && document.querySelectorAll('#list .entry').length===3");
+                let Some(json) = poll_script(&mut self.probe, &page.view, &script)? else {
+                    return Ok(false);
+                };
+                if json != "true" {
+                    return Err(
+                        "Reopened History did not restore the mode and reset the search".into(),
+                    );
+                }
+                if mode == HistoryViewMode::Tree {
+                    self.stage = Stage::ModeButton(HistoryViewMode::List);
+                } else {
+                    writeln!(self.log,"Trusted Tree and List clicks committed, then both restored in fresh History documents")?;
+                    return Ok(true);
                 }
             }
             Stage::BranchTitle if id_at(browser, &self.fixture.url("a")) == Some(self.a) => {
@@ -1200,6 +1306,7 @@ pub(super) fn run() -> Result<()> {
         before_slow: Vec::new(),
         original_tab: 0,
         original_generation: 0,
+        mode_token: None,
         other_generation: 0,
         failed_request: None,
     };
@@ -1245,7 +1352,19 @@ pub(super) fn run() -> Result<()> {
                                 "Dispatching queued ShowHistory via owner-window UserEvent"
                             )?;
                         }
+                        let mode_event = matches!(&event, AppEvent::HistoryMode(_));
                         dispatch_browser_event(&mut browser, event);
+                        if mode_event {
+                            let window = browser.window.id();
+                            super::history_mode_host::process(
+                                std::slice::from_mut(&mut browser),
+                                0,
+                                window,
+                                &Default::default(),
+                                &PendingHistoryClear::default(),
+                                Some(&super::profile_root().join("browser-data.json")),
+                            );
+                        }
                         if opening_history {
                             writeln!(runner.log, "ShowHistory dispatch returned")?;
                         }

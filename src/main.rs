@@ -15,13 +15,26 @@ mod history_observer;
 #[cfg(windows)]
 mod history_runtime;
 use literust_browser::{history_cursor::Intent as NavigationIntent, history_page};
+mod checkpoint_return_host;
+mod history_mode_host;
+#[cfg(windows)]
+mod link_origin_native;
+mod navigation_work_ui;
 mod office_ui;
+mod page_evidence_host;
+mod smart_close_host;
+#[cfg(windows)]
+mod split_heading_ui;
 mod startup_trace;
+mod window_close_host;
+mod work_reminder_host;
 use startup_trace::Phase as StartupPhase;
 #[cfg(windows)]
 mod history_cross_window_self_test;
 #[cfg(windows)]
 mod history_tree_self_test;
+#[cfg(windows)]
+mod navigation_workflow_test;
 #[cfg(windows)]
 mod office_browser_self_test;
 #[cfg(windows)]
@@ -211,6 +224,53 @@ enum UiCommand {
     WindowDrag,
     DockReady,
     ShowTools,
+    PageEvidence {
+        command: page_evidence_host::Command,
+    },
+    WorkItemsMutate {
+        request: u64,
+        mutation: literust_browser::work_center::WorkMutation,
+    },
+    WorkRemindersDismiss {
+        ticket: u64,
+    },
+    WorkRemindersQuiet {
+        ticket: u64,
+        quiet: bool,
+    },
+    GoalEdit {
+        request: u64,
+        context_key: String,
+        edit: literust_browser::goal_session::Edit,
+    },
+    WorkItemsOpen {
+        id: u64,
+        revision: u64,
+        source_index: Option<usize>,
+    },
+    CheckpointMutate {
+        request: u64,
+        mutation: literust_browser::work_center::CheckpointMutation,
+        context_key: String,
+        preview_key: Option<String>,
+    },
+    CheckpointReturnTab {
+        id: u64,
+        tab_index: usize,
+        context_key: String,
+    },
+    CheckpointRefresh {
+        key: String,
+    },
+    CheckpointObserve {
+        id: u64,
+        tab_index: usize,
+        context_key: String,
+    },
+    CheckpointRestore {
+        id: u64,
+        context_key: String,
+    },
     ShowOffice,
     OfficeCaptureSelection,
     OfficeLoad {
@@ -445,6 +505,16 @@ enum UiCommand {
         index: usize,
         tab_id: Option<u64>,
     },
+    WindowCloseDecision {
+        window: String,
+        serial: String,
+        close: bool,
+    },
+    SmartCloseDecision {
+        window: String,
+        serial: String,
+        close: bool,
+    },
     ToggleBookmark,
     ShowBookmarks,
     ShowHistory,
@@ -525,6 +595,7 @@ enum AppEvent {
         navigation_serial: u64,
         command: UiCommand,
     },
+    HistoryMode(history_mode_host::Request),
     HistoryVisit {
         tab_id: u64,
         generation: u64,
@@ -559,6 +630,20 @@ enum AppEvent {
     },
     Ui(UiCommand),
     #[cfg(windows)]
+    NativeLinkSelected(link_origin_native::Selected),
+    #[cfg(windows)]
+    ConfirmLinkGroup {
+        preview: link_origin_native::Preview,
+        title: String,
+        color: tab_groups::Color,
+    },
+    #[cfg(windows)]
+    HeadingCommand(literust_browser::split_heading_host::Command),
+    #[cfg(windows)]
+    HeadingReply(split_heading_ui::Reply),
+    #[cfg(windows)]
+    HeadingTimeout(literust_browser::navigation_context::Ticket),
+    #[cfg(windows)]
     OfficePdfReaderStatus {
         id: u64,
         status: office_pdf_reader::ReaderStatus,
@@ -568,6 +653,7 @@ enum AppEvent {
         id: u64,
     },
     OfficeCloseChecked {
+        window_review: Option<u64>,
         session: String,
         tab: Option<u64>,
         allowed: bool,
@@ -578,6 +664,11 @@ enum AppEvent {
         revision: u64,
         result: std::io::Result<(Catalog, ProfileDetails)>,
     },
+    PageEvidenceCdp {
+        nonce: u64,
+        stage: page_evidence_host::Stage,
+        response: page_evidence_host::Response,
+    },
     OfficeSelectionCaptured {
         request: u64,
         document: TranslationDocument,
@@ -587,6 +678,23 @@ enum AppEvent {
         document: TranslationDocument,
         request: u64,
         text: Option<String>,
+    },
+    WindowCloseReading {
+        serial: u64,
+        site: literust_browser::window_close::Site,
+        reading: literust_browser::window_close::Reading,
+    },
+    SmartCloseAssessed {
+        ticket: literust_browser::smart_close::Ticket,
+        form: literust_browser::smart_close::Form,
+    },
+    CheckpointRefreshAssessed {
+        request: u64,
+        clean: bool,
+    },
+    CheckpointScroll {
+        ticket: literust_browser::checkpoint_scroll::Ticket,
+        position: Option<[i32; 2]>,
     },
     ReleaseAssessed {
         request: u64,
@@ -698,12 +806,17 @@ struct TranslationDocument {
 
 #[derive(Serialize)]
 struct ToolbarState<'a> {
+    goal_summary: Option<literust_browser::goal_session::Summary<'a>>,
+    #[cfg(windows)]
+    heading_sync: literust_browser::split_heading_host::ToolbarState,
     settings_tab: bool,
     password_autosave: bool,
     base_palette: &'a Option<storage::Palette>,
     saved_palettes: &'a std::collections::BTreeMap<String, storage::Palette>,
     service_panel: Option<&'static str>,
     print_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_return: Option<checkpoint_return_host::Card<'a>>,
     sidebar: &'a layout::Sidebar,
     local_profiles: Catalog,
     profile_details: Option<&'a ProfileDetails>,
@@ -768,6 +881,10 @@ struct WorkspaceSummary<'a> {
 
 #[derive(Serialize)]
 struct TabSummary<'a> {
+    goal_marked: bool,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_group: Option<link_origin_native::Preview>,
     id: u64,
     group: Option<u32>,
     title: &'a str,
@@ -790,6 +907,8 @@ struct LivePage {
     downloads: std::rc::Rc<std::cell::Cell<usize>>,
     #[cfg(windows)]
     printing: std::rc::Rc<std::cell::Cell<bool>>,
+    #[cfg(windows)]
+    _link_menu: Option<link_origin_native::Guard>,
     // Both observers detach before the owning WebView is closed.
     #[cfg(windows)]
     _history_source: Option<history_runtime::SourceGuard>,
@@ -843,7 +962,13 @@ fn next_print_window_instance() -> u64 {
 }
 
 struct Browser {
+    #[cfg(windows)]
+    link_origin: link_origin_native::State,
     print_window_instance: u64,
+    #[cfg(windows)]
+    heading_sync: split_heading_ui::State,
+    smart_close: smart_close_host::State,
+    window_close: window_close_host::State,
     dock_animation: Option<DrawerAnimation>,
     dock_width: std::cell::Cell<f64>,
     dock_expanded: bool,
@@ -851,6 +976,11 @@ struct Browser {
     suggestion_rows: u8,
     suggestions: browser_suggestions::Requests,
     panel: Option<String>,
+    history_mode_request: Option<history_mode_host::Request>,
+    navigation_work: navigation_work_ui::State,
+    checkpoint_return: checkpoint_return_host::State,
+    work_reminders: work_reminder_host::State,
+    page_evidence_host: page_evidence_host::State,
     dock_state_cache: std::cell::RefCell<String>,
     toolbar_state_cache: std::cell::RefCell<String>,
     local_profiles: Catalog,
@@ -936,8 +1066,14 @@ impl Browser {
             .saturating_add(1)
             .max(1);
         Self {
+            #[cfg(windows)]
+            link_origin: Default::default(),
             office: Default::default(),
             print_window_instance: next_print_window_instance(),
+            #[cfg(windows)]
+            heading_sync: Default::default(),
+            smart_close: Default::default(),
+            window_close: Default::default(),
             dock_animation: None,
             dock_width: std::cell::Cell::new(54.0),
             dock_expanded: false,
@@ -945,6 +1081,11 @@ impl Browser {
             suggestion_rows: 0,
             suggestions: Default::default(),
             panel: None,
+            history_mode_request: None,
+            navigation_work: Default::default(),
+            checkpoint_return: Default::default(),
+            work_reminders: Default::default(),
+            page_evidence_host: Default::default(),
             dock_state_cache: std::cell::RefCell::new(String::new()),
             toolbar_state_cache: Default::default(),
             local_profiles,
@@ -1477,6 +1618,10 @@ impl Browser {
     }
 
     fn select_workspace(&mut self, id: workspaces::Id) {
+        #[cfg(windows)]
+        if id != self.workspace_id() {
+            self.heading_boundary();
+        }
         let previous = self.workspace_id();
         if id == previous {
             return;
@@ -1505,6 +1650,8 @@ impl Browser {
             session.assign_ids(&mut self.next_tab_id);
         }
         self.office_reset();
+        #[cfg(windows)]
+        self.link_origin.boundary();
         let outgoing = self.data.exchange_tab_session(session);
         if previous == 0 {
             self.data.workspace.ordinary = Some(outgoing);
@@ -1593,11 +1740,18 @@ impl Browser {
     }
 
     fn sync_toolbar(&self) {
+        #[cfg(windows)]
+        self.sync_lineage();
         let url = self.current_url();
+        let goal_mark = literust_browser::goal_session::active_mark(&self.data, self.private_mode);
         let state = ToolbarState {
+            goal_summary: literust_browser::goal_session::summary(&self.data, self.private_mode),
+            #[cfg(windows)]
+            heading_sync: self.heading_state(),
             settings_tab: url == storage::SETTINGS,
             service_panel: storage::service_panel(url),
             print_source: self.print_source(),
+            checkpoint_return: self.checkpoint_return_card(),
             base_palette: &self.data.base_palette,
             saved_palettes: &self.data.saved_palettes,
             password_autosave: self.data.password_autosave && !self.private_mode,
@@ -1658,6 +1812,9 @@ impl Browser {
                         _ => ("globe", t.title.as_str()),
                     };
                     TabSummary {
+                        goal_marked: goal_mark.is_some() && t.goal_mark == goal_mark,
+                        #[cfg(windows)]
+                        link_group: self.link_preview(t.id),
                         id: t.id,
                         group: t.group,
                         title,
@@ -1763,6 +1920,9 @@ impl Browser {
             }
         }
         self.sync_manager();
+        self.sync_work_reminders();
+        self.sync_work_center();
+        self.sync_page_evidence();
     }
 
     fn sync_manager(&self) {
@@ -2114,6 +2274,24 @@ impl Browser {
                 {
                     return true;
                 }
+                if let Some((token, mode)) = history_page::mode_request(&url) {
+                    if navigation_mode.get()
+                        && click_shell.get() == Some(token)
+                        && click_delivered.get() == Some(token)
+                    {
+                        let _ = internal_proxy.send_event(AppEvent::HistoryMode(
+                            history_mode_host::Request {
+                                tab_id,
+                                generation,
+                                workspace,
+                                navigation_serial: internal_navigation_serial.get(),
+                                token,
+                                mode,
+                            },
+                        ));
+                    }
+                    return false;
+                }
                 if let Some(id) = history_page::visit_id(&url) {
                     if navigation_mode.get() {
                         if let Some(token) = click_shell
@@ -2380,7 +2558,25 @@ impl Browser {
                 (None, None)
             }
         };
+        #[cfg(windows)]
+        let link_menu =
+            if !self.private_mode && history_source.is_some() && history_observer.is_some() {
+                link_origin_native::Guard::install(
+                    &view,
+                    &self.link_origin,
+                    &history,
+                    &navigation_serial,
+                    tab_id,
+                    generation,
+                    self.proxy.clone(),
+                )
+                .ok()
+            } else {
+                None
+            };
         Ok(LivePage {
+            #[cfg(windows)]
+            _link_menu: link_menu,
             #[cfg(windows)]
             _history_source: history_source,
             #[cfg(windows)]
@@ -2478,6 +2674,8 @@ impl Browser {
     // Both panes stay active. Cached background tabs keep DOM and scroll
     // position until evicted and reloaded through the same creation path.
     fn show_active(&mut self) {
+        self.cancel_checkpoint_refresh();
+        self.smart_close_dismiss();
         let mut active = self.active_id();
         if let Some(split) = self.data.split {
             self.data.split = split.with_selection(&self.data.tabs, active);
@@ -2547,6 +2745,7 @@ impl Browser {
     }
 
     fn load_active_as(&mut self, intent: NavigationIntent) {
+        self.smart_close_dismiss();
         let id = self.active_id();
         #[cfg(windows)]
         if intent != NavigationIntent::Restore
@@ -2966,6 +3165,7 @@ impl Browser {
     }
 
     fn run_split(&mut self, operation: split_view::Operation) {
+        self.smart_close_dismiss();
         use split_view::{Operation, SplitView};
         match operation {
             Operation::Open { tab } => {
@@ -3075,6 +3275,7 @@ impl Browser {
         {
             split.focus = pane;
             self.data.active = index;
+            self.smart_close_dismiss();
             self.cancel_obsolete_suggestions();
             self.persist();
             self.sync_toolbar();
@@ -3098,27 +3299,41 @@ impl Browser {
     }
 
     fn new_tab(&mut self, url: Option<&str>) {
+        let _ = self.create_tab(url);
+    }
+
+    // The returned id is the tab actually inserted, not a prediction based on the counter.
+    fn create_tab(&mut self, url: Option<&str>) -> Option<u64> {
+        let background =
+            url.is_some_and(valid_web_url) && self.data.browser_settings.background_links;
+        self.create_tab_with_placement(url, background)
+    }
+
+    fn create_tab_with_placement(&mut self, url: Option<&str>, background: bool) -> Option<u64> {
+        let id = self.next_tab_id;
+        let next = id.checked_add(1)?;
+        if id == 0 || self.data.tabs.iter().any(|t| t.id == id) {
+            return None;
+        }
         if self.data.tabs.len() >= MAX_TABS {
             self.notice_localized("Достигнут лимит 24 вкладок.");
-            return;
+            return None;
         }
         if let Some(url) = url {
             if valid_web_url(url) && !security::safe_top_level_navigation(url) {
                 self.notice_localized(
                     "Новая вкладка заблокирована: подозрительные данные пользователя в URL.",
                 );
-                return;
+                return None;
             }
         }
-        let background =
-            url.is_some_and(valid_web_url) && self.data.browser_settings.background_links;
         let mut tab = match url {
             Some(url) if valid_web_url(url) => Tab::web(url),
             Some(url) if storage::valid_tab_url(url) => Tab::internal(url),
             _ => Tab::new(),
         };
-        tab.id = self.next_tab_id;
-        self.next_tab_id = self.next_tab_id.saturating_add(1);
+        tab.id = id;
+        self.next_tab_id = next;
         self.fresh_history_tabs.insert(tab.id);
         self.data.tabs.push(tab);
         if !background {
@@ -3131,6 +3346,7 @@ impl Browser {
             self.show_active();
         }
         self.persist();
+        Some(id)
     }
 
     fn handle(&mut self, command: UiCommand) {
@@ -3485,6 +3701,44 @@ impl Browser {
                 preview_request,
                 pdf,
             } => self.office_output(request, expected, preview_request, pdf),
+            UiCommand::PageEvidence { command } => self.page_evidence_command(command),
+            UiCommand::WorkItemsMutate { request, mutation } => {
+                self.queue_work_mutation(request, mutation)
+            }
+            UiCommand::WorkRemindersDismiss { ticket } => self.edit_work_reminders(ticket, None),
+            UiCommand::WorkRemindersQuiet { ticket, quiet } => {
+                self.edit_work_reminders(ticket, Some(quiet))
+            }
+            UiCommand::GoalEdit {
+                request,
+                context_key,
+                edit,
+            } => self.queue_goal_edit(request, context_key, edit),
+            UiCommand::WorkItemsOpen {
+                id,
+                revision,
+                source_index,
+            } => self.work_items_open(id, revision, source_index),
+            UiCommand::CheckpointMutate {
+                request,
+                mutation,
+                context_key,
+                preview_key,
+            } => self.queue_checkpoint_mutation(request, mutation, context_key, preview_key),
+            UiCommand::CheckpointReturnTab {
+                id,
+                tab_index,
+                context_key,
+            } => self.open_checkpoint_tab(id, tab_index, &context_key),
+            UiCommand::CheckpointRefresh { key } => self.refresh_checkpoint_tab(&key),
+            UiCommand::CheckpointObserve {
+                id,
+                tab_index,
+                context_key,
+            } => self.queue_checkpoint_observe(id, tab_index, context_key),
+            UiCommand::CheckpointRestore { id, context_key } => {
+                self.queue_checkpoint_restore(id, context_key)
+            }
             UiCommand::ShowTools => {
                 let _ = self.toolbar.evaluate_script("window.openPanel?.('tools');");
             }
@@ -3737,10 +3991,7 @@ impl Browser {
                 self.window.set_maximized(!self.window.is_maximized());
                 self.sync_toolbar();
             }
-            UiCommand::WindowClose => {
-                self.persist();
-                self.close_requested = true;
-            }
+            UiCommand::WindowClose => self.window_close_request(),
             UiCommand::WindowDrag => {
                 let _ = self.window.drag_window();
             }
@@ -4001,6 +4252,7 @@ impl Browser {
             UiCommand::NextWindow => self.next_window_requested = true,
             UiCommand::Split { operation } => self.run_split(operation),
             UiCommand::TabGroup { operation } => {
+                self.smart_close_dismiss();
                 let formerly_pinned = self.pinned_page_ids();
                 if self
                     .data
@@ -4019,6 +4271,7 @@ impl Browser {
                 target,
                 after,
             } => {
+                self.smart_close_dismiss();
                 let formerly_pinned = self.pinned_page_ids();
                 if self.data.tab_groups.move_tab(
                     &mut self.data.tabs,
@@ -4040,84 +4293,19 @@ impl Browser {
                 }
             }
             UiCommand::CloseTab { index, tab_id } => {
-                if !self.tab_selection_matches(index, tab_id) {
-                    return;
-                }
-                if self.office.blocked()
-                    && (self.data.tabs[index].url == storage::OFFICE || self.data.tabs.len() == 1)
-                {
-                    self.notice(self.ui_language.pick(
-                        "Сохраните или отмените правки в офисном центре перед закрытием.",
-                        "Save or discard Office edits before closing.",
-                    ));
-                    return;
-                }
-                let closed_id = self.data.tabs[index].id;
-                let office_tab = self.data.tabs[index].url == storage::OFFICE;
-                if (office_tab || self.data.tabs.len() == 1)
-                    && self.office.has_session()
-                    && !self.office.take_close_allow(Some(closed_id))
-                {
-                    self.office_probe_close(Some(closed_id));
-                    return;
-                }
-                // Closing the last tab also closes this window. Check parked
-                // workspaces before changing either the tab or its undo history.
-                let busy = if self.data.tabs.len() == 1 {
-                    self.pages.values().any(LivePage::busy)
-                } else {
-                    self.pages.get(&closed_id).is_some_and(LivePage::busy)
-                };
-                if busy {
-                    let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
-                    self.notice_localized("Завершите печать или загрузку перед закрытием вкладки.");
-                    return;
-                }
-                if office_tab {
-                    self.office_reset();
-                }
-                let split_peer = self
-                    .data
-                    .split
-                    .and_then(|split| split.pane(closed_id).map(|pane| split.tab(pane.other())));
-                if split_peer.is_some() {
-                    self.data.split = None;
-                }
-                let closed_active = index == self.data.active;
-                let closed_tabs = self.closed_tabs.entry(self.workspace_id()).or_default();
-                closed_tabs.push(self.data.tabs[index].url.clone());
-                if closed_tabs.len() > 25 {
-                    closed_tabs.remove(0);
-                }
-                self.pages.remove(&closed_id);
-                self.fresh_history_tabs.remove(&closed_id);
-                self.data.tabs.remove(index);
-                if self.data.tabs.is_empty() {
-                    let mut tab = Tab::new();
-                    tab.id = self.next_tab_id;
-                    self.next_tab_id = self.next_tab_id.saturating_add(1);
-                    self.data.tabs.push(tab);
-                    self.data.active = 0;
-                    self.data.tab_groups = Default::default();
-                    self.close_requested = true;
-                    self.persist();
-                    return;
-                } else if closed_active {
-                    self.data.active = index.min(self.data.tabs.len() - 1);
-                } else if index < self.data.active {
-                    self.data.active -= 1;
-                }
-                if let Some(peer) = split_peer {
-                    if let Some(active) = self.data.tabs.iter().position(|tab| tab.id == peer) {
-                        self.data.active = active;
-                    }
-                }
-                self.data
-                    .tab_groups
-                    .organize(&mut self.data.tabs, &mut self.data.active);
-                note_diagnostic(diagnostics::Event::TabClosed);
-                self.show_active();
-                self.persist();
+                self.smart_close_request(index, tab_id);
+            }
+            UiCommand::WindowCloseDecision {
+                window,
+                serial,
+                close,
+            } => self.window_close_decision(&window, &serial, close),
+            UiCommand::SmartCloseDecision {
+                window,
+                serial,
+                close,
+            } => {
+                self.smart_close_decision(&window, &serial, close);
             }
             UiCommand::ToggleBookmark => {
                 if self.private_mode {
@@ -4274,6 +4462,12 @@ impl Browser {
                 }
             }
             UiCommand::AppearancePanel { open, name } => {
+                if open != self.appearance_open
+                    || (open && name.as_deref() != self.panel.as_deref())
+                {
+                    self.cancel_checkpoint_refresh();
+                    self.smart_close_dismiss();
+                }
                 if name.as_deref() == Some("vpn") {
                     let _ = self
                         .toolbar
@@ -4300,6 +4494,8 @@ impl Browser {
                 }
                 self.resize();
                 self.sync_manager();
+                self.sync_work_center();
+                self.sync_page_evidence();
             }
             UiCommand::SetAppearance {
                 design,
@@ -4483,6 +4679,10 @@ impl Browser {
     }
 
     fn invalidate_history_runtime(&mut self) {
+        #[cfg(windows)]
+        self.link_origin.boundary();
+        #[cfg(windows)]
+        self.heading_boundary();
         #[cfg(windows)]
         for page in self.pages.values() {
             page.history
@@ -5129,7 +5329,7 @@ fn render_library(
     };
     let template = literust_browser::i18n::template(LIBRARY, language);
     let template = if kind == HISTORY {
-        history_page::enhance(&template, language, token)
+        history_page::enhance(&template, language, token, data.history_view_mode)
     } else {
         template
     };
@@ -5260,6 +5460,7 @@ fn main() {
                 "office" => office_self_test::run(),
                 "history-tree" => history_tree_self_test::run(),
                 "history-cross-window" => run(),
+                "navigation-workflows" => navigation_workflow_test::run(),
                 "office-browser" => office_browser_self_test::run(),
                 "office-pdf-reader" => office_pdf_reader_self_test::run(),
                 "office-dialog-files" => office_dialog_self_test::files(),
@@ -5335,6 +5536,15 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    run_browser(
+        #[cfg(windows)]
+        None,
+    )
+}
+
+fn run_browser(
+    #[cfg(windows)] mut workflow: Option<navigation_workflow_test::Driver>,
+) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let mut cross_test = history_cross_window_self_test::Fixture::from_args()?;
     let base = app_root();
@@ -5547,6 +5757,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     event_loop.run(move |event, target, control_flow| {
         let now = std::time::Instant::now();
+        #[cfg(windows)]
+        let workflow_tick = workflow.is_some() && matches!(&event, Event::MainEventsCleared);
+        #[cfg(windows)]
+        if let (Some(driver), Event::UserEvent(WindowMessage::Browser {window,event})) = (workflow.as_mut(), &event) {
+            if *window == windows[0].window.id() { driver.observe(event); }
+        }
         let mut handled = None;
         let mut refresh = false;
         let mut history_cleared = false;
@@ -5604,6 +5820,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(browser) = windows.iter_mut().find(|browser| browser.window.id() == window_id) {
                     match event {
                         WindowEvent::Focused(true) => {
+                            browser.sync_work_reminders();
+                            #[cfg(windows)]
+                            browser.sync_lineage();
                             focused = window_id;
                             if browser.ready && browser.window.is_focused() {
                                 if browser.appearance_open {
@@ -5616,10 +5835,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                             browser.resize();
+                            #[cfg(windows)]
+                            browser.sync_toolbar();
                             placement_save_at = Some(now + std::time::Duration::from_millis(250));
                         }
                         WindowEvent::Moved(_) => placement_save_at = Some(now + std::time::Duration::from_millis(250)),
-                        WindowEvent::CloseRequested => browser.close_requested = true,
+                        WindowEvent::Focused(false) => {
+                            browser.sync_work_reminders();
+                            #[cfg(windows)]
+                            if !windows_platform::is_foreground_window(&browser.window) {
+                                browser.sync_lineage();
+                                browser.heading_invalidate();
+                            }
+                            if !browser.smart_close_foreground() {
+                                browser.cancel_checkpoint_refresh();
+                                browser.smart_close_dismiss();
+                            }
+                        }
+                        WindowEvent::CloseRequested => browser.window_close_request(),
                         _ => {}
                     }
                 }
@@ -5700,11 +5933,55 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        if let Some(index) = handled {
+            history_mode_host::process(&mut windows, index, focused, &pending_sessions, &pending_clear, data_file.as_deref());
+        }
+        for browser in windows.iter_mut() {
+            browser.expire_checkpoint_refresh();
+            browser.invalidate_page_evidence();
+        }
+        let mut changed = false;
+        for index in 0..windows.len() {
+            page_evidence_host::process_pending(&mut windows, index, &pending_sessions, &pending_clear, data_file.as_deref());
+            // An explicit checkpoint can be waiting on WebView callbacks;
+            // poll all owners on native/session changes and on its deadline.
+            navigation_work_ui::process_pending(&mut windows,index,&pending_sessions,&pending_clear,data_file.as_deref());
+        }
+        if let Some(index) = handled {
+            if let Some((session,checkpoint_id))=navigation_work_ui::take_restore(&mut windows[index]) {
+                if windows.len()+pending_sessions.len()<window_session::MAX_WINDOWS {
+                    let source=&windows[index];
+                    let data=next_window_data(source.data.profile.clone(),session);
+                    let lens=window_options(source,&options);
+                    match create_browser(target,&proxy,data,lens,Some(source)) {
+                        Ok(mut browser)=> {
+                            browser.bind_restored_layout(checkpoint_id);
+                            browser.account_prompt_checked=true;
+                            focused=browser.window.id();
+                            windows.push(browser);
+                            changed=true;
+                        }
+                        Err(_)=>windows[index].notice(windows[index].ui_language.pick(
+                            "Не удалось восстановить отдельное окно.","Could not restore a separate window.")),
+                    }
+                } else {
+                    windows[index].notice_localized("Достигнут предел открытых окон.");
+                }
+            }
+        }
         if refresh {
             windows.iter().for_each(Browser::sync_toolbar);
         }
 
         for browser in windows.iter_mut().filter(|browser| browser.close_requested) {
+            // Recheck immediately before the original native preflight, including
+            // when returning from an asynchronous Office editor freeze.
+            if browser.window_close_admitted().is_none() {
+                browser.close_requested=false;
+                browser.window_close_dismiss();
+                let _=browser.toolbar.evaluate_script("window.officeUnfreeze?.();");
+                continue;
+            }
             if browser.office.blocked() {
                 browser.close_requested=false;
                 browser.notice(browser.ui_language.pick("Сохраните или отмените правки в офисном центре перед закрытием.", "Save or discard Office edits before closing."));
@@ -5722,7 +5999,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        let mut changed = false;
         if let Some(index) = windows.iter().position(|browser| browser.close_requested) {
             changed = true;
             if windows.len() > 1 {
@@ -5884,6 +6160,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for browser in &mut windows {
             browser.animate_drawer();
             browser.poll_release(now);
+            browser.poll_smart_close(now);
+            if browser.reminder_deadline().is_some_and(|deadline| deadline <= now) {
+                browser.sync_work_reminders();
+                if browser.panel.as_deref()==Some("work-center") {browser.sync_work_center();}
+            }
+            browser.window_close_poll(now);
         }
         #[cfg(windows)]
         if let Some(test) = cross_test.as_mut() {
@@ -5897,13 +6179,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             *control_flow = ControlFlow::WaitUntil(now + std::time::Duration::from_millis(25));
             return;
         }
+        let work_due_at=windows.iter().filter_map(Browser::reminder_deadline).min();
         let animation_at = windows.iter().any(|browser| browser.dock_animation.is_some())
             .then(|| now + std::time::Duration::from_millis(16));
         let vpn_at = vpn_port.is_some().then(|| now + std::time::Duration::from_secs(2));
         let note_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let release_at = windows.iter().filter_map(Browser::release_deadline).min();
-        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at].into_iter().flatten().min()
+        let smart_close_at = windows.iter().flat_map(|b|[b.smart_close_deadline(),b.window_close_deadline()]).flatten().min();
+        let checkpoint_at=windows.iter().flat_map(|b|[b.checkpoint_capture_deadline(),b.checkpoint_refresh_deadline()]).flatten().min();
+        let evidence_at = windows.iter().filter_map(Browser::evidence_deadline).min();
+        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at, smart_close_at, checkpoint_at, evidence_at, work_due_at].into_iter().flatten().min()
             .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        // Self-test steps only exercise owned controls; normal dispatch, durable writes,
+        // checkpoint window creation, focus checks and WebView callbacks above are unmodified.
+        #[cfg(windows)]
+        if let Some(driver) = workflow.as_mut() {
+            if workflow_tick && driver.tick(&windows) {
+                *control_flow=ControlFlow::Exit;
+            } else {
+                let next=now+std::time::Duration::from_millis(25);
+                if matches!(*control_flow,ControlFlow::Wait) || matches!(*control_flow,ControlFlow::WaitUntil(old) if old>next) {
+                    *control_flow=ControlFlow::WaitUntil(next);
+                }
+            }
+        }
     });
 }
 
@@ -6038,6 +6337,39 @@ fn create_browser_with_fixture_toolbar(
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             if request.uri() == "about:blank" && request.body().len() <= 2_100_000 {
+                #[cfg(windows)]
+                {
+                    if request.body().len() <= 2048 {
+                        if let Ok(link_origin_native::ToolbarCommand::ConfirmLinkGroup {
+                            preview,
+                            title,
+                            color,
+                        }) = serde_json::from_str(request.body())
+                        {
+                            let _ = toolbar_proxy.send_event(AppEvent::ConfirmLinkGroup {
+                                preview,
+                                title,
+                                color,
+                            });
+                            return;
+                        }
+                    }
+                    #[derive(Deserialize)]
+                    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+                    enum HeadingWire {
+                        HeadingSync {
+                            operation: literust_browser::split_heading_host::Command,
+                        },
+                    }
+                    if request.body().len() <= 512 {
+                        if let Ok(HeadingWire::HeadingSync { operation }) =
+                            serde_json::from_str(request.body())
+                        {
+                            let _ = toolbar_proxy.send_event(AppEvent::HeadingCommand(operation));
+                            return;
+                        }
+                    }
+                }
                 if let Ok(command) = serde_json::from_str::<UiCommand>(request.body()) {
                     if matches!(command, UiCommand::Ready) {
                         startup_log("Main toolbar IPC ready");
@@ -6049,6 +6381,35 @@ fn create_browser_with_fixture_toolbar(
     let toolbar_html = security::control_document(&literust_browser::i18n::template(
         &TOOLBAR
             .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
+            .replace(
+                "/* PAGE_EVIDENCE_CSS */",
+                include_str!("../ui/page-evidence-panel.css"),
+            )
+            .replace(
+                "/* PAGE_EVIDENCE_SCRIPT */",
+                include_str!("../ui/page-evidence-panel.js"),
+            )
+            .replace(
+                "/* HEADING_CONTROL_SCRIPT */ null",
+                include_str!("../ui/split-heading-control.js"),
+            )
+            .replace(
+                "/* WORK_REMINDERS_SCRIPT */",
+                include_str!("../ui/work-reminders.js"),
+            )
+            .replace("/* WORK_ITEMS_CSS */", include_str!("../ui/work-items.css"))
+            .replace(
+                "/* CHECKPOINT_CSS */",
+                include_str!("../ui/task-checkpoint.css"),
+            )
+            .replace(
+                "/* WORK_ITEMS_SCRIPT */",
+                include_str!("../ui/work-items.js"),
+            )
+            .replace(
+                "/* CHECKPOINT_SCRIPT */",
+                include_str!("../ui/task-checkpoint.js"),
+            )
             .replace(
                 "/* OFFICE_EDITOR_CSS */",
                 include_str!("../ui/office-editor.css"),
@@ -6188,6 +6549,9 @@ fn create_browser_with_fixture_toolbar(
         #[cfg(windows)]
         options.downloads,
     );
+    if let Some(peer) = sibling {
+        browser.work_reminders.session = peer.work_reminders.session.clone();
+    }
     #[cfg(windows)]
     {
         windows_platform::install_shortcuts(
@@ -6242,16 +6606,31 @@ fn dispatch_window_browser_event<'a>(
 fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
     match event {
         #[cfg(windows)]
+        AppEvent::NativeLinkSelected(request) => browser.open_link_selected(request),
+        #[cfg(windows)]
+        AppEvent::ConfirmLinkGroup {
+            preview,
+            title,
+            color,
+        } => browser.confirm_link_group(preview, title, color),
+        #[cfg(windows)]
+        AppEvent::HeadingCommand(command) => browser.heading_command(command),
+        #[cfg(windows)]
+        AppEvent::HeadingReply(reply) => browser.heading_reply(reply),
+        #[cfg(windows)]
+        AppEvent::HeadingTimeout(ticket) => browser.heading_timeout(ticket),
+        #[cfg(windows)]
         AppEvent::ExternalUrl(url) => browser.new_tab(Some(&url)),
         #[cfg(windows)]
         AppEvent::OfficePdfReaderStatus { id, status } => browser.office_reader_status(id, status),
         #[cfg(windows)]
         AppEvent::OfficePdfReaderTimeout { id } => browser.office_reader_timeout(id),
         AppEvent::OfficeCloseChecked {
+            window_review,
             session,
             tab,
             allowed,
-        } => browser.office_close_checked(session, tab, allowed),
+        } => browser.office_close_checked(session, tab, window_review, allowed),
         AppEvent::InitializePages => {
             if std::mem::take(&mut browser.initial_page_pending) {
                 if browser.pages.is_empty() {
@@ -6300,6 +6679,11 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
+        AppEvent::PageEvidenceCdp {
+            nonce,
+            stage,
+            response,
+        } => browser.page_evidence_cdp(nonce, stage, response),
         AppEvent::OfficeSelectionCaptured {
             request,
             document,
@@ -6317,6 +6701,18 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 browser.translation_preview(text.as_deref(), Some(document));
                 browser.translation_selection = text.map(|text| (document, text));
             }
+        }
+        AppEvent::WindowCloseReading {
+            serial,
+            site,
+            reading,
+        } => browser.window_close_reading(serial, site, reading),
+        AppEvent::SmartCloseAssessed { ticket, form } => browser.smart_close_assessed(ticket, form),
+        AppEvent::CheckpointRefreshAssessed { request, clean } => {
+            browser.finish_checkpoint_refresh(request, clean)
+        }
+        AppEvent::CheckpointScroll { ticket, position } => {
+            browser.checkpoint_scroll_result(ticket, position)
         }
         AppEvent::ReleaseAssessed { request, position } => {
             browser.apply_release_result(request, position)
@@ -6448,6 +6844,7 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
+        AppEvent::HistoryMode(request) => browser.history_mode_request = Some(request),
         AppEvent::HistoryVisit {
             tab_id,
             generation,

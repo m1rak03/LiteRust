@@ -1,0 +1,29 @@
+/* Scoped to the checkpoint component; follows the browser's existing theme. */
+.lr-task-checkpoint{display:grid;gap:.8rem;min-width:0;max-width:58rem;color:var(--text,#e8f1ee);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+.lr-task-checkpoint,.lr-task-checkpoint *{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+.lr-task-checkpoint :is(h2,h3,h4,p,ol){margin:0}
+.lr-task-checkpoint h2{font-size:1.23rem}.lr-task-checkpoint h3{font-size:1.08rem}.lr-task-checkpoint h4{font-size:1rem}
+.lr-task-checkpoint .ck-muted,.lr-task-checkpoint small{color:var(--muted,#b9c9c2)}
+.lr-task-checkpoint .ck-form,.lr-task-checkpoint .ck-rows,.lr-task-checkpoint .ck-card,.lr-task-checkpoint .ck-tab,.lr-task-checkpoint label{display:grid;gap:.4rem}
+.lr-task-checkpoint :is(input,textarea,button){max-width:100%;border:1px solid var(--line,#50665c);border-radius:.5rem;background:var(--bg,#192821);color:inherit;font:inherit}
+.lr-task-checkpoint :is(input,textarea){width:100%;padding:.5rem .65rem;white-space:pre-wrap}
+.lr-task-checkpoint textarea{resize:vertical}.lr-task-checkpoint button,.lr-task-checkpoint summary{cursor:pointer}
+.lr-task-checkpoint button{min-height:34px;padding:.3rem .65rem;white-space:normal;justify-self:start}
+.lr-task-checkpoint .ck-primary{background:var(--accent,#b9ddca);color:var(--accent-ink,#14261c);font-weight:650}
+.lr-task-checkpoint button:disabled{opacity:.52;cursor:default}
+.lr-task-checkpoint :is(button,summary,input,textarea):focus-visible{outline:2px solid var(--accent,#9ee4be);outline-offset:2px}
+.lr-task-checkpoint .ck-card,.lr-task-checkpoint .ck-preview,.lr-task-checkpoint .ck-confirm,.lr-task-checkpoint .ck-notice{border:1px solid var(--line,#50665c);border-radius:.65rem;padding:.7rem}
+.lr-task-checkpoint .ck-preview ol,.lr-task-checkpoint .ck-card ol{padding-inline-start:1.45rem;margin:.35rem 0}
+.lr-task-checkpoint .ck-tab{display:list-item;padding:.3rem 0}.lr-task-checkpoint .ck-tab>*{display:block}
+.lr-task-checkpoint .ck-address{direction:ltr;unicode-bidi:isolate;color:var(--muted,#b9c9c2)}
+.lr-task-checkpoint .ck-warning{color:var(--text,#e8f1ee)}.lr-task-checkpoint .ck-warning::before{content:"• "}
+.lr-task-checkpoint .ck-actions,.lr-task-checkpoint .ck-head{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
+.lr-task-checkpoint .ck-head{justify-content:space-between}.lr-task-checkpoint .ck-head>div{flex:1 1 12rem}
+.lr-task-checkpoint .ck-confirm{border-inline-start:3px solid var(--accent,#b9ddca);display:grid;gap:.45rem}
+.lr-task-checkpoint .ck-status{min-height:1.4em}.lr-task-checkpoint .ck-note p{white-space:pre-wrap;unicode-bidi:plaintext}
+@media(max-width:400px){.lr-task-checkpoint{gap:.6rem}.lr-task-checkpoint .ck-card{padding:.55rem}}
+
+#checkpoint-return-chip[hidden],#checkpoint-return-card[hidden]{display:none!important}
+#checkpoint-return-card{margin:0 0 14px;padding:12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+#checkpoint-return-card :is(h3,p){margin:0 0 .45em}
+#checkpoint-return-card p{white-space:pre-wrap}

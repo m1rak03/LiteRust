@@ -6,6 +6,14 @@
       if (event.isTrusted) edited = true;
     }, { capture: true, passive: true });
   }
+  // Smart Close reuses the marker, never the release probe below (it compares
+  // control values). No observed event is not proof of a clean form: other
+  // frames, scripts or editors can hold state a top-level listener cannot see.
+  Object.defineProperty(window, '__liteRustCloseActivity', {
+    value: () => edited ? 'edited' : 'unknown',
+    configurable: false,
+    writable: false
+  });
   Object.defineProperty(window, '__liteRustReleasePosition', {
     value() {
       // Cross-origin documents and shadow components can hide their state.

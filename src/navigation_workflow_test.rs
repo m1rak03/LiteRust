@@ -1,0 +1,998 @@
+//! Owned Windows/WebView2 acceptance driver. The normal application event loop
+//! executes every mutation, callback, save and separate-window restore.
+//! No remote debugging listener, injected IPC, OS-wide input or existing profile.
+use super::{AppEvent, Browser, UiCommand};
+use literust_browser::{
+    page_evidence::Kind,
+    protected_data,
+    smart_close::Form,
+    storage::{BrowserData, Language, Tab, NEW_TAB},
+    work_items::WorkData,
+};
+use serde_json::{json, Value};
+use std::{
+    cell::Cell,
+    env, fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+use windows::core::HSTRING;
+use wry::{WebView, WebViewExtWindows};
+
+fn fixture_enabled(v: &WebView) -> Result<bool> {
+    use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::IsWindowEnabled};
+    let mut child = HWND::default();
+    unsafe {
+        v.controller().ParentWindow(&mut child)?;
+        Ok(IsWindowEnabled(child).as_bool())
+    }
+}
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const WHY: &str = "Native checkpoint";
+const NOTE: &str = "Only local notes";
+const WORD: &str = "Bluejayquartz";
+const DRAFT: &str = "Owned unsaved fixture";
+const LIMIT: u64 = 1024 * 1024;
+fn seed(phase: &str, url: &str) -> BrowserData {
+    let mut data = BrowserData {
+        profile: Rc::new(literust_browser::storage::ProfileData {
+            account_prompt_seen: true,
+            browser_settings: literust_browser::storage::BrowserSettings {
+                language: Language::En,
+                background_links: phase == "evidence",
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    match phase {
+        "smart" => {
+            data.tabs.push(Tab::web(url));
+            data.active = 1;
+        }
+        "checkpoint" | "evidence" => data.tabs = vec![Tab::web(url)],
+        _ => (),
+    }
+    data.clean()
+}
+fn opened(bytes: &[u8]) -> Result<BrowserData> {
+    if bytes.is_empty() || bytes.len() >= LIMIT as usize || !bytes.starts_with(b"LiteRustDPAPI1\0")
+    {
+        return Err("Expected bounded Windows-protected primary".into());
+    }
+    Ok(serde_json::from_slice(&protected_data::open(bytes)?)?)
+}
+fn primary(path: &Path) -> Result<BrowserData> {
+    if fs::symlink_metadata(path)?.len() >= LIMIT {
+        return Err("Unexpected fixture size".into());
+    }
+    opened(&fs::read(path)?)
+}
+fn check_work(data: &BrowserData, title: &str) -> Result<()> {
+    let [item] = data.work_items.entries() else {
+        return Err("Expected exactly one work item".into());
+    };
+    if serde_json::to_value(&data.work_items)?["high_water"] != 1
+        || item.id != 1
+        || item.revision != 1
+        || item.done
+        || !matches!(&item.data,WorkData::Task{title:t,checklist} if t==title && checklist.is_empty())
+    {
+        return Err("Work item identity, revision, state or literal changed".into());
+    }
+    Ok(())
+}
+fn safe_reopen(bytes: &[u8], title: &str) -> Result<()> {
+    let d = opened(bytes)?;
+    check_work(&d, title)?;
+    // Reject other profile features, remote URLs, windows, groups and changes
+    // to defaults before the ordinary startup loader sees the relayed bytes.
+    let mut expected = seed("work", "");
+    expected.work_items = d.work_items.clone();
+    expected.placement = d.placement;
+    let [t] = d.tabs.as_slice() else {
+        return Err("Unexpected startup tabs".into());
+    };
+    if t.url != NEW_TAB || t.id == 0 || !matches!(t.title.as_str(), "Новая вкладка" | "New tab")
+    {
+        return Err("Unexpected startup tab".into());
+    }
+    expected.tabs[0].id = t.id;
+    expected.tabs[0].title.clone_from(&t.title);
+    if serde_json::to_value(d)? != serde_json::to_value(expected)? {
+        return Err("Not the minimal synthetic work profile".into());
+    }
+    Ok(())
+}
+
+pub(super) fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args != ["--session-self-test", "navigation-workflows"]
+        || env::vars_os().any(|(k, _)| {
+            k.to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("WEBVIEW2_")
+        })
+    {
+        return Err("Unexpected native fixture arguments or WebView overrides".into());
+    }
+    let nonce = env::var("LITERUST_WF_NONCE")?;
+    let phase = env::var("LITERUST_WF_PHASE")?;
+    let port: u16 = env::var("LITERUST_WF_PORT")?.parse()?;
+    if nonce.len() != 32
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || port == 0
+        || !matches!(
+            phase.as_str(),
+            "work" | "reopen" | "smart" | "checkpoint" | "evidence"
+        )
+    {
+        return Err("Invalid workflow configuration".into());
+    }
+    let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing isolated profile root")?);
+    let parent = env::temp_dir().canonicalize()?;
+    let name = root
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("Invalid phase root")?;
+    if !root.is_absolute()
+        || !name.starts_with(&format!("literust-wf-{nonce}-{phase}-"))
+        || root.canonicalize()? != parent.join(name)
+        || root.read_dir()?.next().is_some()
+        || super::profile_root() != root.join("LiteRustBrowser")
+    {
+        return Err("Refusing to use anything except an empty owned temporary profile".into());
+    }
+    let url = format!(
+        "http://127.0.0.1:{port}/{nonce}/{}",
+        match phase.as_str() {
+            "smart" => "form",
+            "checkpoint" => "scroll",
+            "evidence" => "evidence",
+            _ => "unused",
+        }
+    );
+    let title = format!("Native task {nonce}");
+    let path = super::profile_root().join("browser-data.json");
+    fs::create_dir(super::profile_root())?;
+    if phase == "reopen" {
+        let mut bytes = Vec::new();
+        std::io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
+        safe_reopen(&bytes, &title)?;
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)?
+            .write_all(&bytes)?;
+    } else {
+        seed(&phase, &url).save(&path)?;
+    }
+    let log = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(root.join("workflow.log"))?;
+    let plan = plan(&phase, &title, &url);
+    super::run_browser(Some(Driver {
+        phase,
+        url,
+        title,
+        path,
+        log,
+        plan,
+        i: 0,
+        io: Io::default(),
+        seen: Vec::new(),
+        original: None,
+        sibling: None,
+        focus_requested: false,
+        start: Instant::now(),
+    }))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Surface {
+    Toolbar,
+    Page,
+    Restored,
+    RestoredToolbar,
+}
+#[derive(Clone, Copy, Debug)]
+enum Check {
+    Begin,
+    Work,
+    WindowGuard,
+    WindowKept,
+    SmartKept,
+    SmartClosed,
+    Checkpoint,
+    TwoWindows,
+    Preview,
+    Saved,
+    QuoteReturned,
+}
+#[derive(Clone)]
+enum Op {
+    Host(Check),
+    Tools,
+    Wait(Surface, String),
+    Click(Surface, &'static str, u8),
+    Type(Surface, &'static str, String),
+}
+type Step = (&'static str, Op);
+fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
+    use Surface::{Page as P, Restored as R, RestoredToolbar as RT, Toolbar as T};
+    let wait = |view, s: &str| Op::Wait(view, s.into());
+    let click = |view, s| Op::Click(view, s, 1);
+    let ty = |view, s, text: &str| Op::Type(view, s, text.into());
+    let mut p = vec![("owned foreground and initial model", Op::Host(Check::Begin))];
+    if matches!(phase, "work" | "reopen" | "checkpoint") {
+        if phase == "checkpoint" {
+            p.push(("set source scroll before any capture",wait(P,"document.querySelector('#long') && (scrollTo(0,519), scrollX===0 && scrollY===519)")));
+        }
+        p.extend([
+            ("open tools via owner UserEvent", Op::Tools),
+            ("click Work Center in Tools", click(T, "#tool-work-center")),
+        ]);
+    }
+    match phase{
+        "work"|"reopen"=>{
+            if phase=="work"{p.extend([
+                ("create task",click(T,"#work-items-root .wi-new:first-child")),
+                ("focus title",click(T,".wi-form input[type=text]")),
+                ("enter title using trusted input",ty(T,".wi-form input[type=text]",title)),
+                ("submit task",click(T,".wi-form button[type=submit]")),
+                ("await actual save acknowledgement",wait(T,"document.querySelector('.wi-status')?.textContent==='Saved.'")),
+            ]);}
+            p.push(("check exact persisted task in toolbar",Op::Wait(T,format!("document.querySelectorAll('.wi-card').length===1 && document.querySelector('.wi-card[data-work-id=\"1\"] h3')?.textContent==={}",json!(title)))));
+            p.push(("verify live model and sealed primary",Op::Host(Check::Work)));
+        }
+        "smart"=>{
+            let modal="document.querySelector('#smart-close-dialog')?.open && document.querySelector('#smart-close-title')?.textContent==='Fixture form' && document.querySelector('#smart-close-text')?.textContent==='Data was entered on this page. Close only this tab?' && document.activeElement?.id==='smart-close-keep'";
+            p.extend([
+                ("focus synthetic form",click(P,"#draft")),
+                ("type into real form",ty(P,"#draft",DRAFT)),
+                ("request ordinary window close using its toolbar X",click(T,"#window-close")),
+                ("verify current window inventory without title or field text",wait(T,"document.querySelector('#smart-close-dialog[data-window-review]')?.open && document.querySelector('#smart-close-text').textContent==='Tab 2: edits observed' && document.activeElement?.id==='smart-close-keep'")),
+                ("verify owned page/dock input paused, toolbar usable",Op::Host(Check::WindowGuard)),
+                ("keep current window",click(T,"#smart-close-keep")),
+                ("keep same window, both original tabs and original controller",Op::Host(Check::WindowKept)),
+                ("verify original draft after window Keep",Op::Wait(P,format!("document.querySelector('#draft')?.value==={}",json!(DRAFT)))),
+                ("close edited tab",click(T,"#tabs .tab.active .tab-close")),
+                ("require edited warning and default Keep",wait(T,modal)),
+                ("click Keep",click(T,"#smart-close-keep")),
+                ("verify untouched tab and edited document identity",Op::Host(Check::SmartKept)),
+                ("verify draft retained",Op::Wait(P,format!("document.querySelector('#draft')?.value==={}",json!(DRAFT)))),
+                ("close edited tab again",click(T,"#tabs .tab.active .tab-close")),
+                ("require second edited warning",wait(T,modal)),
+                ("confirm close",click(T,"#smart-close-confirm")),
+                ("verify only target closed in live and saved session",Op::Host(Check::SmartClosed))
+            ]);
+        }
+        "checkpoint"=>p.extend([
+            ("switch to checkpoints",click(T,"#checkpoint-view")),
+            ("focus checkpoint reason",click(T,".ck-form input")),
+            ("type reason",ty(T,".ck-form input",WHY)),
+            ("focus separate notes",click(T,".ck-form textarea")),
+            ("type notes",ty(T,".ck-form textarea",NOTE)),
+            ("explicitly save checkpoint",click(T,"[data-ck-focus=save]")),
+            ("await actual checkpoint acknowledgement",wait(T,"document.querySelector('.ck-status')?.textContent==='Checkpoint saved.'")),
+            ("verify exact native capture and durable snapshot",Op::Host(Check::Checkpoint)),
+            ("close Work Center",click(T,"#work-center .close-panel")),
+            ("change visible source position after save",wait(P,"document.visibilityState==='visible' && document.querySelector('#long') && (scrollTo(0,147),scrollY===147)")),
+            ("reopen tools via owner UserEvent",Op::Tools),
+            ("reopen Work Center",click(T,"#tool-work-center")),
+            ("show saved checkpoints again",click(T,"#checkpoint-view")),
+            ("open saved detail",click(T,"[data-ck-focus=detail-1]")),
+            ("verify rendered position and notes",wait(T,"document.querySelector('.ck-note p')?.textContent==='Only local notes' && document.querySelector('.ck-card .ck-tab .ck-muted')?.textContent?.includes('0, 519')")),
+            ("request separate restore",click(T,"[data-ck-focus=restore-1]")),
+            ("confirm separate restore",click(T,"[data-ck-focus=confirm-1]")),
+            ("require new owner-created window, original preserved",Op::Host(Check::TwoWindows)),
+            ("verify restored actual DOM scroll (read only)",wait(R,"document.querySelector('#long') && scrollX===0 && scrollY===519")),
+            ("verify original actual DOM scroll stayed independent",wait(P,"document.querySelector('#long') && scrollX===0 && scrollY===147")),
+            ("original tab has no restored context",wait(T,"document.querySelector('#checkpoint-return-chip')?.hidden===true && !document.querySelector('#checkpoint-return-card')?.textContent")),
+            ("open return context in restored toolbar",click(RT,"#checkpoint-return-chip")),
+            ("read reason, notes and unknown freshness",wait(RT,"document.querySelector('#checkpoint-return-card strong')?.textContent==='Native checkpoint' && document.querySelector('#checkpoint-return-card')?.textContent.includes('Only local notes') && document.querySelector('#checkpoint-return-card')?.textContent.includes('freshness is unknown')")),
+            ("capture eligible restored controller identity",wait(RT,"state.checkpoint_return?.refreshable && (window.fixtureCheckpointKey=state.checkpoint_return.key)")),
+            ("explicitly reload only the restored page",click(RT,"#checkpoint-return-card button")),
+            ("await a new committed restored controller identity",wait(RT,"state.checkpoint_return?.refreshable && state.checkpoint_return.key!==window.fixtureCheckpointKey")),
+            ("read completed reload on restored page",wait(R,"performance.getEntriesByType('navigation')[0]?.type==='reload' && document.querySelector('#long')")),
+            ("original document and scroll unchanged after peer reload",wait(P,"performance.getEntriesByType('navigation')[0]?.type!=='reload' && scrollY===147")),
+
+        ]),
+        "evidence"=>p.extend([
+            ("select one literal using native double click",Op::Click(P,"#quotation",2)),
+            ("verify actual native selection",wait(P,"window.getSelection()?.toString()==='Bluejayquartz'")),
+            ("request selected quote through toolbar",click(T,"#page-evidence-quick[data-evidence-operation=quote]")),
+            ("verify exact preview source and text",Op::Wait(T,format!("document.querySelector('[data-evidence=preview-source]')?.textContent==={} && document.querySelector('[data-evidence=preview-text]')?.textContent==={}",json!(url),json!(WORD)))),
+            ("verify nothing saved before confirmation",Op::Host(Check::Preview)),
+            ("confirm quote",click(T,"[data-evidence=save-preview]")),
+            ("verify exact rendered saved quote",Op::Wait(T,format!("document.querySelector('[data-evidence=notice]')?.textContent==='Saved.' && document.querySelector('#page-evidence-root article pre')?.textContent==={} && document.querySelector('#page-evidence-root article pre+pre')?.textContent==={}",json!(url),json!(WORD)))),
+            ("verify quote in live store and protected primary",Op::Host(Check::Saved)),
+            ("open saved quote in a new active tab",click(T,"[data-evidence=reopen-quote]")),
+            ("wait for confirmed exact quote, not a candidate",wait(T,"document.querySelector('[data-evidence=notice]')?.textContent==='Quote located.'")),
+            ("verify the actual reloaded quote entered the viewport",wait(P,"scrollY>200 && document.querySelector('#quotation')?.getBoundingClientRect().top>=0 && document.querySelector('#quotation').getBoundingClientRect().bottom<=innerHeight")),
+            ("verify new native owner and one explicit locate",Op::Host(Check::QuoteReturned))
+        ]),
+        _=>unreachable!(),
+    }
+    p
+}
+
+type Stamp = (u64, u64, u64, u64);
+fn stamp(b: &Browser) -> Option<Stamp> {
+    let id = b.active_id();
+    let p = b.pages.get(&id)?;
+    Some((
+        b.print_window_instance,
+        id,
+        p.generation,
+        p.navigation_serial.get(),
+    ))
+}
+fn surface<'a>(
+    windows: &'a [Browser],
+    which: Surface,
+    url: &str,
+) -> Option<(&'a Browser, &'a WebView, Stamp)> {
+    let b = windows.get(
+        if matches!(which, Surface::Restored | Surface::RestoredToolbar) {
+            1
+        } else {
+            0
+        },
+    )?;
+    if !b.ready || b.initial_page_pending {
+        return None;
+    }
+    if matches!(which, Surface::Toolbar | Surface::RestoredToolbar) {
+        return Some((b, &b.toolbar, (b.print_window_instance, 0, 0, 0)));
+    }
+    let p = b.pages.get(&b.active_id())?;
+    if p.loading
+        || p.workspace != b.workspace_id()
+        || b.current_url() != url
+        || p.view.url().ok()? != url
+    {
+        return None;
+    }
+    Some((b, &p.view, stamp(b)?))
+}
+
+type Reply = Arc<Mutex<Option<String>>>;
+#[derive(Default)]
+struct Io {
+    owner: Option<Stamp>,
+    eval: Option<Reply>,
+    sent: Option<Rc<Cell<Option<bool>>>>,
+    pos: Option<[f64; 2]>,
+    n: u8,
+}
+impl Io {
+    fn bind(&mut self, s: Stamp) -> Result<()> {
+        if self.owner.replace(s).is_some_and(|old| old != s) {
+            return Err("Controller or navigation changed during UI operation".into());
+        }
+        Ok(())
+    }
+    fn evaluate(&mut self, v: &WebView, script: &str) -> Result<Option<Value>> {
+        if let Some(cell) = &self.eval {
+            let value = cell.lock().map_err(|_| "Invalid callback")?.take();
+            if let Some(raw) = value {
+                self.eval = None;
+                return Ok(Some(serde_json::from_str(&raw)?));
+            }
+            return Ok(None);
+        }
+        let cell = Arc::new(Mutex::new(None));
+        let done = cell.clone();
+        v.evaluate_script_with_callback(script, move |raw| {
+            if let Ok(mut v) = done.lock() {
+                *v = Some(raw)
+            }
+        })?;
+        self.eval = Some(cell);
+        Ok(None)
+    }
+    fn send(&mut self, v: &WebView, method: &str, args: Value) -> Result<()> {
+        let cell = Rc::new(Cell::new(None));
+        let output = cell.clone();
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |ok, _| {
+            output.set(Some(ok.is_ok()));
+            Ok(())
+        }));
+        unsafe {
+            v.webview().CallDevToolsProtocolMethod(
+                &HSTRING::from(method),
+                &HSTRING::from(args.to_string()),
+                &done,
+            )?;
+        }
+        self.sent = Some(cell);
+        Ok(())
+    }
+    fn completed(&mut self) -> Result<bool> {
+        let Some(state) = self.sent.as_ref().and_then(|s| s.take()) else {
+            return Ok(false);
+        };
+        self.sent = None;
+        if !state {
+            return Err("Owned controller rejected native input".into());
+        }
+        self.n += 1;
+        Ok(true)
+    }
+    fn input(
+        &mut self,
+        b: &Browser,
+        v: &WebView,
+        which: Surface,
+        expected: &str,
+        sel: &str,
+        action: Input<'_>,
+    ) -> Result<bool> {
+        let clicks = match action {
+            Input::Click(c) => c * 2,
+            Input::Text(_) => 1,
+        };
+        if self.sent.is_some() {
+            if !self.completed()? {
+                return Ok(false);
+            }
+            if self.n == clicks {
+                return Ok(true);
+            }
+        }
+        if !b.smart_close_foreground() {
+            return Err("Lost owned foreground before native input; stopped".into());
+        }
+        // Verify hit target on every dispatch, including release, and never send to
+        // a newly positioned target at the previous pointer coordinates.
+        let guard = if matches!(which, Surface::Toolbar | Surface::RestoredToolbar) {
+            "true".to_owned()
+        } else {
+            format!("location.href==={}", json!(expected))
+        };
+        let js = format!(
+            r#"(()=>{{if(!({guard})||document.readyState!=='complete')return null;
+        const el=document.querySelector({sel});if(!el||el.disabled)return null;
+        {scroll}
+        const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+        if(!r.width||!r.height||x<0||y<0||x>=innerWidth||y>=innerHeight||!el.contains(document.elementFromPoint(x,y)))return null;
+        return [x,y,el===document.activeElement];}})()"#,
+            sel = json!(sel),
+            scroll = if self.n == 0 {
+                "el.scrollIntoView({block:'nearest',inline:'nearest'});"
+            } else {
+                ""
+            }
+        );
+        let Some(raw) = self.evaluate(v, &js)? else {
+            return Ok(false);
+        };
+        if raw.is_null() {
+            if self.n > 0 {
+                return Err("Hit target invalidated during pointer sequence".into());
+            }
+            return Ok(false);
+        }
+        let (x, y, focused): (f64, f64, bool) = serde_json::from_value(raw)?;
+        if !x.is_finite() || !y.is_finite() {
+            return Err("Invalid hit target coordinates".into());
+        }
+        match action {
+            Input::Text(text) => {
+                if !focused {
+                    return Err("Text input field does not have focus".into());
+                }
+                self.send(v, "Input.insertText", json!({"text":text}))?;
+            }
+            Input::Click(_) => {
+                if self
+                    .pos
+                    .replace([x, y])
+                    .is_some_and(|p| (p[0] - x).abs() > 0.5 || (p[1] - y).abs() > 0.5)
+                {
+                    return Err("Pointer target moved during click".into());
+                }
+                let down = self.n.is_multiple_of(2);
+                self.send(v,"Input.dispatchMouseEvent",json!({"type":if down{"mousePressed"}else{"mouseReleased"},"x":x,"y":y,"button":"left","buttons":if down{1}else{0},"clickCount":self.n/2+1}))?;
+            }
+        }
+        Ok(false)
+    }
+}
+enum Input<'a> {
+    Click(u8),
+    Text(&'a str),
+}
+pub(super) struct Driver {
+    phase: String,
+    url: String,
+    title: String,
+    path: PathBuf,
+    log: fs::File,
+    plan: Vec<Step>,
+    i: usize,
+    io: Io,
+    seen: Vec<&'static str>,
+    original: Option<Stamp>,
+    sibling: Option<u64>,
+    focus_requested: bool,
+    start: Instant,
+}
+impl Driver {
+    pub(super) fn observe(&mut self, e: &AppEvent) {
+        use super::page_evidence_host::{Command, Operation, Stage};
+        use AppEvent::Ui;
+        let name = match e {
+            Ui(UiCommand::WorkItemsMutate { .. }) => "work mutation",
+            Ui(UiCommand::CheckpointMutate { .. }) => "checkpoint mutation",
+            AppEvent::CheckpointScroll { ticket, position } => {
+                if *position == Some([0, 519])
+                    && self.original
+                        == Some((
+                            ticket.window,
+                            ticket.tab,
+                            ticket.generation,
+                            ticket.navigation,
+                        ))
+                    && ticket.workspace == 0
+                {
+                    "owned position"
+                } else {
+                    "unexpected position"
+                }
+            }
+            Ui(UiCommand::CheckpointRestore { .. }) => "restore",
+            AppEvent::SmartCloseAssessed {
+                form: Form::Edited, ..
+            } => "edited",
+            AppEvent::SmartCloseAssessed { .. } => "other assessment",
+            Ui(UiCommand::WindowClose) => "window request",
+            Ui(UiCommand::WindowCloseDecision { close: false, .. }) => "window kept",
+            Ui(UiCommand::SmartCloseDecision { close: false, .. }) => "keep",
+            Ui(UiCommand::SmartCloseDecision { close: true, .. }) => "close",
+            Ui(UiCommand::PageEvidence {
+                command:
+                    Command::Start {
+                        operation: Operation::Quote,
+                        ..
+                    },
+            }) => "quote start",
+            Ui(UiCommand::PageEvidence {
+                command: Command::ReopenQuote { .. },
+            }) => "explicit reopen quote",
+            AppEvent::PageEvidenceCdp {
+                stage: Stage::Locate,
+                ..
+            } => "exact locate",
+            AppEvent::PageEvidenceCdp {
+                stage: Stage::Tree, ..
+            } => "frame",
+            AppEvent::PageEvidenceCdp {
+                stage: Stage::World,
+                ..
+            } => "isolated world",
+            AppEvent::PageEvidenceCdp {
+                stage: Stage::Read, ..
+            } => "read evidence",
+            AppEvent::PageEvidenceCdp {
+                stage: Stage::Verify,
+                ..
+            } => "verify frame",
+            Ui(UiCommand::PageEvidence {
+                command: Command::Confirm { .. },
+            }) => "confirm quote",
+            _ => return,
+        };
+        self.seen.push(name);
+    }
+    fn require(&self, expected: &[&str]) -> Result<()> {
+        if self.seen != expected {
+            return Err(format!("Unexpected sequence of owner events: {:?}", self.seen).into());
+        }
+        Ok(())
+    }
+    fn host(&mut self, windows: &[Browser], check: Check) -> Result<bool> {
+        let [b, ..] = windows else {
+            return Err("No synthetic window".into());
+        };
+        match check {
+            Check::Begin => {
+                if windows.len() != 1 || b.private_mode {
+                    return Err("Unexpected initial window session".into());
+                }
+                if !b.ready || b.initial_page_pending {
+                    return Ok(false);
+                }
+                if !self.focus_requested {
+                    self.focus_requested = true;
+                    b.window.set_focus();
+                }
+                if !b.smart_close_foreground() {
+                    return Ok(false);
+                }
+                if matches!(self.phase.as_str(), "work" | "reopen") {
+                    if b.current_url() != NEW_TAB || b.data.tabs.len() != 1 {
+                        return Err("Unexpected work startup tab".into());
+                    }
+                    if self.phase == "reopen" {
+                        check_work(&b.data, &self.title)?
+                    } else if !b.data.work_items.is_pristine() {
+                        return Err("Unexpected initial work items".into());
+                    }
+                } else {
+                    let expected_title = match self.phase.as_str() {
+                        "smart" => "Fixture form",
+                        "evidence" => "Fixture evidence",
+                        _ => "Fixture scroll",
+                    };
+                    if surface(windows, Surface::Page, &self.url).is_none()
+                        || b.data.tabs[b.data.active].title != expected_title
+                        || (self.phase == "checkpoint"
+                            && !b.pages.get(&b.active_id()).is_some_and(|p| {
+                                p.history
+                                    .try_borrow()
+                                    .is_ok_and(|r| r.verified_scroll_source(&self.url))
+                            }))
+                    {
+                        return Ok(false);
+                    }
+                    self.original = stamp(b);
+                    if self.phase == "smart" {
+                        if b.data.tabs.len() != 2
+                            || b.data.tabs[0].url != NEW_TAB
+                            || b.data.active != 1
+                        {
+                            return Err("Wrong smart-close starting tabs".into());
+                        }
+                        self.sibling = Some(b.data.tabs[0].id);
+                    } else if b.data.tabs.len() != 1
+                        || !b.data.task_checkpoints.is_pristine()
+                        || !b.data.page_evidence.is_pristine()
+                    {
+                        return Err("Unexpected initial capture data".into());
+                    }
+                }
+            }
+            Check::Work => {
+                self.require(if self.phase == "reopen" {
+                    &[]
+                } else {
+                    &["work mutation"]
+                })?;
+                for d in [
+                    &b.data,
+                    &primary(&self.path)?,
+                    &BrowserData::load(&self.path)?,
+                ] {
+                    check_work(d, &self.title)?
+                }
+            }
+            Check::WindowGuard => {
+                self.require(&["window request"])?;
+                let page = &b
+                    .pages
+                    .get(&b.active_id())
+                    .ok_or("No active fixture page")?
+                    .view;
+                if fixture_enabled(page)?
+                    || fixture_enabled(&b.dock)?
+                    || !fixture_enabled(&b.toolbar)?
+                {
+                    return Err("Window review did not isolate owned input".into());
+                }
+            }
+            Check::WindowKept => {
+                if self.seen == ["window request"] {
+                    return Ok(false);
+                }
+                self.require(&["window request", "window kept"])?;
+                let page = &b
+                    .pages
+                    .get(&b.active_id())
+                    .ok_or("No active fixture page")?
+                    .view;
+                if !fixture_enabled(page)? || !fixture_enabled(&b.dock)? {
+                    return Err("Keep did not restore owned input".into());
+                }
+                if windows.len() != 1
+                    || b.data.tabs.len() != 2
+                    || stamp(b) != self.original
+                    || Some(b.data.tabs[0].id) != self.sibling
+                {
+                    return Err("Window Keep changed a tab or its document".into());
+                }
+            }
+            Check::SmartKept => {
+                if self.seen == ["window request", "window kept", "edited"] {
+                    return Ok(false);
+                }
+                self.require(&["window request", "window kept", "edited", "keep"])?;
+                if windows.len() != 1
+                    || b.data.tabs.len() != 2
+                    || stamp(b) != self.original
+                    || b.current_url() != self.url
+                    || Some(b.data.tabs[0].id) != self.sibling
+                {
+                    return Err("Keep lost an owned tab or changed the document".into());
+                }
+            }
+            Check::SmartClosed => {
+                if self.seen == ["window request", "window kept", "edited", "keep", "edited"] {
+                    return Ok(false);
+                }
+                self.require(&[
+                    "window request",
+                    "window kept",
+                    "edited",
+                    "keep",
+                    "edited",
+                    "close",
+                ])?;
+                if windows.len() != 1
+                    || b.pages
+                        .contains_key(&self.original.ok_or("Missing initial page")?.1)
+                {
+                    return Err("Edited target controller still exists or window changed".into());
+                }
+                for d in [&b.data, &primary(&self.path)?] {
+                    let [only] = d.tabs.as_slice() else {
+                        return Err("Close did not retain exactly the original sibling".into());
+                    };
+                    if d.active != 0
+                        || Some(only.id) != self.sibling
+                        || only.url != NEW_TAB
+                        || !d.additional_windows.is_empty()
+                    {
+                        return Err("Wrong surviving tab or window".into());
+                    }
+                }
+            }
+            Check::Checkpoint | Check::TwoWindows => {
+                if matches!(check, Check::TwoWindows) {
+                    if windows.len() == 1 {
+                        return Ok(false);
+                    }
+                    self.require(&["checkpoint mutation", "owned position", "restore"])?;
+                    let disk = primary(&self.path)?;
+                    let [extra] = disk.additional_windows.as_slice() else {
+                        return Err("Separate restored window not in primary".into());
+                    };
+                    if disk.tabs.len() != 1
+                        || disk.tabs[0].url != self.url
+                        || extra.tabs.len() != 1
+                        || extra.tabs[0].url != self.url
+                    {
+                        return Err("Primary changed original or restored window session".into());
+                    }
+                    let [a, c] = windows else {
+                        return Err("Restore opened the wrong number of windows".into());
+                    };
+                    if stamp(a) != self.original
+                        || a.current_url() != self.url
+                        || a.window.id() == c.window.id()
+                        || a.print_window_instance == c.print_window_instance
+                        || c.data.tabs.len() != 1
+                        || c.current_url() != self.url
+                    {
+                        return Err("Restore did not preserve separate owners".into());
+                    }
+                } else {
+                    self.require(&["checkpoint mutation", "owned position"])?;
+                }
+                for d in [&b.data, &primary(&self.path)?] {
+                    let [c] = d.task_checkpoints.entries() else {
+                        return Err("Expected exactly one durable checkpoint".into());
+                    };
+                    let [tab] = c.tabs.as_slice() else {
+                        return Err("Unexpected checkpoint tab count".into());
+                    };
+                    if c.id != 1
+                        || c.why != WHY
+                        || c.notes != NOTE
+                        || c.active != 0
+                        || c.saved_at == 0
+                        || tab.url != self.url
+                        || tab.scroll_position != Some([0, 519])
+                        || tab.address_shortened
+                    {
+                        return Err(
+                            "Checkpoint identity, literal or actual captured position changed"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            Check::QuoteReturned => {
+                self.require(&[
+                    "quote start",
+                    "frame",
+                    "isolated world",
+                    "read evidence",
+                    "verify frame",
+                    "confirm quote",
+                    "explicit reopen quote",
+                    "frame",
+                    "isolated world",
+                    "read evidence",
+                    "verify frame",
+                    "exact locate",
+                ])?;
+                let (window, old_tab, old_view, old_nav) =
+                    self.original.ok_or("Missing original quote source")?;
+                let (_, new_tab, new_view, _) = stamp(b).ok_or("Missing reopened quote source")?;
+                if windows.len() != 1
+                    || b.print_window_instance != window
+                    || b.data.tabs.len() != 2
+                    || new_tab == old_tab
+                    || new_view == old_view
+                    || !b.pages.get(&old_tab).is_some_and(|p| {
+                        p.generation == old_view && p.navigation_serial.get() == old_nav
+                    })
+                    || !b.pages[&new_tab]
+                        .history
+                        .borrow()
+                        .verified_first_quote_source(&self.url)
+                    || b.data.page_evidence.entries(0).count() != 1
+                {
+                    return Err(
+                        "Reopen reused a tab, changed the original, or lost native source identity"
+                            .into(),
+                    );
+                }
+            }
+            Check::Preview | Check::Saved => {
+                let mut expected = vec![
+                    "quote start",
+                    "frame",
+                    "isolated world",
+                    "read evidence",
+                    "verify frame",
+                ];
+                if matches!(check, Check::Saved) {
+                    expected.push("confirm quote")
+                }
+                self.require(&expected)?;
+                if stamp(b) != self.original {
+                    return Err("Evidence origin document changed".into());
+                }
+                for d in [&b.data, &primary(&self.path)?] {
+                    if matches!(check, Check::Preview) {
+                        if !d.page_evidence.is_pristine() {
+                            return Err("Evidence persisted before explicit consent".into());
+                        }
+                    } else {
+                        let rows: Vec<_> = d.page_evidence.entries(0).collect();
+                        let [entry] = rows.as_slice() else {
+                            return Err("Expected one quote".into());
+                        };
+                        if entry.id() != 1
+                            || entry.source() != self.url
+                            || entry.kind() != Kind::Quote
+                            || entry.literal() != WORD
+                            || entry.saved_at() == 0
+                        {
+                            return Err(
+                                "Saved evidence source, selection or identity changed".into()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+    fn advance(&mut self, w: &[Browser]) -> Result<bool> {
+        if self.start.elapsed() > Duration::from_secs(125) {
+            return Err("Timed out waiting for exact native condition".into());
+        }
+        let (label, op) = self.plan[self.i].clone();
+        let done = match op {
+            Op::Host(check) => self.host(w, check)?,
+            Op::Tools => w[0].proxy.send_event(AppEvent::Ui(UiCommand::ShowTools)),
+            Op::Wait(v, code) => {
+                let Some((_, view, owner)) = surface(w, v, &self.url) else {
+                    return Ok(false);
+                };
+                self.io.bind(owner)?;
+                let guard = if matches!(v, Surface::Toolbar | Surface::RestoredToolbar) {
+                    "true".into()
+                } else {
+                    format!("location.href==={}", json!(self.url))
+                };
+                self.io.evaluate(
+                    view,
+                    &format!("document.readyState==='complete' && ({guard}) && !!({code})"),
+                )? == Some(Value::Bool(true))
+            }
+            Op::Click(v, sel, n) => {
+                let Some((b, view, owner)) = surface(w, v, &self.url) else {
+                    return Ok(false);
+                };
+                self.io.bind(owner)?;
+                self.io.input(b, view, v, &self.url, sel, Input::Click(n))?
+            }
+            Op::Type(v, sel, text) => {
+                let Some((b, view, owner)) = surface(w, v, &self.url) else {
+                    return Ok(false);
+                };
+                self.io.bind(owner)?;
+                self.io
+                    .input(b, view, v, &self.url, sel, Input::Text(&text))?
+            }
+        };
+        if done {
+            writeln!(self.log, "ok: {label}")?;
+            self.i += 1;
+            self.io = Io::default();
+            if self.i == self.plan.len() {
+                writeln!(self.log, "PASS {}", self.phase)?;
+                self.log.flush()?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub(super) fn tick(&mut self, w: &[Browser]) -> bool {
+        if self.i == self.plan.len() {
+            return true;
+        }
+        match self.advance(w) {
+            Ok(finished) => finished,
+            Err(e) => {
+                let _ = writeln!(
+                    self.log,
+                    "FAIL {}: {e}; owner events: {:?}",
+                    self.plan[self.i].0, self.seen
+                );
+                let _ = self.log.flush();
+                std::process::exit(1)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> BrowserData {
+        let mut d = seed("work", "");
+        d.work_items
+            .create(WorkData::Task {
+                title: "synthetic".into(),
+                checklist: vec![],
+            })
+            .unwrap();
+        d
+    }
+    fn seal(d: &BrowserData) -> Vec<u8> {
+        protected_data::seal(&serde_json::to_vec(d).unwrap()).unwrap()
+    }
+    #[test]
+    fn relaunch_accepts_only_the_same_minimal_protected_fixture() {
+        let good = example();
+        assert!(safe_reopen(&seal(&good), "synthetic").is_ok());
+        assert!(safe_reopen(&serde_json::to_vec(&good).unwrap(), "synthetic").is_err());
+        assert!(safe_reopen(&seal(&good), "different").is_err());
+        let mut revised = good.clone();
+        revised.work_items.set_done(1, 1, true).unwrap();
+        assert!(safe_reopen(&seal(&revised), "synthetic").is_err());
+        let mut other = good.clone();
+        other.tabs[0] = Tab::web("http://127.0.0.1:65535/wrong");
+        assert!(safe_reopen(&seal(&other), "synthetic").is_err());
+        let mut extra = good.clone();
+        extra.additional_windows.push(Default::default());
+        assert!(safe_reopen(&seal(&extra), "synthetic").is_err());
+        let mut note = good;
+        note.notes = "unrelated synthetic value".into();
+        assert!(safe_reopen(&seal(&note), "synthetic").is_err());
+    }
+}

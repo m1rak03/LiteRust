@@ -30,6 +30,14 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 @media(max-width:820px){#menu{grid-template-columns:repeat(2,minmax(0,1fr));}#menu button{font-size:10px;padding:2px 6px}.mark{display:none}.sep{display:none}.controls{gap:3px;padding:10px 6px}.btn{width:29px}.loading{display:none!important}}
 
 [hidden]{display:none!important}
+#smart-close-dialog{margin:2px auto auto;max-width:calc(100vw - 8px);width:680px;max-height:calc(100vh - 4px);overflow:auto;border:1px solid var(--line);border-radius:9px;padding:5px 10px;background:var(--bg);color:var(--text);z-index:80}
+#smart-close-dialog::backdrop{background:#0008}
+#smart-close-title{margin:0;font-size:13px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#smart-close-text{margin:3px 0;font-size:12px;line-height:15px}
+#smart-close-dialog[data-window-review] #smart-close-text{max-height:min(32vh,200px);overflow-y:auto;overscroll-behavior:contain}
+#smart-close-actions{display:flex;justify-content:flex-end;gap:7px}
+#smart-close-actions button{padding:4px 9px;min-height:26px;border:1px solid var(--line);border-radius:6px;background:var(--surface,var(--bg));color:var(--text);font:inherit;cursor:pointer}
+#smart-close-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .profile-list-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .local-profile-item{flex-wrap:wrap}
 .profile-size{color:var(--muted);font-variant-numeric:tabular-nums;min-width:76px;text-align:end}
@@ -389,6 +397,24 @@ body.split-active{--page-start:172px}
   .paper-stage{width:min(100%,190px)}
   .paper-grid{grid-template-columns:repeat(auto-fit,minmax(min(136px,100%),1fr))}
 }
+/* WORK_ITEMS_CSS */
+/* CHECKPOINT_CSS */
+/* PAGE_EVIDENCE_CSS */
+#work-due-badge:not([hidden]){display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;min-width:21px;height:23px;padding:0 4px;border:1px solid var(--accent);border-radius:7px;background:var(--bg);color:var(--text);font-weight:700;cursor:pointer}
+#work-due-badge:not([hidden])::before{content:"◷";margin-inline-end:2px}
+#work-due-tools:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+#work-center .work-center-tabs{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+#work-center .work-center-tabs button[aria-pressed=true]{border-color:var(--accent)}
+#work-center-shortcut[data-goal]{width:auto;max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;padding:0 .5em;border:1px solid var(--accent)}
+.tab[data-goal-mark] .tab-title::before{content:"⚑ ";color:var(--accent)}
+@media(max-width:960px){#work-center-shortcut:not([data-goal]){display:none}#work-center-shortcut[data-goal]{max-width:5.5em}}
+@media(max-width:500px){
+  /* Keep all actions in the existing 65px native toolbar; never squeeze the address into an icon. */
+  .controls{flex-wrap:wrap;align-content:center;gap:2px 3px;padding:2px 6px}
+  .controls>.btn{width:26px;height:26px}
+  .controls>.address-wrap{height:28px;flex:1 0 calc(100% - 116px);min-width:0;gap:4px;padding:0 6px}
+  #work-center-shortcut[data-goal]{max-width:6.5em}
+}
 /* OFFICE_EDITOR_CSS */
 /* OFFICE_SHEETS_CSS */
 /* OFFICE_CLEAN_CSS */
@@ -421,10 +447,14 @@ body.split-active{--page-start:172px}
   <div class="address-wrap"><span class="secure" id="secure" role="img">&#9675;</span>
     <span class="search-provider" data-search-provider title="Текущая поисковая система">Google</span>
     <input id="address" type="text" autocomplete="off" spellcheck="false" placeholder="Адрес сайта или поисковый запрос" aria-label="Адресная строка" role="combobox" aria-autocomplete="list" aria-controls="address-suggestions" aria-expanded="false"><div id="address-suggestions" role="listbox" hidden></div>
+    <button type="button" id="work-due-badge" hidden></button>
     <button class="btn" id="toggle-site-adblock" hidden><span data-icon="shield"></span></button>
     <span class="loading" id="loading">Загрузка...</span>
   </div>
   <button class="btn" id="bookmark" title="Добавить в закладки" aria-label="Добавить в закладки"><span data-icon="bookmark"></span></button>
+  <button type="button" class="btn" id="checkpoint-return-chip" hidden aria-controls="checkpoint-return-card">↶</button>
+  <button class="btn" id="page-evidence-quick" disabled title="Цитата" aria-label="Цитата">❞</button>
+  <button class="btn" id="work-center-shortcut" title="Рабочий центр" aria-label="Рабочий центр">✓</button>
   <span class="sep"></span>
   <button class="btn" id="bookmarks" title="Закладки" aria-label="Закладки"><span data-icon="bookmarks"></span></button>
   <button class="btn" id="history" title="История" aria-label="История"><span data-icon="history"></span></button>
@@ -730,6 +760,8 @@ body.split-active{--page-start:172px}
       <button class="close-panel" aria-label="Закрыть" data-icon="close"></button>
     </div>
     <nav class="tool-actions" aria-label="Действия со страницей">
+      <button id="tool-page-evidence">Цитаты и снимки</button>
+      <button id="tool-work-center"><span data-icon="bookmarks"></span>Рабочий центр</button>
       <button id="tool-office"><span data-icon="print"></span>Офисный центр</button>
       <button id="tool-office-fragment"><span data-icon="globe"></span>Фрагмент в таблицу…</button>
       <button id="tool-print" data-tool="print"><span data-icon="print"></span>Печать / PDF</button>
@@ -810,6 +842,20 @@ body.split-active{--page-start:172px}
     </div>
   </div>
 </section>
+<section id="page-evidence" class="hub-panel" hidden aria-label="Цитаты и снимки"><div class="utility-heading"><button class="close-panel" aria-label="Закрыть" data-icon="close"></button></div><div id="page-evidence-root"></div></section>
+<section id="work-center" class="hub-panel" hidden aria-label="Рабочий центр">
+  <div class="utility-heading"><h2>Рабочий центр</h2><button class="close-panel" aria-label="Закрыть" data-icon="close"></button></div>
+  <article id="checkpoint-return-card" hidden></article>
+  <div id="work-due-tools" hidden>
+    <button type="button" id="work-due-dismiss" hidden></button>
+    <button type="button" id="work-due-quiet" aria-pressed="false"></button>
+  </div>
+  <nav class="work-center-tabs" aria-label="Виды работы">
+    <button type="button" id="work-items-view" aria-controls="work-items-root" aria-pressed="true">Задачи и чтение</button>
+    <button type="button" id="checkpoint-view" aria-controls="checkpoint-root" aria-pressed="false">Снимки задач</button>
+  </nav>
+  <div id="work-items-root"></div><div id="checkpoint-root" hidden></div>
+</section>
 <section id="accounts" class="hub-panel" hidden><button class="close-panel">Закрыть</button><h2>Профили и аккаунты</h2><article class="local-profile-editor"><h3 id="local-profile-title">Локальный профиль</h3><p>Каждый профиль хранит свои закладки, настройки и сессии сайтов. Регистрация LiteRust не нужна.</p><div class="profile-list-heading"><h4>Локальные профили</h4><button id="profile-scan" type="button">Обновить размеры</button></div><div id="local-profile-list"></div><section id="profile-archives"><h4>Удалённые профили</h4><p id="profile-archives-empty" hidden>Архив пуст.</p><div id="profile-archive-list"></div></section><label for="local-profile-name">Имя текущего профиля</label><input id="local-profile-name" maxlength="60"><button id="local-profile-rename">Сохранить имя</button><label for="local-profile-avatar">Фото профиля</label><input id="local-profile-avatar" type="file" accept="image/png,image/jpeg,image/webp"><button id="local-profile-avatar-reset">Стандартный аватар</button><p>Автоматическое получение фото Google, Яндекса и Microsoft без официальной авторизации недоступно. Сохраните разрешённое вам изображение и загрузите его здесь.</p><label for="local-profile-new-name">Новый профиль</label><input id="local-profile-new-name" maxlength="60" placeholder="Например: Работа"><button id="local-profile-create">Создать профиль</button><button id="local-profile-settings">Настройки</button><button id="profile-backup" type="button">Копия настроек и вкладок</button><small id="profile-backup-help">Копия хранится в папке Backups текущего профиля и защищена учётной записью Windows. Данные сайтов остаются в WebView2.</small><p id="local-profile-status" role="status"></p></article><h3>Веб-аккаунты</h3><p>Google · Яндекс · Microsoft · Yahoo · Opera · Firefox: <strong>статус неизвестен</strong>. Проверить вход можно на официальной странице сервиса.</p><p>Выберите сервис. Сохранённые аккаунты и добавление другого аккаунта доступны на его официальной странице.</p><p>Это меню не определяет, выполнен ли вход. Сессии обычного профиля сохраняются; сервис может запросить повторный вход. В приватном окне сессии временные.</p><p><button data-account="google">Google</button> <button data-account="yandex">Яндекс</button> <button data-account="microsoft">Microsoft / Bing</button> <button data-account="yahoo">Yahoo</button> <button data-account="opera">Opera</button> <button data-account="firefox">Firefox</button></p><p><label><input id="account-always" type="checkbox"> Показывать выбор при каждом запуске</label></p><button id="account-save">Сохранить и продолжить</button><p>По умолчанию меню показывается при первом запуске. Позже оно всегда доступно по кнопке «Аккаунты» слева сверху.</p></section>
 <section id="downloads-manager" class="hub-panel library-manager" hidden aria-label="Загрузки">
   <div class="library-body">
@@ -864,11 +910,13 @@ body.split-active{--page-start:172px}
   </div>
   <div id="group-tab-actions">
     <div class="group-menu-actions"><button type="button" id="group-create">Создать группу</button><button type="button" id="split-open">Открыть рядом</button></div>
+    <div class="group-menu-actions"><button type="button" id="group-related" hidden>Сгруппировать вкладки с одной страницы…</button></div>
     <label for="group-target">Переместить вкладки</label>
     <select id="group-target"><option value="">Общий список вкладок</option></select>
     <div class="group-menu-actions"><button type="button" id="group-assign">Переместить</button></div>
   </div>
   <form id="group-editor" hidden>
+    <ul id="group-related-members" hidden aria-label="Вкладки в новой группе" style="max-height:6em;overflow:auto;overflow-wrap:anywhere"></ul>
     <label for="group-title">Имя группы</label>
     <!-- Match the host: trim Unicode whitespace, forbid empty names and internal control characters. -->
     <input id="group-title" maxlength="40" required pattern="\p{White_Space}*[^\p{White_Space}\p{Cc}][^\p{Cc}]*\p{White_Space}*">
@@ -886,6 +934,10 @@ body.split-active{--page-start:172px}
     <button id="group-dissolve" type="button">Разгруппировать</button>
   </div>
 </section>
+<dialog id="smart-close-dialog" aria-labelledby="smart-close-title" aria-describedby="smart-close-text">
+  <h3 id="smart-close-title"></h3><p id="smart-close-text"></p>
+  <div id="smart-close-actions"><button type="button" id="smart-close-keep" autofocus></button><button type="button" id="smart-close-confirm"></button></div>
+</dialog>
 <script>
 'use strict';
 /* APPEARANCE_SCRIPT */
@@ -895,6 +947,10 @@ body.split-active{--page-start:172px}
 /* OFFICE_FORMATS_SCRIPT */
 /* OFFICE_CLEAN_SCRIPT */
 /* OFFICE_HOST_SCRIPT */
+/* WORK_ITEMS_SCRIPT */
+/* WORK_REMINDERS_SCRIPT */
+/* CHECKPOINT_SCRIPT */
+/* PAGE_EVIDENCE_SCRIPT */
 const tabsEl=document.getElementById('tabs');
 const address=document.getElementById('address');
 for(const action of ['minimize','maximize','close'])document.getElementById('window-'+action).onclick=()=>send('window_'+action);
@@ -907,6 +963,37 @@ const bookmark=document.getElementById('bookmark');
 const menu=document.getElementById('menu');
 let state={live_ids:[],private_mode:false,cosmetic_filter:false,network_blocking:false,site_host:null,site_adblock_exception:false,live_tab_budget:3,url_warning:null,tabs:[{title:'Новая вкладка',url:''}],active:0,url:'',loading:false,bookmarked:false,bookmarks:0,history:0,downloads:0,can_back:false,can_forward:false};
 function send(action,extra={}){window.ipc?.postMessage(JSON.stringify({action,...extra}));}
+const smartCloseDialog=document.getElementById('smart-close-dialog');
+const smartCloseKeep=document.getElementById('smart-close-keep');
+const smartCloseConfirm=document.getElementById('smart-close-confirm');
+let smartCloseTicket=null;
+window.smartCloseDismiss=()=>{
+  smartCloseTicket=null;
+  if(smartCloseDialog.open)smartCloseDialog.close();
+};
+window.smartClosePrompt=prompt=>{
+  window.smartCloseDismiss();
+  if(!prompt||typeof prompt.window!=='string'||typeof prompt.serial!=='string')return;
+  document.getElementById('smart-close-title').textContent=String(prompt.title||'');
+  document.getElementById('smart-close-text').textContent=String(prompt.text||'');
+  smartCloseKeep.textContent=String(prompt.keep||'');
+  smartCloseConfirm.textContent=String(prompt.close||'');
+  smartCloseDialog.toggleAttribute('data-window-review',prompt.scope==='window');
+  smartCloseConfirm.disabled=prompt.scope==='window' && prompt.blocked===true;
+  smartCloseTicket={window:prompt.window,serial:prompt.serial,scope:prompt.scope==='window'?'window':'tab'};
+  smartCloseDialog.showModal();
+  smartCloseKeep.focus({preventScroll:true});
+};
+function finishSmartClose(close){
+  if(!smartCloseTicket||!smartCloseDialog.open||(close&&smartCloseConfirm.disabled))return;
+  const ticket=smartCloseTicket;
+  if(ticket.scope==='window'&&close){smartCloseConfirm.disabled=true;smartCloseKeep.focus({preventScroll:true});}
+  else window.smartCloseDismiss();
+  send(ticket.scope==='window'?'window_close_decision':'smart_close_decision',{window:ticket.window,serial:ticket.serial,close});
+}
+smartCloseKeep.onclick=()=>finishSmartClose(false);
+smartCloseConfirm.onclick=()=>finishSmartClose(true);
+smartCloseDialog.addEventListener('cancel',event=>{event.preventDefault();finishSmartClose(false);});
 let tabDrag=null;
 let groupDrag=null;
 const selectedTabIds=new Set();
@@ -952,7 +1039,10 @@ function renderSecurityStatus(element,url,warning){
   const color=warning?'rgb(232, 177, 109)':'';
   if(element.style.color!==color)element.style.color=color;
 }
+const headingControlFactory=/* HEADING_CONTROL_SCRIPT */ null;
+const headingControls=headingControlFactory?.(document.querySelector('#split-view .split-actions'),cmd=>window.ipc.postMessage(JSON.stringify(cmd)));
 function renderSplit(){
+  headingControls?.render(state.heading_sync);
   const split=state.split;
   splitToolbar.hidden=!split;
   address.parentElement.hidden=Boolean(split);
@@ -1028,6 +1118,9 @@ function showTabGroupMenu(event,anchor,tabId,group){
   groupMenuAnchor=anchor;
   const ids=selectedTabIds.has(tabId)?Array.from(selectedTabIds):[tabId];
   groupContext={group,ids,tabId};
+  document.getElementById('group-related').hidden=Boolean(group)||!state.tabs.find(t=>t.id===tabId)?.link_group;
+  document.getElementById('group-related-members').hidden=true;
+  document.getElementById('group-related-members').replaceChildren();
   document.getElementById("split-open").hidden=splitCandidate(tabId)===null;
   const heading=document.getElementById('group-menu-heading');
   heading.textContent=group?group.title:ids.length>1?'Выбранные вкладки ('+ids.length+')':'Группы вкладок';
@@ -1053,6 +1146,7 @@ function closeTabGroupMenu(restoreFocus=false){
   groupMenu.hidden=true;
   send('suggestion_panel',{rows:0});
   if(restoreFocus)groupMenuAnchor?.focus();
+  document.getElementById('group-related-members').replaceChildren();
   groupContext=null;groupMenuAnchor=null;
 }
 function finishTabGroupOperation(kind,fields){
@@ -1078,10 +1172,28 @@ document.getElementById('group-create').onclick=()=>{
   groupTabActions.hidden=true;groupEditor.hidden=false;
   groupTitle.value='';groupColor.value='blue';groupTitle.focus();
 };
+document.getElementById('group-related').onclick=()=>{
+  const preview=state.tabs.find(t=>t.id===groupContext?.tabId)?.link_group;
+  if(!groupContext||groupContext.group||!preview)return;
+  groupContext.linkPreview=preview;
+  const members=document.getElementById('group-related-members');
+  const labels=new Map(state.tabs.map(t=>[String(t.id),t.title]));
+  members.replaceChildren(...preview.members.map(id=>{
+    const li=document.createElement('li');li.textContent=labels.get(id)||id;return li;
+  }));
+  members.hidden=false;groupTabActions.hidden=true;groupEditor.hidden=false;
+  groupTitle.value='';groupColor.value='blue';groupTitle.focus();
+};
 groupEditor.onsubmit=event=>{
   event.preventDefault();
   if(!groupContext)return;
   const fields={title:groupTitle.value,color:groupColor.value};
+  if(groupContext.linkPreview){
+    const preview=groupContext.linkPreview;
+    closeTabGroupMenu(true);
+    send('confirm_link_group',{preview,...fields});
+    return;
+  }
   if(groupContext.group)finishTabGroupOperation('edit',{id:groupContext.group.id,...fields});
   else finishTabGroupOperation('create',{ids:groupContext.ids,...fields});
 };
@@ -1202,7 +1314,14 @@ let lastTabsKey='';
 function renderTabStrip(){
   const groups=state.tab_groups||[];
   const ids=state.live_ids||[];
-  if(groupContext&&!groupContext.group)document.getElementById('split-open').hidden=splitCandidate(groupContext.tabId)===null;
+  if(groupContext&&!groupContext.group){
+    const preview=state.tabs.find(t=>t.id===groupContext.tabId)?.link_group;
+    if(groupContext.linkPreview && JSON.stringify(preview)!==JSON.stringify(groupContext.linkPreview))closeTabGroupMenu(true);
+    else{
+      document.getElementById('group-related').hidden=!preview;
+      document.getElementById('split-open').hidden=splitCandidate(groupContext.tabId)===null;
+    }
+  }
   const tabsKey=JSON.stringify([state.tabs,state.active,ids.slice().sort(),groups]);
   if(tabsKey===lastTabsKey)return;
   lastTabsKey=tabsKey;
@@ -1281,7 +1400,11 @@ function renderTabStrip(){
     item.classList.toggle('active',index===state.active);
     if(index===state.active)item.setAttribute('aria-current','page');else item.removeAttribute('aria-current');
     const title=tab.title||'Новая вкладка';
-    if(item.title!==title)item.title=title;
+    const marked=!state.private_mode&&tab.goal_marked===true;
+    item.toggleAttribute('data-goal-mark',marked);
+    const label=marked?title+' · '+(document.documentElement.lang==='en'?'Linked to active goal':'Связана с активной целью'):title;
+    if(marked)item.setAttribute('aria-label',label);else item.removeAttribute('aria-label');
+    if(item.title!==label)item.title=label;
     const icon=tab.icon||'globe';
     if(item.children[0].dataset.icon!==icon)item.children[0].dataset.icon=icon;
     window.updateLiteIcon(item.children[0],icon);
@@ -1390,11 +1513,17 @@ function render(){
   document.getElementById('google-passwords').title='Google Password Manager — passwords.google.com';
 }
 window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');setText(b,maximized?'❐':'□');const label=maximized?'Восстановить окно':'Развернуть окно';if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);};
-window.browserUpdate=value=>{const previous=state;state=value;document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
+window.browserUpdate=value=>{const previous=state;state=value;window.LiteRustTaskCheckpoint?.returnUpdate?.(state,send);document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
+  updateGoalBadge();
+  if(!!previous.private_mode!==!!state.private_mode||(previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile)window.workScopeChanged?.();
+  if(state.private_mode&&!previous.private_mode)window.workReminderUpdate?.(null);
   if(!!previous.private_mode!==!!state.private_mode)renderBookmarkTransfer();
   if(panelName==='print')updatePrintSource();
   if((Boolean(previous.vpn_enabled)!==Boolean(state.vpn_enabled)||(state.vpn_enabled&&previous.vpn_selected!==state.vpn_selected))&&!document.getElementById('vpn-import-dialog').hidden)setVpnImport(false,false);
-  if(!sameTranslationDocument(previous.translation_document,state.translation_document))resetTranslation();
+  const changedDocument=!sameTranslationDocument(previous.translation_document,state.translation_document);
+  if(changedDocument)resetTranslation();
+  if(changedDocument||previous.url!==state.url||previous.private_mode!==state.private_mode||
+      previous.current_workspace!==state.current_workspace||previous.current_profile!==state.current_profile)window.invalidateEvidenceComparison?.();
   if((previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile){
     closeTabGroupMenu();clearTabDrag();selectedTabIds.clear();showSelectedTabs();
   }
@@ -1402,6 +1531,15 @@ window.browserUpdate=value=>{const previous=state;state=value;document.getElemen
   if(editingBookmark&&!bookmarkDraftContextValid())closeBookmarkEditor();
   render();if(previous.private_mode!==state.private_mode&&panelName==='bookmarks-manager')renderBookmarkList();
   if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
+function updateGoalBadge(){
+  const b=document.getElementById('work-center-shortcut'),en=document.documentElement.lang==='en',g=state.private_mode?null:state.goal_summary;
+  const valid=g&&typeof g.title==='string'&&[g.checked,g.total,g.linked].every(n=>Number.isSafeInteger(n)&&n>=0);
+  const name=valid?(en?'Active goal: ':'Активная цель: ')+g.title+'. '+(en?'Checklist: ':'Шаги: ')+g.checked+'/'+g.total+'. '+(en?'Linked tabs in this window: ':'Связанные вкладки окна: ')+g.linked+
+    (g.marked?(en?'. This tab is linked.':'. Эта вкладка связана.'):''):(en?'Work center':'Рабочий центр');
+  if(b.title!==name){b.title=name;b.setAttribute('aria-label',name);}
+  b.toggleAttribute('data-goal',!!valid);
+  setText(b,valid?'⚑ '+g.checked+'/'+g.total+' '+g.title:'✓');
+}
 let noticeTimer;
 window.browserNotice=message=>{
   const el=document.getElementById('notice');
@@ -1735,14 +1873,16 @@ window.openPanel=name=>{
   if(name!=='appearance'&&colorChoice.open)colorChoice.close();
   if(name==='appearance')ensureAppearanceChoices();
   if(panelName==='vpn'&&name!=='vpn')setVpnImport(false,false);
+  if(name!==panelName)window.invalidateEvidenceComparison?.();
   panelName=name;closeTabGroupMenu();clearSuggestions();
   if(typeof cancelShortcutRecording==='function')cancelShortcutRecording();
-  for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','office','bookmarks-manager','downloads-manager','workspaces'])document.getElementById(id).hidden=id!==name&&!(name==='vpn'&&id===current);
-  menu.classList.remove('open');send('appearance_panel',['settings','bookmarks-manager','downloads-manager','workspaces','tools','vpn','office'].includes(name)?{open:true,name}:{open:Boolean(name)});
+  for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','office','bookmarks-manager','downloads-manager','workspaces','work-center','page-evidence'])document.getElementById(id).hidden=id!==name&&!(name==='vpn'&&id===current);
+  menu.classList.remove('open');send('appearance_panel',['settings','bookmarks-manager','downloads-manager','workspaces','tools','vpn','office','work-center','page-evidence'].includes(name)?{open:true,name}:{open:Boolean(name)});
   if(name==='office')enterOffice();
   if(name==='tools'){renderToolsTabs();renderToolPreferences();renderNotes();}
   else resetTranslation();
   if(name==='workspaces')renderWorkspaces(workspaceFor(state.current_workspace));
+  if(name!=='page-evidence')pendingGoalNote=null;
   if(name==='accounts'&&!state.private_mode)send('profile_details');
 
   if(name==='print'){
@@ -1753,6 +1893,69 @@ window.openPanel=name=>{
   }
   if(name)document.getElementById(name).querySelector('button')?.focus();else document.getElementById('settings-button').focus();
 };
+// A local record jump reveals only data already saved in the selected workspace.
+let pendingGoalNote=null;
+function openGoalNote(scope,id){
+  if(state.private_mode||panelName!=='work-center'||!Number.isSafeInteger(id)||id<1)return;
+  window.openPanel('page-evidence');
+  pendingGoalNote={scope,id,focus:document.activeElement};
+}
+function focusLocalGoalNote(state){
+    const intent=pendingGoalNote;if(!intent)return;
+    pendingGoalNote=null;
+    if(panelName!=='page-evidence'||state.private_mode||state.scope!==intent.scope||document.activeElement!==intent.focus)return;
+    const target=document.querySelector('#page-evidence [data-evidence-id="'+intent.id+'"] h3');
+    if(target)target.focus();else window.browserNotice?.(document.documentElement.lang==='en'?'Annotation is no longer available.':'Заметка больше недоступна.');
+}
+// Both subpanels stay mounted while a normal panel is hidden, retaining any
+// uncommitted draft. The privileged host owns all mutation and URL opening.
+(() => {
+  let items=null,checkpoints=null,goalFocus=null;
+  const a=document.getElementById('work-items-view'), b=document.getElementById('checkpoint-view');
+  const ar=document.getElementById('work-items-root'),br=document.getElementById('checkpoint-root');
+  function show(checkpoint){a.setAttribute('aria-pressed',String(!checkpoint));b.setAttribute('aria-pressed',String(checkpoint));ar.hidden=checkpoint;br.hidden=!checkpoint;}
+  a.onclick=()=>show(false);b.onclick=()=>show(true);
+  document.getElementById('tool-work-center').onclick=()=>window.openPanel('work-center');
+  document.getElementById('work-center-shortcut').onclick=()=>{
+    const goal=!state.private_mode&&state.goal_summary;
+    if(goal)show(false);
+    window.openPanel('work-center');
+    goalFocus=goal?{workspace:state.current_workspace,focus:document.activeElement}:null;
+    // A click while this panel is already open may not cause another host update.
+    if(goalFocus&&items){items.focusGoal();goalFocus.focus=document.activeElement;}
+  };
+  window.workCenterUpdate=state=>{
+    if(!items&&window.LiteRustWorkItems)items=window.LiteRustWorkItems.mount(ar,{language:document.documentElement.lang,send,openAnnotation:openGoalNote});
+    if(!checkpoints&&window.LiteRustTaskCheckpoint)checkpoints=window.LiteRustTaskCheckpoint.mount(br,{language:document.documentElement.lang,send});
+    items?.update(state);checkpoints?.update(state);
+    if(goalFocus){
+      const intent=goalFocus;goalFocus=null;
+      if(!state.private_mode&&panelName==='work-center'&&document.activeElement===intent.focus&&state.context_key?.endsWith(':'+intent.workspace))items?.focusGoal();
+    }
+  };
+  window.workScopeChanged=()=>{
+    goalFocus=pendingGoalNote=null;
+    items?.update({private_mode:true});
+    checkpoints?.update({private_mode:true});
+  };
+  window.windowCloseWork=()=>Number(!!items?.hasDraft())*4+Number(!!checkpoints?.hasDraft())*8;
+  window.workItemsAck=result=>items?.ack(result);
+  window.checkpointAck=result=>checkpoints?.ack(result);
+})();
+(() => {
+  const tool=document.getElementById('tool-page-evidence');
+  tool.textContent=document.documentElement.lang==='en'?'Quotes and snapshots':'Цитаты и снимки';
+  tool.onclick=()=>window.openPanel('page-evidence');
+  if(!window.LiteRustPageEvidence)return;
+  const control=LiteRustPageEvidence.mount(document.getElementById('page-evidence-root'),{
+    quick:document.getElementById('page-evidence-quick'),language:document.documentElement.lang,send,afterUpdate:focusLocalGoalNote,
+    openPanel:name=>window.openPanel(name),notice:message=>window.browserNotice?.(message)
+  });
+  window.invalidateEvidenceComparison=control.invalidateComparison;
+  window.pageEvidenceUpdate=state=>control.update(state);
+  window.windowCloseEvidence=()=>control.hasDraft();
+  window.pageEvidenceReply=result=>control.reply(result);
+})();
 function closeCurrentPanel(){
   if(panelName && panelName===servicePanel(state))send('close_tab',{index:state.active,tab_id:state.tabs[state.active].id});
   else window.openPanel(null);
@@ -2696,6 +2899,10 @@ const browserDefaults={language:'ru',home_url:'',startup:'restore',background_li
 // A shared profile update may arrive from another window while this form
 // is open. A draft belongs to the individual field, not to the whole form.
 const browserDirtyFields=new Set();
+// Bounded presence bits for this toolbar only. No field text, URLs or titles cross to native.
+window.windowCloseDrafts=()=>Number(browserDirtyFields.size>0)+2*Number(!!editingBookmark)
+  +(window.windowCloseWork?.()||0)+16*Number(!!window.windowCloseEvidence?.())
+  +32*Number(!document.getElementById('vpn-import-dialog').hidden);
 function browserControlValue(el){
   return el.type==='checkbox'?el.checked:el.value;
 }

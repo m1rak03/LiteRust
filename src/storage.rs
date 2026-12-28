@@ -112,6 +112,12 @@ fn now() -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tab {
+    #[serde(
+        default,
+        deserialize_with = "crate::goal_session::read_mark",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub goal_mark: Option<crate::goal_session::Mark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
     #[serde(default)]
@@ -138,6 +144,7 @@ impl Tab {
     pub fn new() -> Self {
         Self {
             id: 0,
+            goal_mark: None,
             group: None,
             url: NEW_TAB.to_owned(),
             title: "Новая вкладка".into(),
@@ -149,6 +156,7 @@ impl Tab {
     pub fn web(url: &str) -> Self {
         Self {
             id: 0,
+            goal_mark: None,
             group: None,
             url: url.into(),
             title: Self::title_for(url),
@@ -230,6 +238,7 @@ impl Tab {
         };
         Self {
             id: 0,
+            goal_mark: None,
             group: None,
             url: url.into(),
             title: title.into(),
@@ -273,6 +282,63 @@ pub struct HistoryEntry {
     pub visited_at: u64,
 }
 
+/// Only this UI preference is stored. A missing, unfamiliar or malformed
+/// optional value must not invalidate an otherwise usable profile.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "serde_json::Value")]
+pub enum HistoryViewMode {
+    #[default]
+    List,
+    Tree,
+}
+
+impl HistoryViewMode {
+    fn is_list(&self) -> bool {
+        *self == Self::List
+    }
+}
+
+impl From<serde_json::Value> for HistoryViewMode {
+    fn from(raw: serde_json::Value) -> Self {
+        if raw.as_str() == Some("tree") {
+            Self::Tree
+        } else {
+            Self::List
+        }
+    }
+}
+
+pub enum HistoryViewStore<'a> {
+    PrivateSession,
+    Profile {
+        clear: &'a PendingHistoryClear,
+        path: &'a Path,
+    },
+}
+
+impl BrowserData {
+    /// Called on the assembled window snapshot. Never fit/trim the graph to
+    /// make room for a cosmetic preference, or publish on a failed write.
+    pub fn commit_history_view(
+        &mut self,
+        mode: HistoryViewMode,
+        store: HistoryViewStore<'_>,
+    ) -> io::Result<()> {
+        if self.history_view_mode == mode {
+            return Ok(());
+        }
+        let previous = self.profile.clone();
+        self.history_view_mode = mode;
+        if let HistoryViewStore::Profile { clear, path } = store {
+            if let Err(error) = clear.save_explicit(self, path) {
+                self.profile = previous;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Clears are acknowledged only after the requested snapshot has been committed.
 #[derive(Default)]
 pub struct PendingHistoryClear {
@@ -291,6 +357,27 @@ impl PendingHistoryClear {
     pub fn save_fitted(&mut self, data: &mut BrowserData, path: &Path) -> io::Result<Self> {
         data.profile = data.commit_snapshot(path, self.visits || self.downloads)?;
         Ok(std::mem::take(self))
+    }
+
+    /// Explicit work edits must not evict browsing history just to fit a new
+    /// task. Pending deletion needs its own successful backup-first commit
+    /// before this independent transaction may write either profile file.
+    pub fn save_explicit(&self, data: &BrowserData, path: &Path) -> io::Result<()> {
+        if self.visits || self.downloads {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "history deletion pending",
+            ));
+        }
+        let encoded = serde_json::to_vec(data).map_err(io::Error::other)?;
+        if encoded.len() as u64 > MAX_BROWSER_DATA_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "browser state is too large",
+            ));
+        }
+        let sealed = crate::protected_data::seal(&encoded)?;
+        BrowserData::commit_encoded(path, false, &sealed)
     }
 }
 
@@ -692,6 +779,8 @@ pub struct ProfileData {
     pub bookmarks: Vec<Bookmark>,
     pub bookmark_folders: Vec<String>,
     pub history: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "HistoryViewMode::is_list")]
+    pub history_view_mode: HistoryViewMode,
     /// Optional independent observed branches; decoding validates only this field.
     /// A cleared tree keeps its issued IDs, but an untouched legacy profile need
     /// not spend any additional space on a default value.
@@ -700,6 +789,26 @@ pub struct ProfileData {
         skip_serializing_if = "crate::history_tree::HistoryTree::is_pristine"
     )]
     pub history_tree: crate::history_tree::HistoryTree,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::work_items::WorkItems::is_pristine"
+    )]
+    pub work_items: crate::work_items::WorkItems,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::goal_session::Sessions::is_empty"
+    )]
+    pub goal_sessions: crate::goal_session::Sessions,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::task_checkpoint::TaskCheckpoints::is_pristine"
+    )]
+    pub task_checkpoints: crate::task_checkpoint::TaskCheckpoints,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::page_evidence::EvidenceStore::is_pristine"
+    )]
+    pub page_evidence: crate::page_evidence::EvidenceStore,
     pub downloads: Vec<DownloadEntry>,
     pub cosmetic_filter: bool,
     pub network_blocking: bool,
@@ -743,7 +852,12 @@ impl Default for ProfileData {
             bookmarks: vec![],
             bookmark_folders: vec![],
             history: vec![],
+            history_view_mode: Default::default(),
             history_tree: Default::default(),
+            work_items: Default::default(),
+            goal_sessions: Default::default(),
+            task_checkpoints: Default::default(),
+            page_evidence: Default::default(),
             downloads: vec![],
             cosmetic_filter: false,
             network_blocking: false,
@@ -1035,6 +1149,18 @@ impl BrowserData {
             &mut self.split,
         );
         self.workspaces.clean();
+        crate::goal_session::reconcile(&mut self);
+        // An archived evidence entry cannot survive a missing workspace and
+        // later be accidentally shown in a reused numeric workspace slot.
+        let allowed: std::collections::HashSet<u32> = self
+            .workspaces
+            .items()
+            .iter()
+            .map(|w| w.id)
+            .chain([0])
+            .collect();
+        self.page_evidence
+            .retain_workspaces(|id| allowed.contains(&id));
         let catalog = &self.profile.workspaces;
         let mut claimed = std::collections::HashSet::new();
         self.workspace.clean(catalog, &mut claimed);
@@ -1132,20 +1258,24 @@ impl BrowserData {
     }
 
     fn commit_snapshot(&self, path: &Path, clear: bool) -> io::Result<std::rc::Rc<ProfileData>> {
+        let (encoded, fitted) = self.fitted_snapshot()?;
+        Self::commit_encoded(path, clear, &encoded)?;
+        Ok(fitted)
+    }
+
+    fn commit_encoded(path: &Path, clear: bool, encoded: &[u8]) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let (encoded, fitted) = self.fitted_snapshot()?;
         let backup = path.with_extension("json.bak");
         if clear {
-            crate::profile::atomic_write(&backup, &encoded)?;
+            crate::profile::atomic_write(&backup, encoded)?;
         } else if Self::backup_refresh_due(&backup) {
             if let Ok((previous, _)) = Self::read_data(path) {
                 crate::profile::atomic_write(&backup, &previous.protected_snapshot()?)?;
             }
         }
-        crate::profile::atomic_write(path, &encoded)?;
-        Ok(fitted)
+        crate::profile::atomic_write(path, encoded)
     }
 
     fn fitted_snapshot(&self) -> io::Result<(Vec<u8>, std::rc::Rc<ProfileData>)> {
@@ -1770,6 +1900,7 @@ mod tests {
     fn restricts_restored_tabs() {
         let d = BrowserData {
             tabs: vec![Tab {
+                goal_mark: None,
                 group: None,
                 id: 0,
                 url: "javascript:alert(1)".into(),
@@ -3108,4 +3239,226 @@ fn history_tree_profile_windows_sealed_overhead_prunes_graph_and_refuses_oversiz
         "unchanged"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+mod explicit_work_persistence_tests {
+    use super::*;
+    use crate::work_items::WorkData;
+    #[test]
+    fn explicit_work_update_refuses_total_overflow_without_pruning_history_or_changing_files() {
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("work-profile.json");
+        let backup = path.with_extension("json.bak");
+        let mut original = BrowserData::default();
+        original
+            .history_tree
+            .record(None, "https://fixture.example/a", "A", 1)
+            .unwrap();
+        let limit = MAX_BROWSER_DATA_BYTES as usize;
+        let size = serde_json::to_vec(&original).unwrap().len();
+        original.background = "x".repeat(limit - size - 8192);
+        original.save(&path).unwrap();
+        original.save(&path).unwrap();
+        let primary_before = fs::read(&path).unwrap();
+        let backup_before = fs::read(&backup).unwrap();
+        let live = original.profile.clone();
+        let mut candidate = original.clone();
+        for i in 0..32 {
+            candidate
+                .work_items
+                .create(WorkData::Task {
+                    title: format!("{i} {}", "x".repeat(480)),
+                    checklist: vec![],
+                })
+                .unwrap();
+        }
+        assert!(serde_json::to_vec(&candidate).unwrap().len() > limit);
+        assert!(PendingHistoryClear::default()
+            .save_explicit(&candidate, &path)
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), primary_before);
+        assert_eq!(fs::read(&backup).unwrap(), backup_before);
+        assert_eq!(live.history_tree.nodes().len(), 1);
+        assert!(live.work_items.entries().is_empty());
+        assert_eq!(candidate.history_tree.nodes().len(), 1);
+        // A small independent edit should commit without modifying the graph.
+        let mut small = original.clone();
+        small
+            .work_items
+            .create(WorkData::Task {
+                title: "one explicit task".into(),
+                checklist: vec![],
+            })
+            .unwrap();
+        PendingHistoryClear::default()
+            .save_explicit(&small, &path)
+            .unwrap();
+        let restored = BrowserData::read_data(&path).unwrap().0;
+        assert_eq!(restored.work_items, small.work_items);
+        assert_eq!(
+            serde_json::to_value(&restored.history_tree).unwrap(),
+            serde_json::to_value(&original.history_tree).unwrap()
+        );
+        // A pending history clear needs its own successful backup-first save.
+        let pending = PendingHistoryClear {
+            visits: true,
+            downloads: false,
+        };
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(
+            pending.save_explicit(&small, &path).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn optional_work_model_roundtrips_without_displacing_legacy_fields() {
+        let old = BrowserData::default();
+        let json = serde_json::to_value(&old).unwrap();
+        assert!(json.get("work_items").is_none());
+        assert!(json.get("task_checkpoints").is_none());
+        assert!(json.get("page_evidence").is_none());
+        let mut damaged = json.clone();
+        damaged["work_items"] = serde_json::json!(["bad optional value"]);
+        damaged["task_checkpoints"] = serde_json::json!(["bad optional value"]);
+        damaged["page_evidence"] = serde_json::json!(["bad optional value"]);
+        let clean: BrowserData = serde_json::from_value(damaged).unwrap();
+        assert_eq!(clean.tabs.len(), old.tabs.len());
+        assert_eq!(clean.history.len(), old.history.len());
+        assert!(clean.work_items.entries().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod history_view_preference_tests {
+    use super::*;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn explicit_tree_in_profile_roundtrips_alone_and_legacy_list_stays_compact() {
+        let mut data = BrowserData::default();
+        data.record_visit("https://fixture.example/legacy", "Old list");
+        data.history_tree
+            .record(None, "https://fixture.example/a", "A", 1);
+        let legacy = to_value(&data).unwrap();
+        assert!(legacy.get("history_view_mode").is_none());
+        for input in [
+            json!("tree"),
+            json!("list"),
+            json!(null),
+            json!(3),
+            json!({"unsupported":true}),
+        ] {
+            let mut wire = legacy.clone();
+            wire["history_view_mode"] = input.clone();
+            let read: BrowserData = serde_json::from_value(wire).unwrap();
+            let mut roundtrip = to_value(&read).unwrap();
+            if input == "tree" {
+                assert_eq!(
+                    roundtrip
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("history_view_mode"),
+                    Some(json!("tree"))
+                );
+            }
+            assert_eq!(roundtrip, legacy);
+        }
+    }
+
+    #[test]
+    fn selecting_tree_then_list_survives_reopen_and_private_choices_are_memory_only() {
+        let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        let path = root.join("browser-data.json");
+        let clear = PendingHistoryClear::default();
+        let mut normal = BrowserData::default();
+        normal.record_visit("https://fixture.example/legacy", "Old list");
+        let parent = normal
+            .history_tree
+            .record(None, "https://fixture.example/a", "A", 1);
+        normal
+            .history_tree
+            .record(parent, "https://fixture.example/b", "B", 2);
+        let graph = to_value(&normal.history_tree).unwrap();
+        let list = to_value(&normal.history).unwrap();
+        normal.save(&path).unwrap();
+        for mode in [HistoryViewMode::Tree, HistoryViewMode::List] {
+            let mut opened = BrowserData::load(&path).unwrap();
+            assert_ne!(opened.history_view_mode, mode);
+            opened
+                .commit_history_view(
+                    mode,
+                    HistoryViewStore::Profile {
+                        clear: &clear,
+                        path: &path,
+                    },
+                )
+                .unwrap();
+            let reopened = BrowserData::load(&path).unwrap();
+            assert_eq!(reopened.history_view_mode, mode);
+            assert_eq!(to_value(&reopened.history_tree).unwrap(), graph);
+            assert_eq!(to_value(&reopened.history).unwrap(), list);
+            let bytes = fs::read(&path).unwrap();
+            let mut private = BrowserData::default();
+            assert_eq!(private.history_view_mode, HistoryViewMode::List);
+            private
+                .commit_history_view(HistoryViewMode::Tree, HistoryViewStore::PrivateSession)
+                .unwrap();
+            assert_eq!(private.history_view_mode, HistoryViewMode::Tree);
+            assert!(private.history.is_empty() && private.history_tree.nodes().is_empty());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refused_mode_writes_preserve_both_live_and_durable_profile_and_graph() {
+        let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        let path = root.join("browser-data.json");
+        let clear = PendingHistoryClear::default();
+        let mut data = BrowserData::default();
+        data.history_tree
+            .record(None, "https://fixture.example/a", "A", 1);
+        data.save(&path).unwrap();
+        data.save(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let backup = path.with_extension("json.bak");
+        let backup_bytes = fs::read(&backup).unwrap();
+        let blocked = path.join("not-a-directory");
+        let pending = PendingHistoryClear {
+            visits: true,
+            downloads: false,
+        };
+        for (clear, path) in [(&pending, &path), (&clear, &blocked)] {
+            let original = data.profile.clone();
+            assert!(data
+                .commit_history_view(
+                    HistoryViewMode::Tree,
+                    HistoryViewStore::Profile { clear, path }
+                )
+                .is_err());
+            assert!(std::rc::Rc::ptr_eq(&data.profile, &original));
+        }
+        let n = serde_json::to_vec(&data).unwrap().len();
+        data.background = "x".repeat(MAX_BROWSER_DATA_BYTES as usize - n);
+        let original = data.profile.clone();
+        assert!(data
+            .commit_history_view(
+                HistoryViewMode::Tree,
+                HistoryViewStore::Profile {
+                    clear: &clear,
+                    path: &path
+                }
+            )
+            .is_err());
+        assert!(std::rc::Rc::ptr_eq(&data.profile, &original));
+        assert_eq!(data.history_tree.nodes().len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(&backup).unwrap(), backup_bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
