@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Disposable pencil fixture</title><style>
+*{box-sizing:border-box}body{margin:0;background:#163e73}button{position:absolute;top:10px;height:36px;width:80px}#begin{left:12px}#undo{left:100px}#done{left:188px}#dismiss{left:276px}#base{top:64px;left:24px;width:320px;height:144px;background:#163e73;border:0;color:white;text-align:left}#base:focus{outline:none}
+</style>
+<button id="begin">Draw</button><button id="undo">Undo</button><button id="done">Done</button><button id="dismiss">Dismiss</button><button id="base" aria-label="Page target beneath local canvas"></button>
+<script>
+const send=s=>window.ipc.postMessage(s);
+document.addEventListener('click',e=>{
+ if(!e.isTrusted||e.button!==0||e.detail<1||e.pointerType!=='mouse'||e.ctrlKey||e.altKey||e.shiftKey||e.metaKey)return;
+ if(['begin','undo','done','dismiss'].includes(e.target.id))send(e.target.id);
+ else if(e.target.id==='base')send(JSON.stringify({x:Math.round(e.clientX*devicePixelRatio),y:Math.round(e.clientY*devicePixelRatio)}));
+});
+document.getElementById('base').addEventListener('keydown',e=>{
+ if(e.isTrusted&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey&&/^[0-9]$/.test(e.key))send('digit:'+e.key);
+});
+requestAnimationFrame(()=>requestAnimationFrame(()=>send('ready')));
+</script>

@@ -1,10 +1,14 @@
 // Fixture only: no events, IPC or application mutations; consumed by Rust and Chromium preflight.
-((sel,started,origin,guard) => {
+((sel,started,origin,guard,peekWidth=null) => {
   if(!guard||document.readyState!=='complete'||document.visibilityState!=='visible')return 'document';
   const el=document.querySelector(sel);
   if(!el||el.disabled||el.closest('[hidden],[inert]'))return 'unavailable';
   const key=Symbol.for('literust.owned-navigation-hit');
-  if(started&&window[key]!==el)return 'replaced';
+  if((started||peekWidth!==null)&&window[key]!==el)return 'replaced';
+  // The owned native peek receipt and terminal bounds can arrive before the
+  // renderer applies them. Never press in the stale collapsed viewport.
+  if(peekWidth!==null&&(!el.matches(':hover')||!document.body.classList.contains('expanded')||
+      innerWidth!==Math.round(peekWidth)))return 'peek';
   if(!started){
     el.scrollIntoView({block:'nearest',inline:'nearest'});
     // The real toolbar animates the parent of the button. Its hit point is

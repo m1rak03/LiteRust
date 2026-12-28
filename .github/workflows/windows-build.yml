@@ -73,6 +73,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Live bookmark mapped loopback transport failed' }
           node tools/test-snapshot-fixture.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Snapshot fixture Chromium input preflight failed' }
+          node tools/test-queue-native-launcher.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Queue fixture transport preflight failed' }
+          node tools/test-queue-native-input.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Queue fixture trusted Chromium input preflight failed' }
           $exe = (Resolve-Path target/release/literust-browser.exe).Path
           $failed = @()
           foreach ($phase in @('work','goal','smart','checkpoint','evidence','decision','live')) {
@@ -81,6 +85,8 @@ jobs:
           }
           node tools/test-snapshot-windows.cjs $exe
           if ($LASTEXITCODE -ne 0) { $failed += 'snapshot' }
+          node tools/test-queues-windows.cjs $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'queue' }
           if ($failed.Count) { throw "Native workflow phases failed: $($failed -join ', ')" }
       - name: Native history tree with loopback fixtures
         shell: pwsh

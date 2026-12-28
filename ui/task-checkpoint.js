@@ -14,6 +14,11 @@
       rejected:'Change not applied. Your draft was kept.', saved:'Checkpoint saved.', removed:'Checkpoint deleted.',
       details:'Details', restore:'Restore separately', del:'Delete', cancel:'Cancel', confirm:'Confirm restore', confirmDelete:'Confirm delete',
       restoreWarn:'Open these saved pages separately? Your current session will not be replaced. Sites may be contacted.',
+      legacyReturn:'This older checkpoint has no recorded workspace. Its reason and notes stay in the checkpoint, not in a return card.',
+      namedReturn:'The new window opens in the ordinary workspace; this checkpoint’s reason and notes stay in their original workspace.',
+      ordinaryReturn:'Task context is shown only on eligible pages with exact saved addresses.',
+      noReturn:'No saved page is eligible for task context. The reason and notes remain in the checkpoint.',
+      returnInstead:'To return with context, cancel and use “Open this page with task context” on an eligible page.',
       deleteWarn:'Delete this checkpoint and its task notes? The open tabs will stay as they are.',
       submitted:'Request sent to the browser.', failed:'Could not send the request. Nothing was confirmed.',
       openHere:'Open this page with task context',observe:'Record current observation', observed:'Observed', noObs:'No observation', unknownAge:'Observation age unknown',
@@ -34,6 +39,11 @@
       rejected:'Изменение не применено. Черновик сохранён в форме.',saved:'Снимок сохранён.',removed:'Снимок удалён.',
       details:'Подробнее',restore:'Открыть отдельно',del:'Удалить',cancel:'Отмена',confirm:'Подтвердить открытие',confirmDelete:'Подтвердить удаление',
       restoreWarn:'Открыть эти страницы отдельно? Текущий сеанс не будет заменён. Возможны обращения к сайтам.',
+      legacyReturn:'У этого старого снимка не записано пространство. Причина и заметки останутся в снимке, а не в карточке возврата.',
+      namedReturn:'Новое окно откроется в обычном пространстве; причина и заметки останутся в исходном пространстве.',
+      ordinaryReturn:'Контекст задачи показан только на подходящих страницах с точным сохранённым адресом.',
+      noReturn:'Ни одна сохранённая страница не подходит для показа контекста задачи. Причина и заметки останутся в снимке.',
+      returnInstead:'Чтобы вернуться с контекстом, отмените открытие и нажмите «Открыть эту страницу с заметками задачи» у подходящей страницы.',
       deleteWarn:'Удалить снимок и его заметки? Открытые вкладки останутся на месте.',
       submitted:'Запрос передан браузеру.',failed:'Не удалось отправить запрос. Изменение не подтверждено.',
       openHere:'Открыть эту страницу с заметками задачи',observe:'Отметить текущее наблюдение',observed:'Наблюдение',noObs:'Наблюдений нет',unknownAge:'Возраст наблюдения неизвестен',
@@ -63,6 +73,13 @@
     if(!/^https?:\/\//i.test(url)||/[?#\\\x00-\x20\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(url))return false;
     try{const u=new URL(url);return !!u.hostname&&!u.username&&!u.password}catch{return false}
   }
+  // Exact scoped web pages only: mirror the native return_page contract.
+  // Restore separately always opens the layout in ordinary workspace 0.
+  const scoped=e=>Number.isInteger(e.workspace)&&e.workspace>=0&&e.workspace<=0xffffffff;
+  const returnEligible=tab=>!tab.address_shortened&&/^https?:\/\//.test(tab.url);
+  const restoreContext=(e,t)=>!scoped(e)?t.legacyReturn:e.workspace!==0?
+    t.namedReturn+(e.tabs.some(returnEligible)?' '+t.returnInstead:''):
+    (e.tabs.some(returnEligible)?t.ordinaryReturn:t.noReturn);
   const titleFor=tab=>tab.address_shortened?new URL(tab.url).hostname:safeString(tab.title);
 
   function mount(root, {language='en',send}={}) {
@@ -167,10 +184,10 @@
           const flags=[];if(i===e.active)flags.push(t.active);if(Number.isInteger(tab.group)&&g[tab.group])flags.push(t.group+': '+safeString(g[tab.group].title));
           flags.push(Array.isArray(tab.scroll_position)&&tab.scroll_position.length===2&&!tab.address_shortened?t.pos+': '+tab.scroll_position.join(', '):t.unknown);
           flags.push(age(tab.observed_at));const li=tabLine(tab,flags);
-          if(!tab.address_shortened&&/^https?:\/\//.test(tab.url)){const ob=btn(t.observe,'observe-'+id+'-'+i,()=>{
+          if(returnEligible(tab)){const ob=btn(t.observe,'observe-'+id+'-'+i,()=>{
             if(current()&&get(id)===e&&!pending&&intent('checkpoint_observe',{id,tab_index:i,context_key}))say(t.submitted);
           });ob.disabled=!!pending;li.append(ob);
-            if(Number.isInteger(e.workspace)){const open=btn(t.openHere,'return-'+id+'-'+i,()=>{
+            if(scoped(e)){const open=btn(t.openHere,'return-'+id+'-'+i,()=>{
               if(current()&&get(id)===e&&!pending)intent('checkpoint_return_tab',{id,tab_index:i,context_key});
             });open.disabled=!!pending;li.append(open)}
           }
@@ -183,6 +200,7 @@
         if(!confirm)continue;
         const kind=confirm,box=make('section','','ck-confirm'),prompt=kind==='restore'?t.restoreWarn:t.deleteWarn;
         box.setAttribute('aria-label',prompt);box.append(make('p',prompt));
+        if(kind==='restore')box.append(make('p',restoreContext(e,t)));
         const controls=make('div','','ck-actions');
         controls.append(btn(t.cancel,'cancel-'+id,()=>{confirm=null;renderRows();keyfocus(kind+'-'+id)}),
           btn(kind==='restore'?t.confirm:t.confirmDelete,'confirm-'+id,()=>{

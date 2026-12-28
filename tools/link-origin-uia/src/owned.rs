@@ -388,6 +388,17 @@ pub unsafe fn run() -> R<()> {
         "not a fresh test directory",
     )?;
     let scope = Scope::start(launch(&exe, url)?)?;
+    // This fresh profile shows Accounts on its first Ready. The toolbar
+    // covers/hides the page WebView until the service's actual Close control
+    // is invoked. Don't bypass onboarding with a seed profile or injected IPC.
+    let close_accounts = scope.wait(
+        UIA_ButtonControlTypeId,
+        &["Закрыть", "Close"],
+        "accounts-close",
+        false,
+    )?;
+    scope.invoke(&close_accounts, false)?;
+    eprintln!("Invoked the owned first-run Accounts Close control; awaiting the fixture page.");
     let link = scope.wait(UIA_HyperlinkControlTypeId, &["Ordinary popup"], "", false)?;
     scope.invoke(&link, false)?;
     scope.tab("L22 Popup")?;

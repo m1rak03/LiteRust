@@ -8,6 +8,7 @@ on:
       - 'examples/heading_wheel/**'
       - 'tests/heading_wheel_probe.rs'
       - 'tools/*heading-wheel*'
+      - 'docs/heading-wheel-attended.ru.md'
       - 'Cargo.toml'
       - 'Cargo.lock'
 permissions:
@@ -39,6 +40,46 @@ jobs:
           $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]WebView2Loader.dll$' })
           if ($loader.Count -ne 1) { throw 'Expected one pinned x64 loader' }
           Copy-Item $loader[0].FullName target/release/examples/WebView2Loader.dll
+      - name: Package attended fixture only (not a passing test or browser release)
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$' -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong source commit' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked sources differ from the checked-out commit' }
+          $out = Join-Path $env:RUNNER_TEMP 'heading-wheel-attended-kit'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $files = [ordered]@{
+            'heading_wheel_probe.exe' = 'target/release/examples/heading_wheel_probe.exe'
+            'WebView2Loader.dll'      = 'target/release/examples/WebView2Loader.dll'
+            'run-attended.cmd'        = 'tools/heading-wheel-attended.cmd'
+            'README.ru.md'            = 'docs/heading-wheel-attended.ru.md'
+          }
+          $lines = foreach ($name in $files.Keys) {
+            $dst = Join-Path $out $name
+            Copy-Item -LiteralPath $files[$name] -Destination $dst
+            $digest = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            # Compare the staged copy with the file that was built or checked out.
+            if ($digest -ne (Get-FileHash -LiteralPath $files[$name] -Algorithm SHA256).Hash) { throw "Copy mismatch: $name" }
+            "$digest  $name"
+          }
+          $source = Join-Path $out 'SOURCE-COMMIT.txt'
+          Set-Content -LiteralPath $source -Value $head -Encoding ascii
+          $lines += (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() + '  SOURCE-COMMIT.txt'
+          $manifest = Join-Path $out 'SHA256SUMS'
+          Set-Content -LiteralPath $manifest -Value $lines -Encoding ascii
+          $sha = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          "Attended fixture only (not gate evidence). Source: $head. SHA256SUMS digest: $sha" >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload attended diagnostic kit before the independent raw gate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: heading-wheel-attended-win-x64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/heading-wheel-attended-kit/
+          retention-days: 7
+          if-no-files-found: error
       - name: Require actual OS route, Tao raw wheel and isolated WebView movement
         shell: pwsh
         run: |

@@ -42,6 +42,11 @@ async function main(){
     const [code,signal]=await closed;assert.equal(code,0,'real UIA driver did not complete');assert.equal(signal,null);assert.equal(phase,3,'incomplete native evidence');
     checkExact(f);checkProfile(fixtureProfile(root),f.base,title);
     console.log('PASS: owned WebView2 menu/custom items A+B, ordered preview, durable group after clean exit, four exact requests. EXE SHA256 '+sha);
+  }catch(error){
+    // Counts of known local synthetic paths only: distinguish no navigation
+    // from an inaccessible/hidden loaded document, without logging URLs.
+    if(f)console.error('Owned loopback receipts on failure: '+['replacement','popup','a','b'].map(route=>route+'='+f.hits.filter(x=>x===route).length).join(', ')+', rejected='+f.rejected);
+    throw error;
   }finally{
     clearTimeout(timer);rl?.close();if(child?.pid && child.exitCode===null && child.signalCode===null){child.kill();await closed;}
     if(f)await f.close();assert.equal(fs.realpathSync.native(root),root);assert.equal(path.dirname(root),tmp);

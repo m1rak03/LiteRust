@@ -6,6 +6,7 @@ mod goal;
 #[path = "navigation_checkpoint_layout_fixture.rs"]
 mod layout;
 mod live;
+mod queue;
 mod snapshot;
 use super::{AppEvent, Browser, UiCommand};
 use literust_browser::{
@@ -44,6 +45,9 @@ const WORD: &str = "Bluejayquartz";
 const DRAFT: &str = "Owned unsaved fixture";
 const LIMIT: u64 = 1024 * 1024;
 fn seed(phase: &str, url: &str) -> BrowserData {
+    if phase == "queue" {
+        return queue::seed(url);
+    }
     if snapshot::phase(phase) {
         return snapshot::seed(url);
     }
@@ -155,7 +159,8 @@ pub(super) fn run() -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || port == 0
-        || !(live::phase(&phase)
+        || !(queue::phase(&phase)
+            || live::phase(&phase)
             || matches!(
                 phase.as_str(),
                 "work"
@@ -197,6 +202,7 @@ pub(super) fn run() -> Result<()> {
                 "decision" | "decision-reopen" => "decision-b",
                 "goal" | "goal-reopen" => "goal",
                 "layout" => "left",
+                "queue" | "queue-reopen" => "reading-twelve",
                 "snapshot" | "snapshot-reopen" => "snapshot",
                 "smart" => "form",
                 "checkpoint" => "scroll",
@@ -214,7 +220,7 @@ pub(super) fn run() -> Result<()> {
     fs::create_dir(super::profile_root())?;
     if matches!(
         phase.as_str(),
-        "reopen" | "decision-reopen" | "goal-reopen" | "snapshot-reopen"
+        "reopen" | "decision-reopen" | "goal-reopen" | "snapshot-reopen" | "queue-reopen"
     ) {
         let mut bytes = Vec::new();
         std::io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
@@ -222,6 +228,8 @@ pub(super) fn run() -> Result<()> {
             decision::safe_reopen(&bytes, &title, &url)?;
         } else if phase == "goal-reopen" {
             goal::safe_reopen(&bytes, &title, &url)?;
+        } else if phase == "queue-reopen" {
+            queue::safe_reopen(&bytes, &url, queue::local_epoch()?)?;
         } else if phase == "snapshot-reopen" {
             snapshot::safe_reopen(&bytes, &url)?;
         } else {
@@ -292,6 +300,7 @@ enum Op {
     Layout(layout::Step),
     Live(live::Step),
     Snapshot(snapshot::Step),
+    Queue(queue::Action),
     Host(Check),
     Tools,
     Wait(Surface, String),
@@ -315,6 +324,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     }
     let mut p = vec![("owned foreground and initial model", Op::Host(Check::Begin))];
     if matches!(phase, "work" | "reopen" | "checkpoint")
+        || queue::phase(phase)
         || decision::phase(phase)
         || goal::phase(phase)
     {
@@ -327,6 +337,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
         ]);
     }
     match phase{
+        "queue"|"queue-reopen"=>p.extend(queue::plan(phase,url)),
         "decision"|"decision-reopen"=>p.extend(decision::plan(phase,title,url)),
         "goal"|"goal-reopen"=>p.extend(goal::plan(phase,title)),
         "work"|"reopen"=>{
@@ -468,6 +479,13 @@ fn surface<'a>(
 }
 
 type Reply = Arc<Mutex<Option<String>>>;
+#[derive(Default, PartialEq, Eq)]
+enum DockApproach {
+    #[default]
+    Initial,
+    Moving,
+    Hovered,
+}
 #[derive(Default)]
 struct Io {
     quote_gate: Option<(bool, bool, bool, &'static str)>,
@@ -475,6 +493,7 @@ struct Io {
     eval: Option<Reply>,
     sent: Option<Rc<Cell<Option<bool>>>>,
     pos: Option<[f64; 2]>,
+    dock_approach: DockApproach,
     sample: Option<([f64; 4], f64)>,
     waiting: Option<&'static str>,
     n: u8,
@@ -530,7 +549,11 @@ impl Io {
         if !state {
             return Err("Owned controller rejected native input".into());
         }
-        self.n += 1;
+        if self.dock_approach == DockApproach::Moving {
+            self.dock_approach = DockApproach::Hovered;
+        } else {
+            self.n += 1;
+        }
         Ok(true)
     }
     fn not_ready(&mut self, reason: &'static str) -> Result<bool> {
@@ -585,12 +608,30 @@ impl Io {
         if !visible.as_bool() || !fixture_enabled(v)? {
             return self.not_ready("controller");
         }
+        // The clean fixture's default left click-mode dock requests a native
+        // hover peek after 180 ms. CDP mousePressed can itself enter the dock:
+        // its initially stable center then moves horizontally mid-click.
+        let peek_width = if self.dock_approach == DockApproach::Hovered {
+            if !b.dock_peek || b.dock_expanded {
+                return self.not_ready("owned default dock hover peek");
+            }
+            Some(
+                b.layout_bounds()
+                    .0
+                    .size
+                    .to_logical::<f64>(b.window.scale_factor())
+                    .width,
+            )
+        } else {
+            None
+        };
         let js = format!(
-            "{}({}, {}, {}, ({guard}))",
+            "{}({}, {}, {}, ({guard}), {})",
             include_str!("../tools/nav-workflow-hit.js"),
             json!(sel),
             self.n != 0,
-            json!(self.pos)
+            json!(self.pos),
+            json!(peek_width)
         );
         let Some(raw) = self.evaluate(v, &js)? else {
             return Ok(false);
@@ -600,9 +641,13 @@ impl Io {
                 "document" => "document",
                 "motion" => "target/ancestor motion",
                 "candidate" => "new target",
+                "peek" => "rendered owned dock hover peek",
                 "unavailable" => "unavailable target",
                 "occluded" => "center occluded",
                 "origin-occluded" => "press point occluded",
+                "replaced" if self.dock_approach == DockApproach::Hovered => {
+                    return Err("Owned dock target replaced after pointer approach".into());
+                }
                 "replaced" => "target replaced",
                 _ => return Err("Unexpected pointer diagnostic".into()),
             };
@@ -641,6 +686,19 @@ impl Io {
                 self.send(v, "Input.insertText", json!({"text":text}))?;
             }
             Input::Click(_) => {
+                if matches!(which, Surface::Dock) && self.dock_approach == DockApproach::Initial {
+                    // One unpressed move to this exact, already hit-tested control.
+                    // Wait for the real owner + rendered peek, then obtain two NEW
+                    // stable frames. No retry, no activation or press point yet.
+                    self.send(
+                        v,
+                        "Input.dispatchMouseEvent",
+                        json!({"type":"mouseMoved","x":x,"y":y,"buttons":0}),
+                    )?;
+                    self.dock_approach = DockApproach::Moving;
+                    self.sample = None;
+                    return Ok(false);
+                }
                 let [px, py] = *self.pos.get_or_insert([x, y]);
                 if (px - x).abs() > 0.5 || (py - y).abs() > 0.5 {
                     let axis = match ((px - x).abs() > 0.5, (py - y).abs() > 0.5) {
@@ -687,6 +745,10 @@ impl Driver {
         use AppEvent::Ui;
         if live::phase(&self.phase) {
             self.observe_live(e);
+            return;
+        }
+        if queue::phase(&self.phase) {
+            self.observe_queue(e);
             return;
         }
         if goal::phase(&self.phase) && self.observe_goal(e) {
@@ -791,7 +853,9 @@ impl Driver {
                 if !b.smart_close_foreground() {
                     return Ok(false);
                 }
-                if decision::phase(&self.phase) {
+                if queue::phase(&self.phase) {
+                    self.queue_begin(b)?;
+                } else if decision::phase(&self.phase) {
                     self.decision_start(b)?;
                 } else if goal::phase(&self.phase) {
                     if !self.goal_start(b)? {
@@ -1123,6 +1187,7 @@ impl Driver {
                     .advance(step, w, &self.url, &self.path, &mut self.io)?
             }
             Op::Live(step) => self.live_check(w, step)?,
+            Op::Queue(action) => self.queue_action(w, action)?,
             Op::Host(check) => self.host(w, check)?,
             Op::Snapshot(step) => self.snapshot_check(w, step)?,
             Op::Tools => {
@@ -1162,6 +1227,13 @@ impl Driver {
                 let done = self.io.input(b, view, v, &self.url, sel, Input::Click(n))?;
                 // The grant starts only once the release at the exact second-row
                 // control has been sent; rendering/cancel/hover/down cannot grant it.
+                if self.phase == "queue-reopen"
+                    && sel == queue::OPEN
+                    && self.io.n == 1
+                    && self.io.sent.is_some()
+                {
+                    self.open_armed = true;
+                }
                 if self.phase == "decision-reopen"
                     && sel == decision::SOURCE_TWO
                     && self.io.n == 1

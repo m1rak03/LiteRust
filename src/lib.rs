@@ -87,3 +87,5 @@ pub mod window_close;
 
 #[cfg(test)]
 mod goal_session_tests;
+
+pub mod pencil_drawing;

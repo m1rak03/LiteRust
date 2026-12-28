@@ -1,0 +1,53 @@
+name: Standalone pencil drawing (not a browser feature)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/pencil-draw-gate.yml'
+      - 'examples/pencil_draw_fixture.rs'
+      - 'examples/pencil_draw/**'
+      - 'examples/annotation_layer/**'
+      - 'tests/pencil_draw_fixture_contract.rs'
+      - 'tools/pencil-draw-driver.py'
+      - 'tools/test-pencil-draw-driver.py'
+      - 'tools/annotation-overlay-driver.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Bound synthetic gestures and drawing model
+        shell: pwsh
+        run: |
+          python -B tools/test-pencil-draw-driver.py
+          if ($LASTEXITCODE -ne 0) { throw 'Pencil driver preflight failed' }
+          cargo test --locked --no-default-features --test pencil_draw_fixture_contract
+          if ($LASTEXITCODE -ne 0) { throw 'Pencil model failed' }
+      - name: Build isolated native drawing example
+        shell: pwsh
+        run: |
+          $manifest = (Resolve-Path examples/annotation_layer/native-ci.manifest).Path
+          cargo rustc --locked --release --example pencil_draw_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone draw example did not build' }
+          $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]' })
+          if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }
+          Copy-Item $loader[0].FullName target/release/examples/WebView2Loader.dll
+      - name: Require actual pointer strokes, native painting and passive routing
+        shell: pwsh
+        run: |
+          python -B tools/pencil-draw-driver.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native pencil evidence NOT verified' }

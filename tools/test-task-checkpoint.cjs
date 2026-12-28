@@ -49,6 +49,32 @@ try {
  await btn('Restore separately').click();await btn('Confirm restore').focus();await p.keyboard.press('Enter');
  assert.deepEqual((await log()).at(-1),{action:'checkpoint_restore',payload:{id:12,context_key:'space-a'}});
  assert.equal(await btn('Confirm restore').count(),0);
+ // Separate restoration deliberately detaches into ordinary workspace 0.
+ // Never promise a contextual return card across workspaces or for legacy rows.
+ const disclosure=()=>root.locator('.ck-confirm').innerText();
+ const checkpointRestore=async (entry, pattern, absent=null)=>{
+   await update({...blank,entries:[{...entry}]});
+   const before=await log();await btn('Restore separately').click();
+   assert.match(await disclosure(),pattern);
+   if(absent)assert.doesNotMatch(await disclosure(),absent);
+   assert.deepEqual(await log(),before);
+   await btn('Cancel').click();assert.deepEqual(await log(),before);
+ };
+ await checkpointRestore(row,/older checkpoint has no recorded workspace/i,/open this page with task context/i);
+ await checkpointRestore({...row,workspace:0},/task context is shown only on eligible pages/i,/ordinary workspace|older checkpoint/i);
+ const named={...row,workspace:4};
+ await checkpointRestore(named,/new window opens in the ordinary workspace.*reason and notes stay in their original workspace/is);
+ await btn('Restore separately').click();
+ assert.match(await disclosure(),/open this page with task context/i);
+ await btn('Cancel').click();
+ await btn('Open this page with task context').click();
+ assert.deepEqual((await log()).at(-1),{action:'checkpoint_return_tab',payload:{id:12,tab_index:0,context_key:'space-a'}});
+ await btn('Restore separately').click();await btn('Confirm restore').click();
+ assert.deepEqual((await log()).at(-1),{action:'checkpoint_restore',payload:{id:12,context_key:'space-a'}});
+ await checkpointRestore({...named,tabs:[reduced],active:0,split:null,groups:[]},/reason and notes stay in their original workspace/i,/open this page with task context/i);
+ await checkpointRestore({...row,workspace:0,tabs:[reduced],active:0,split:null,groups:[]},/no saved page is eligible for task context/i,/open this page with task context/i);
+ await update({...blank,entries:[row]});
+ passed('restore confirmation distinguishes named, ordinary and legacy contexts; same-workspace return remains explicit and no ordinary restore carries notes');
  const observe=btn('Record current observation');assert.equal(await observe.count(),1);await observe.click();
  assert.deepEqual((await log()).at(-1),{action:'checkpoint_observe',payload:{id:12,tab_index:0,context_key:'space-a'}});passed('opening details/cancel never navigates; explicit restore and observation send exact native intents only');
  await btn('Delete').click();await btn('Confirm delete').click();const rm=(await log()).at(-1);assert.deepEqual(rm.payload,{request:rm.payload.request,mutation:{op:'remove',id:12},context_key:'space-a'});
@@ -88,6 +114,12 @@ try {
  assert.match(await root.innerText(),/Позиция неизвестна/);assert.match(await root.innerText(),/Наблюдений нет/);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await p.evaluate(()=>document.body.style.zoom='1.5');assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await update({...blank,entries:[{...row,workspace:4}]});
+ await btn('Открыть отдельно').click();
+ assert.match(await disclosure(),/причина и заметки останутся в исходном пространстве/i);
+ assert.match(await disclosure(),/Открыть эту страницу с заметками задачи/i);
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await btn('Отмена').click();await btn('Подробнее').focus();
  assert(await btn('Подробнее').evaluate(e=>e.matches(':focus')));await update({...blank,entries:[row]});
  assert(await btn('Подробнее').evaluate(e=>e.matches(':focus')));passed('Russian 320px layout at 150% fits; keyboard focus survives routine state refresh');
  await p.evaluate(()=>{window.panel.destroy();window.panel.update({private_mode:false,entries:[]});window.panel.ack({request:1,ok:true})});

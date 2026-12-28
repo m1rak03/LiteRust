@@ -13,6 +13,21 @@ const {chromium}=require('playwright');
       window.sent??=[];window.ipc={postMessage:s=>sent.push(JSON.parse(s))};
       browserUpdate({...state,tabs,active:0,live_ids:[],url:'',window_count:1});
     },tabState);
+    // Fresh --open-url starts with the first-run Accounts panel covering the
+    // page WebView. Exercise the real close control, not account-save (which
+    // sets a preference but keeps the service tab open).
+    await init(tabs);
+    await page.evaluate(()=>browserUpdate({...state,settings_tab:false,service_panel:'accounts',active:1,
+      tabs:[{id:1,title:'L22 Source'},{id:11,title:'Профили и аккаунты'}],url:'literust://accounts'}));
+    const accountClose=page.getByRole('button',{name:'Закрыть',exact:true}).and(page.locator('#accounts-close'));
+    assert.equal(await accountClose.count(),1,'unique accessible first-run Accounts Close');
+    assert(await accountClose.isVisible());
+    await page.evaluate(()=>{sent=[]});
+    await accountClose.click();
+    assert.deepEqual(await page.evaluate(()=>sent),[{action:'close_tab',index:1,tab_id:11}]);
+    await page.evaluate(()=>browserUpdate({...state,settings_tab:false,service_panel:null,tabs:[{id:1,title:'L22 Source'}],active:0,url:'http://127.0.0.1/'}));
+    assert(await accountClose.isHidden());
+    console.log('PASS: first-run Accounts has one named Close; click requests closing that service tab, not a preference or external account.');
     await init(tabs);
     const tab=id=>page.locator('[data-tab-id="'+id+'"]');
     const action=page.locator('#group-related');
