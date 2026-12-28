@@ -1,6 +1,7 @@
 /* Local editor component. No storage, navigation, printing or external resources.
  * Mount in a trusted service UI. onSave(snapshot, ack) must acknowledge the actual
- * native write (or return a boolean / Promise<boolean>); onPreview gets a copy.
+ * native write (or return a boolean / Promise<boolean>). onPreview gets a copy
+ * and a predicate for whether it still represents this editor document.
  * Host owns New/Open, confirms discard and passes {force:true} only after consent.
  */
 (() => {
@@ -774,7 +775,8 @@
     }
     function requestPreview(){
       if(!alive||typeof options.onPreview!=='function')return false;
-      options.onPreview(copy(model));return true;
+      const documentEpoch=epoch, snapshot=serialized;
+      options.onPreview(JSON.parse(snapshot),()=>alive&&epoch===documentEpoch&&serialized===snapshot);return true;
     }
     on(buttons.save,'click',save);
     on(buttons.preview,'click',requestPreview);

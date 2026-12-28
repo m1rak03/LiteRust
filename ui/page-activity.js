@@ -21,6 +21,7 @@
       for (const media of document.querySelectorAll('video, audio')) {
         if (!media.paused && !media.ended) return null;
       }
+      let rangeDefault;
       for (const field of document.querySelectorAll('input, textarea, select')) {
         if (field instanceof HTMLSelectElement) {
           if ([...field.options].some(option => option.selected !== option.defaultSelected) &&
@@ -28,7 +29,18 @@
         } else if (field.type === 'checkbox' || field.type === 'radio') {
           if (field.checked !== field.defaultChecked) return null;
         } else if (field.value !== field.defaultValue) {
-          return null;
+          if (field.type !== 'range') return null;
+          // The raw default can be empty, clamped or step-rounded. Let the
+          // browser normalize it on one detached control, never on the page.
+          if (!rangeDefault) {
+            rangeDefault = document.createElement('input');
+            rangeDefault.type = 'range';
+          }
+          rangeDefault.min = field.min;
+          rangeDefault.max = field.max;
+          rangeDefault.step = field.step;
+          rangeDefault.defaultValue = field.defaultValue;
+          if (field.value !== rangeDefault.value) return null;
         }
       }
       return [Math.round(window.scrollX), Math.round(window.scrollY)];

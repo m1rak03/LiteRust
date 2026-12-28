@@ -30,6 +30,43 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict'),fs=
  await p.locator('#office-margins').fill('21');
  await p.evaluate(({r3,rev2})=>host.reply({request:r3.request,ok:true,revision:{...rev2,sequence:3}}),{r3,rev2});
  assert(await p.locator('#office-preview').isHidden(),'layout change during request invalidates stale preview');
+ // The editor stays writable while native preparation is pending. A reply
+ // for the superseded draft must acknowledge its native revision, not render
+ // that draft or enable output. Count DOM insertions, not elapsed time.
+ let nextRevision={...rev2,sequence:3};
+ await p.evaluate(()=>{
+   const page=document.querySelector('#office-preview-page');
+   window.staleRenders=new MutationObserver(()=>{});
+   staleRenders.observe(page,{childList:true});
+ });
+ const observed={rendered:0,visible:0,outputEnabled:0};
+ for(let i=0;i<6;i++){
+   await p.locator('[data-office-action=preview]').click();
+   const job=await last();assert.equal(job.action,'office_prepare');assert.deepEqual(job.expected,nextRevision);
+   await p.locator('.office-editor__body').fill('Черновик '+i);
+   nextRevision={...nextRevision,sequence:nextRevision.sequence+1};
+   const result=await p.evaluate(({job,nextRevision})=>{
+     staleRenders.takeRecords();
+     host.reply({request:job.request,ok:true,revision:nextRevision});
+     return {rendered:staleRenders.takeRecords().reduce((sum,record)=>sum+record.addedNodes.length,0),
+       visible:Number(!document.querySelector('#office-preview').hidden),
+       outputEnabled:Number(!document.querySelector('#office-pdf').disabled||!document.querySelector('#office-native-print').disabled)};
+   },{job,nextRevision});
+   for(const key of Object.keys(observed))observed[key]+=result[key];
+   const ack=await last();assert.equal(ack.action,'office_ack');assert.equal(ack.request,job.request);assert.equal(ack.dirty,true);
+ }
+ assert.deepEqual(observed,{rendered:0,visible:0,outputEnabled:0},'superseded preview replies must not render or enable output');
+ await p.evaluate(()=>staleRenders.disconnect());
+ await p.locator('[data-office-action=preview]').click();const current=await last();
+ assert.equal(current.action,'office_prepare');assert.deepEqual(current.expected,nextRevision);
+ nextRevision={...nextRevision,sequence:nextRevision.sequence+1};
+ await p.evaluate(({current,nextRevision})=>host.reply({request:current.request,ok:true,revision:nextRevision}),{current,nextRevision});
+ assert.equal(await p.locator('#office-preview-page p').innerText(),'Черновик 5');
+ assert.equal(await p.locator('#office-preview-page h1').innerText(),'Заявление');
+ assert(await p.locator('#office-pdf').isEnabled());
+ await p.locator('#office-pdf').click();const latest=await last();
+ assert.equal(latest.action,'office_output');assert.equal(latest.preview_request,current.request);assert.deepEqual(latest.expected,nextRevision);
+ console.log('PASS: 6 superseded preview replies, 0 stale insertions / visible previews / enabled outputs; current draft still prepares and outputs');
  assert.deepEqual(errors,[]);
  console.log('PASS: bound load, save acknowledgement, preview revision and stale output guard');
  }finally{await b.close()}

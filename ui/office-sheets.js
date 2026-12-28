@@ -292,7 +292,7 @@
     const [editLabel,edit]=field(editArea,'textarea','', 'edit');edit.rows=2;edit.maxLength=LIMIT.cell;
     const [,kind]=field(editArea,'select',t.type,'kind');
     for(const key of ['auto','text','formula']){const o=el('option',kind,t[key]);o.value=key}
-    button(editArea,'apply',t.apply,()=>{if(apply()){draw(true);message(t.applied)}});
+    button(editArea,'apply',t.apply,()=>{if(apply()){focusCell();message(t.applied)}});
     button(editArea,'cancel',t.cancel,()=>{cancelDraft();focusCell()});
     const scroll=el('div',panel,undefined,'sheet-scroll');
     const size=el('div',panel,undefined,'sheet-actions');

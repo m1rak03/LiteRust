@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.LITERUST_TEST_BROWSER_EXECUTABLE || undefined });
   try {
     const settings = await browser.newPage({ viewport: { width: 670, height: 750 } });
     await settings.setContent(fs.readFileSync('ui/toolbar.html', 'utf8')
@@ -40,6 +40,24 @@ const fs = require('node:fs');
     assert.equal(await settings.locator('#resource-refresh').isEnabled(), true);
 
     const activity = fs.readFileSync('ui/page-activity.js', 'utf8');
+    const sliders = await browser.newPage();
+    await sliders.setContent(`<input type="range" aria-label="Volume">
+      <input type="range" min="10" max="20" step="2" aria-label="Size">
+      <input type="range" min="10" max="20" value="40" aria-label="Limit">`);
+    await sliders.addScriptTag({ content: activity });
+    const sliderRelease = () => sliders.evaluate(() => window.__liteRustReleasePosition());
+    assert.deepEqual(await sliders.locator('input').evaluateAll(fields => fields.map(f => f.value)), ['50','16','20']);
+    assert.deepEqual(await sliderRelease(), [0,0], 'untouched sliders have browser-normalized range defaults');
+    const size = sliders.getByRole('slider', { name: 'Size' });
+    await size.evaluate(f => { f.value = '18'; }); // a scripted page update, without input events
+    assert.equal(await sliderRelease(), null, 'a nondefault slider value still protects the tab');
+    await size.evaluate(f => { f.value = '16'; });
+    assert.deepEqual(await sliderRelease(), [0,0]);
+    await size.press('ArrowRight');
+    await size.press('ArrowLeft');
+    assert.equal(await size.inputValue(), '16');
+    assert.equal(await sliderRelease(), null, 'trusted edits still protect a slider even after undo');
+    await sliders.close();
     const page = await browser.newPage();
     await page.setContent('<input aria-label="Draft"><main style="height:5000px">Example</main>');
     await page.addScriptTag({content: activity});
@@ -66,7 +84,7 @@ const fs = require('node:fs');
     assert.equal(await release(), null);
     await page.getByRole('textbox', { name: 'Draft' }).fill('');
     assert.equal(await release(), null);
-    console.log('PASS: memory modes, partial metrics, live muted video and unsaved form protection');
+    console.log('PASS: memory modes, partial metrics, pristine/edited sliders, live muted video and unsaved form protection');
   } finally {
     await browser.close();
   }
