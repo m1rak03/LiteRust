@@ -1,0 +1,757 @@
+//! Unwired Windows-only adapter for the owned positional pencil. Actual app
+//! admission is disabled: closed-shadow scroll coverage, exact original-world
+//! cleanup, guarded save/compositor ordering, and integrated native UI conformance must pass.
+//! No public debug port, global hook/capture, page DOM mutation or implicit open.
+use crate::{
+    pencil_adapter_state::{Ack, Action, Command, Completion, Model, State, WindowGate},
+    pencil_drawing::{Color, Width},
+    pencil_host::{self as host, Call, Host, NativeSnapshot, Progress, Ticket},
+    pencil_profile::{self as storage, PencilSlot, ProfileDraft},
+    pencil_surface::{self as native, Notice, Placement, Surface},
+    pencil_surface_ink::Style,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
+use webview2_com::{
+    CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
+    DevToolsProtocolEventReceivedEventHandler,
+    Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DevToolsProtocolEventReceiver,
+    },
+};
+use windows::{
+    core::{w, Interface, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::*,
+    },
+};
+use wry::{WebView, WebViewExtWindows};
+
+/// Separate blocker: flipping the pure observer's constant alone must not
+/// activate unproved native cleanup, Save and actual browser entry-point work.
+pub const ADAPTER_CONFORMANCE_READY: bool = false;
+pub fn product_ready() -> bool {
+    host::PRODUCT_ADMISSION_READY && ADAPTER_CONFORMANCE_READY
+}
+const MAX_CDP: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Disabled,
+    Owner,
+    Native,
+    State,
+    Storage,
+    Cleanup,
+    UncertainSave,
+}
+type Result<T> = std::result::Result<T, Error>;
+
+/// Internal Rust events only, scoped to the exact owning BrowserProxy window.
+/// Never deserialize this enum from toolbar/dock/site IPC or log raw responses.
+pub enum Event {
+    Reply {
+        ticket: Ticket,
+        response: Option<String>,
+    },
+    Stroke {
+        epoch: u64,
+        count: usize,
+    },
+    Revoked {
+        epoch: u64,
+    },
+}
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PencilAdapterEvent(<redacted>)")
+    }
+}
+
+/// Caller constructs fresh from exact current Browser/LivePage fields on every
+/// operation. The adapter rechecks HWND/controller/viewport/focus itself: the
+/// snapshot does not assert those facts just by containing equal numbers.
+pub struct Live<'a> {
+    pub view: &'a WebView,
+    pub toolbar: &'a WebView,
+    pub root: HWND,
+    pub snapshot: &'a NativeSnapshot,
+}
+fn pid(hwnd: HWND) -> bool {
+    unsafe {
+        let mut p = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut p)) != 0 && p == std::process::id()
+    }
+}
+fn parent(controller: &ICoreWebView2Controller, root: HWND) -> Option<HWND> {
+    unsafe {
+        let mut p = HWND::default();
+        controller.ParentWindow(&mut p).ok()?;
+        (pid(root)
+            && pid(p)
+            && GetParent(p).ok() == Some(root)
+            && GetAncestor(p, GA_ROOT) == root
+            && IsWindowVisible(p).as_bool())
+        .then_some(p)
+    }
+}
+impl Live<'_> {
+    pub fn checked(&self) -> Option<&NativeSnapshot> {
+        self.check_snapshot(self.snapshot)
+    }
+    fn check_snapshot<'n>(&self, n: &'n NativeSnapshot) -> Option<&'n NativeSnapshot> {
+        unsafe {
+            if n.pid != std::process::id()
+                || n.root != self.root.0 as u64
+                || n.workspace!=0 // current sidecar supports ordinary workspace only
+            || GetForegroundWindow() != self.root
+                || IsIconic(self.root).as_bool()
+                || !IsWindowVisible(self.root).as_bool()
+            {
+                return None;
+            }
+            let c = self.view.controller();
+            let p = parent(&c, self.root)?;
+            let t = parent(&self.toolbar.controller(), self.root)?;
+            if self.toolbar.url().ok()?.as_str() != "about:blank"
+                || p == t
+                || n.parent != p.0 as u64
+                || n.controller != c.as_raw() as u64
+                || self.view.url().ok()?.as_str() != n.source
+            {
+                return None;
+            }
+            let mut r = RECT::default();
+            GetClientRect(p, &mut r).ok()?;
+            let place = Placement {
+                x: 0,
+                y: 0,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            };
+            let v = native::observe_viewport(self.view, self.root, place, 0, 0).ok()?;
+            if (v.left, v.top, v.width, v.height, v.dpi, v.zoom_bp)
+                != (n.left, n.top, n.width, n.height, n.dpi, n.zoom_bp)
+            {
+                return None;
+            }
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            GetGUIThreadInfo(0, &mut info).ok()?;
+            let f = info.hwndFocus;
+            if f.is_invalid()
+                || info.hwndActive != self.root
+                || GetForegroundWindow() != self.root
+                || !(f == p || f == t || IsChild(p, f).as_bool() || IsChild(t, f).as_bool())
+                || !info.hwndMenuOwner.is_invalid()
+                || !info.hwndMoveSize.is_invalid()
+                || info.flags.0 & 0x1e != 0
+            {
+                return None;
+            }
+            Some(n)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Revoker {
+    lease: host::Revoker,
+    surface: Rc<RefCell<Option<native::Revoker>>>,
+}
+impl Revoker {
+    /// Native lifecycle callback calls this synchronously BEFORE any effects.
+    /// Hidden+cancelled now, Guard destruction on owning page/adapter teardown.
+    pub fn revoke(&self) {
+        self.lease.revoke();
+        let surface = self.surface.borrow().clone();
+        if let Some(s) = surface {
+            s.revoke();
+        }
+    }
+    pub fn revoked(&self) -> bool {
+        self.lease.revoked()
+    }
+    pub fn paint_current(&self, now: Instant) -> bool {
+        if self.lease.paint_current(now) {
+            true
+        } else {
+            self.revoke();
+            false
+        }
+    }
+}
+
+/// Bound to a single original WebView2 controller. No method to choose a URL,
+/// endpoint or substitute a different core. Receiver registered before any call.
+struct Transport {
+    core: ICoreWebView2,
+    receiver: ICoreWebView2DevToolsProtocolEventReceiver,
+    token: i64,
+    revoker: Revoker,
+    events: Rc<dyn Fn(Event)>,
+    outstanding: Option<Ticket>,
+}
+unsafe fn bounded_event_string(
+    args:&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceivedEventArgs,
+) -> Option<String> {
+    let mut raw = PWSTR::null();
+    let result = args.ParameterObjectAsJson(&mut raw);
+    let owner = CoTaskMemPWSTR::from(raw);
+    let ptr = owner.as_ref().as_pcwstr().0;
+    if result.is_err() || ptr.is_null() {
+        return None;
+    }
+    let mut units = Vec::new();
+    for i in 0..=1024 {
+        let unit = *ptr.add(i);
+        if unit == 0 {
+            return String::from_utf16(&units).ok().filter(|s| s.len() <= 1024);
+        }
+        units.push(unit);
+    }
+    None
+}
+impl Transport {
+    fn attach(
+        view: &WebView,
+        revoker: Revoker,
+        epoch: u64,
+        events: Rc<dyn Fn(Event)>,
+    ) -> Result<Self> {
+        unsafe {
+            let core = view.webview();
+            let identity = core.as_raw() as usize;
+            let receiver = core
+                .GetDevToolsProtocolEventReceiver(w!("Runtime.bindingCalled"))
+                .map_err(|_| Error::Native)?;
+            let mut token = 0;
+            let r = revoker.clone();
+            let out = events.clone();
+            let handler =
+                DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
+                    let invalid = match (sender, args) {
+                        (Some(sender), Some(args)) if sender.as_raw() as usize == identity => {
+                            bounded_event_string(&args)
+                                .is_none_or(|raw| r.lease.binding_event(&raw))
+                        }
+                        _ => true,
+                    };
+                    if invalid {
+                        r.revoke();
+                        out(Event::Revoked { epoch });
+                    }
+                    Ok(())
+                }));
+            receiver
+                .add_DevToolsProtocolEventReceived(&handler, &mut token)
+                .map_err(|_| Error::Native)?;
+            Ok(Self {
+                core,
+                receiver,
+                token,
+                revoker,
+                events,
+                outstanding: None,
+            })
+        }
+    }
+    fn submit(&mut self, c: Call) -> Result<()> {
+        if self.revoker.revoked() || self.outstanding.is_some() {
+            return Err(Error::Owner);
+        }
+        self.outstanding = Some(c.ticket);
+        let out = self.events.clone();
+        let ticket = c.ticket;
+        let handler =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, raw| {
+                let response = (status.is_ok() && raw.len() <= MAX_CDP).then_some(raw);
+                out(Event::Reply { ticket, response });
+                Ok(())
+            }));
+        let method: Vec<u16> = c.method.encode_utf16().chain(Some(0)).collect();
+        let args: Vec<u16> = c.args.to_string().encode_utf16().chain(Some(0)).collect();
+        if unsafe {
+            self.core.CallDevToolsProtocolMethod(
+                PCWSTR(method.as_ptr()),
+                PCWSTR(args.as_ptr()),
+                &handler,
+            )
+        }
+        .is_err()
+        {
+            self.outstanding = None;
+            self.revoker.revoke();
+            return Err(Error::Native);
+        }
+        Ok(())
+    }
+    fn received(&mut self, ticket: Ticket) -> bool {
+        if self.outstanding != Some(ticket) {
+            return false;
+        }
+        self.outstanding = None;
+        true
+    }
+}
+impl Drop for Transport {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self
+                .receiver
+                .remove_DevToolsProtocolEventReceived(self.token);
+        }
+    }
+}
+
+/// Not wired into Browser. Root must keep this before dropping LivePage views;
+/// composed Revoker lives in page-scoped native callbacks, not global state.
+pub struct Adapter {
+    state: State,
+    // Idle availability is bound to a specific native snapshot too, rather
+    // than letting a stale toolbar Begin silently target a different tab.
+    ui_scope: NativeSnapshot,
+    gate: Rc<WindowGate>,
+    availability_epoch: u64,
+    host: Host,
+    transport: Option<Transport>,
+    revoker: Option<Revoker>,
+    surface: Option<Surface>,
+    draft: Option<ProfileDraft>,
+    epoch: Option<u64>,
+    intentional_close: Rc<Cell<bool>>,
+    events: Rc<dyn Fn(Event)>,
+}
+impl Adapter {
+    pub fn new(
+        owner: String,
+        availability_epoch: u64,
+        ui_scope: NativeSnapshot,
+        gate: Rc<WindowGate>,
+        events: Rc<dyn Fn(Event)>,
+    ) -> Result<Self> {
+        let state = State::new(owner, availability_epoch).map_err(|_| Error::State)?;
+        gate.claim(availability_epoch).map_err(|_| Error::State)?;
+        Ok(Self {
+            state,
+            ui_scope,
+            gate,
+            availability_epoch,
+            host: Host::default(),
+            transport: None,
+            revoker: None,
+            surface: None,
+            draft: None,
+            epoch: None,
+            intentional_close: Rc::new(Cell::new(false)),
+            events,
+        })
+    }
+    pub fn toolbar(&self, live: &Live<'_>) -> Option<Model> {
+        if !product_ready()
+            || !self.gate.current(self.availability_epoch)
+            || live.checked() != Some(&self.ui_scope)
+        {
+            return None;
+        }
+        self.state.model()
+    }
+    pub fn revoker(&self) -> Option<Revoker> {
+        self.revoker.clone()
+    }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.host.deadline()
+    }
+    fn submit(&mut self, call: Call) -> Result<()> {
+        self.transport.as_mut().ok_or(Error::Owner)?.submit(call)
+    }
+    fn live(&mut self, live: &Live<'_>) -> Result<()> {
+        if !self.gate.current(self.availability_epoch)
+            || live.checked() != Some(&self.ui_scope)
+            || self.revoker.as_ref().is_none_or(Revoker::revoked)
+            || self.host.owner(live.checked(), Instant::now()).is_none()
+        {
+            return Err(Error::Owner);
+        }
+        Ok(())
+    }
+    fn teardown(&mut self) {
+        if let Some(r) = self.revoker.take() {
+            r.revoke();
+        }
+        self.surface = None;
+        if let Some(mut d) = self.draft.take() {
+            d.dismiss();
+        }
+        self.host.revoke();
+        // Original isolated context cleanup is not yet proven; never send
+        // evaluation to a reused numeric context. Quarantine the lease and
+        // detach native receiver. This is a release blocker, not a clean ACK.
+        let unproved = if let Some(cleanup) = self.host.take_cleanup() {
+            let _ = self.host.acknowledge_cleanup(cleanup.epoch, false);
+            true
+        } else {
+            false
+        };
+        self.gate.retire(self.availability_epoch, unproved);
+        self.transport = None;
+        self.epoch = None;
+        self.state.retire();
+    }
+    pub fn revoke(&mut self) {
+        self.teardown()
+    }
+    pub fn command(&mut self, command: Command, live: &Live<'_>) -> Result<Option<Ack>> {
+        // Guard before any host lease allocation, native call or store read.
+        if !product_ready() {
+            return Err(Error::Disabled);
+        }
+        if !self.gate.current(self.availability_epoch) || live.checked() != Some(&self.ui_scope) {
+            self.teardown();
+            return Err(Error::Owner);
+        }
+        let action = match self.state.accept(command.clone()) {
+            Ok(a) => a,
+            Err(_) => return self.state.refuse(&command).map(Some).ok_or(Error::State),
+        };
+        let result = self.command_inner(action, live);
+        if result.is_err() {
+            self.teardown();
+        }
+        result
+    }
+    fn command_inner(&mut self, action: Action, live: &Live<'_>) -> Result<Option<Ack>> {
+        let ack = |st: &mut State, c| st.complete(c).map(Some).map_err(|_| Error::State);
+        match action {
+            Action::Begin => {
+                let n = live.checked().ok_or(Error::Owner)?;
+                let call = self
+                    .host
+                    .begin(n, Instant::now())
+                    .map_err(|_| Error::Owner)?;
+                let epoch = call.ticket.epoch();
+                self.epoch = Some(epoch);
+                let revoker = Revoker {
+                    lease: self.host.revoker().ok_or(Error::Owner)?,
+                    surface: Rc::new(RefCell::new(None)),
+                };
+                self.revoker = Some(revoker.clone());
+                self.transport = Some(Transport::attach(
+                    live.view,
+                    revoker,
+                    epoch,
+                    self.events.clone(),
+                )?);
+                self.submit(call)?;
+                Ok(None)
+            }
+            Action::Undo => {
+                self.live(live)?;
+                let s = self.surface.as_ref().ok_or(Error::State)?;
+                if s.stroke_count() != Some(self.state.path_count())
+                    || !s.undo().map_err(|_| Error::Native)?
+                {
+                    return Err(Error::State);
+                }
+                let remaining = s.stroke_count().ok_or(Error::Owner)?;
+                self.live(live)?;
+                ack(&mut self.state, Completion::Undone { remaining })
+            }
+            Action::Done => {
+                self.live(live)?;
+                if self.state.path_count() == 0 {
+                    return ack(&mut self.state, Completion::Refused);
+                }
+
+                let s = self.surface.take().ok_or(Error::State)?;
+                if s.stroke_count() != Some(self.state.path_count()) {
+                    return Err(Error::State);
+                }
+                s.done().map_err(|_| Error::Native)?;
+                let paths = s.completed().map_err(|_| Error::Native)?;
+                if paths.is_empty() || paths.len() != self.state.path_count() {
+                    return Err(Error::State);
+                }
+                // Synchronous native teardown BEFORE Review; never queue a
+                // delayed hide or tell the toolbar the child has vanished early.
+                self.intentional_close.set(true);
+                let result = s.dismiss();
+                self.intentional_close.set(false);
+                result.map_err(|_| Error::Native)?;
+                if let Some(r) = &self.revoker {
+                    r.surface.borrow_mut().take();
+                }
+                self.live(live)?;
+                let o = self
+                    .host
+                    .owner(live.checked(), Instant::now())
+                    .ok_or(Error::Owner)?;
+                let d = self.draft.as_mut().ok_or(Error::Storage)?;
+                for p in &paths {
+                    let style = p.style();
+                    d.add(Some(o), style.color, style.width, p.points())
+                        .map_err(|_| Error::Storage)?;
+                }
+                self.live(live)?;
+                ack(
+                    &mut self.state,
+                    Completion::Reviewed {
+                        remaining: paths.len(),
+                        child_destroyed: true,
+                    },
+                )
+            }
+            Action::Save => {
+                self.live(live)?;
+                if self.surface.is_some() || self.draft.is_none() {
+                    return Err(Error::State);
+                }
+                match self.host.verify_save(live.checked(), Instant::now()) {
+                    Ok(call) => {
+                        self.submit(call)?;
+                        Ok(None)
+                    }
+                    // Busy poll may be in flight; no implicit retry.
+                    Err(host::Error::Busy) => ack(&mut self.state, Completion::Refused),
+                    Err(_) => Err(Error::Owner),
+                }
+            }
+            Action::Dismiss => {
+                self.live(live)?;
+                if let Some(s) = self.surface.take() {
+                    s.dismiss().map_err(|_| Error::Native)?;
+                }
+                if let Some(mut d) = self.draft.take() {
+                    d.dismiss();
+                }
+                let out = ack(
+                    &mut self.state,
+                    Completion::Dismissed {
+                        child_destroyed: true,
+                    },
+                )?;
+                self.teardown();
+                Ok(out)
+            }
+        }
+    }
+    pub fn poll(&mut self, live: &Live<'_>) -> Result<()> {
+        if !product_ready() {
+            return Err(Error::Disabled);
+        }
+        if self.revoker.is_none() {
+            return Ok(());
+        }
+        let result = (|| {
+            if live.checked() != Some(&self.ui_scope) {
+                return Err(Error::Owner);
+            }
+            if let Some(s) = &self.surface {
+                if !s.current() {
+                    return Err(Error::Owner);
+                }
+            }
+            if let Some(call) = self
+                .host
+                .poll(live.checked(), Instant::now())
+                .map_err(|_| Error::Owner)?
+            {
+                self.submit(call)?
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.teardown();
+        }
+        result
+    }
+    pub fn receive(
+        &mut self,
+        event: Event,
+        live: &Live<'_>,
+        slot: Option<&PencilSlot<'_>>,
+        // Browser must inspect its actual current native and logical owner
+        // on every guard invocation; no cache or UI message pumping.
+        observe: &mut dyn FnMut() -> Option<NativeSnapshot>,
+    ) -> Result<Option<Ack>> {
+        if !product_ready() {
+            return Err(Error::Disabled);
+        }
+        let result = self.receive_inner(event, live, slot, observe);
+        if result.is_err() {
+            self.teardown();
+        }
+        result
+    }
+    fn receive_inner(
+        &mut self,
+        event: Event,
+        live: &Live<'_>,
+        slot: Option<&PencilSlot<'_>>,
+        observe: &mut dyn FnMut() -> Option<NativeSnapshot>,
+    ) -> Result<Option<Ack>> {
+        match event {
+            Event::Revoked { epoch } if Some(epoch) == self.epoch => Err(Error::Owner),
+            Event::Stroke { epoch, count } if Some(epoch) == self.epoch => {
+                self.live(live)?;
+                if self
+                    .surface
+                    .as_ref()
+                    .and_then(Surface::stroke_count)
+                    .is_none_or(|actual| actual < count)
+                {
+                    return Err(Error::State);
+                }
+                self.state.stroke(count).map_err(|_| Error::State)?;
+                Ok(None)
+            }
+            Event::Reply { ticket, response } if Some(ticket.epoch()) == self.epoch => {
+                if !self.transport.as_mut().is_some_and(|t| t.received(ticket)) {
+                    return Err(Error::Owner);
+                }
+                match self
+                    .host
+                    .reply(live.checked(), Instant::now(), ticket, response.as_deref())
+                    .map_err(|_| Error::Owner)?
+                {
+                    Progress::Ignored => Ok(None),
+                    Progress::Next(call) => {
+                        self.submit(call)?;
+                        Ok(None)
+                    }
+                    // The pure host uses Ready for both initial admission
+                    // AND successful periodic proof. Only an explicit pending
+                    // Begin may allocate a new native surface or draft.
+                    Progress::Ready if self.state.pending() != Some(Action::Begin) => {
+                        self.live(live)?;
+                        Ok(None)
+                    }
+                    Progress::Ready => {
+                        let owner = self
+                            .host
+                            .owner(live.checked(), Instant::now())
+                            .ok_or(Error::Owner)?;
+                        let viewport = owner.viewport;
+                        let d = slot
+                            .ok_or(Error::Storage)?
+                            .begin(owner)
+                            .map_err(|_| Error::Storage)?;
+                        let r = self.revoker.clone().ok_or(Error::Owner)?;
+                        let admit = r.clone();
+                        let gate = self.gate.clone();
+                        let ui_epoch = self.availability_epoch;
+                        let notice = r.clone();
+                        let emit = self.events.clone();
+                        let intentional = self.intentional_close.clone();
+                        let epoch = ticket.epoch();
+                        let s = Surface::open(
+                            live.view,
+                            Some(live.toolbar),
+                            live.root,
+                            Placement {
+                                x: 0,
+                                y: 0,
+                                width: i32::try_from(viewport.width).map_err(|_| Error::Owner)?,
+                                height: i32::try_from(viewport.height).map_err(|_| Error::Owner)?,
+                            },
+                            viewport,
+                            Style {
+                                color: Color::Amber,
+                                width: Width::Thick,
+                            },
+                            Rc::new(move || {
+                                gate.current(ui_epoch) && admit.paint_current(Instant::now())
+                            }),
+                            Rc::new(move |n| match n {
+                                Notice::Stroke { count, .. } => {
+                                    emit(Event::Stroke { epoch, count })
+                                }
+                                Notice::Revoked if !intentional.get() => {
+                                    notice.lease.revoke();
+                                    emit(Event::Revoked { epoch });
+                                }
+                                _ => {}
+                            }),
+                        )
+                        .map_err(|_| Error::Native)?;
+                        *r.surface.borrow_mut() = Some(s.revoker());
+                        self.draft = Some(d);
+                        self.surface = Some(s);
+                        self.live(live)?;
+                        self.state
+                            .complete(Completion::Began)
+                            .map(Some)
+                            .map_err(|_| Error::State)
+                    }
+                    Progress::SaveReady => {
+                        if self.state.pending() != Some(Action::Save) || self.surface.is_some() {
+                            return Err(Error::State);
+                        }
+                        let slot = slot.ok_or(Error::Storage)?;
+                        let initial = observe()
+                            .filter(|n| live.check_snapshot(n).is_some() && n == &self.ui_scope);
+                        let authorization = self
+                            .host
+                            .take_save_authorization(initial.as_ref(), Instant::now())
+                            .ok_or(Error::Owner)?;
+                        let draft = self.draft.as_mut().ok_or(Error::Storage)?;
+                        let gate = &self.gate;
+                        let ui_epoch = self.availability_epoch;
+                        // Guard invokes an independently fresh Browser snapshot
+                        // and native measurement at transaction entry, staged
+                        // CAS/rename, and after OS replacement. Never a copied
+                        // Owner or queued retry. Product remains false until
+                        // original-world cleanup and compositor race proved.
+                        let outcome = authorization.with_probe(
+                            || {
+                                let native = observe().filter(|n| {
+                                    gate.current(ui_epoch) && live.check_snapshot(n).is_some()
+                                });
+                                (native, Instant::now())
+                            },
+                            |current| slot.save(draft, current),
+                        );
+                        match outcome {
+                            Ok(_) => {
+                                if self.revoker.as_ref().is_none_or(Revoker::revoked) {
+                                    return Err(Error::UncertainSave);
+                                }
+                                let out = self
+                                    .state
+                                    .complete(Completion::Saved)
+                                    .map(Some)
+                                    .map_err(|_| Error::UncertainSave)?;
+                                self.teardown();
+                                Ok(out)
+                            }
+                            // Storage can report ordinary I/O errors only if
+                            // prior bytes were proved unchanged. No "not
+                            // applied" receipt for possible replacement.
+                            Err(storage::Error::Indeterminate) => Err(Error::UncertainSave),
+                            Err(storage::Error::Storage(_)) => {
+                                self.live(live)?;
+                                self.state
+                                    .complete(Completion::Refused)
+                                    .map(Some)
+                                    .map_err(|_| Error::State)
+                            }
+                            Err(_) => Err(Error::Storage),
+                        }
+                    }
+                }
+            }
+            _ => Ok(None), // retired epoch
+        }
+    }
+}
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}

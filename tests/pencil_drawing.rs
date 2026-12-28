@@ -59,7 +59,7 @@ fn explicit_only_roundtrip_exact_workspace_and_geometry() {
     let o = owner();
     let (id, bytes) = save(o, None);
     assert_eq!(id, 1);
-    let empty = Draft::begin(o, Some(&bytes)).unwrap();
+    let mut empty = Draft::begin(o, Some(&bytes)).unwrap();
     assert_eq!(
         empty.prepare_save(Some(o), Some(&bytes)),
         Err(Error::Invalid)
@@ -145,18 +145,18 @@ fn transactional_stale_deleted_recreated_and_byte_changed_bindings() {
     let o = owner();
     let (a, bytes) = save(o, None);
     let (_, next) = save(o, Some(&bytes));
-    let d = Draft::open_explicit(o, &bytes, a).unwrap();
+    let mut d = Draft::open_explicit(o, &bytes, a).unwrap();
     assert_eq!(d.prepare_save(Some(o), Some(&next)), Err(Error::Changed));
-    let old = Draft::open_explicit(o, &bytes, a).unwrap();
+    let mut old = Draft::open_explicit(o, &bytes, a).unwrap();
     assert_eq!(old.prepare_save(Some(o), None), Err(Error::Changed));
     let mut changed_bytes = bytes.clone();
     changed_bytes.push(b' ');
-    let old = Draft::open_explicit(o, &bytes, a).unwrap();
+    let mut old = Draft::open_explicit(o, &bytes, a).unwrap();
     assert_eq!(
         old.prepare_save(Some(o), Some(&changed_bytes)),
         Err(Error::Changed)
     );
-    let stale = Draft::open_explicit(o, &bytes, a).unwrap();
+    let mut stale = Draft::open_explicit(o, &bytes, a).unwrap();
     let deleted = Draft::open_explicit(o, &bytes, a)
         .unwrap()
         .prepare_delete(Some(o), Some(&bytes))
@@ -298,7 +298,7 @@ fn no_op_is_byte_exact_other_record_is_preserved_and_revision_never_wraps() {
     let mut vmax: Value = serde_json::from_slice(&removed).unwrap();
     vmax["revision"] = json!((1u64 << 53) - 1);
     let max = serde_json::to_vec(&vmax).unwrap();
-    let known = Draft::open_explicit(o, &max, id).unwrap();
+    let mut known = Draft::open_explicit(o, &max, id).unwrap();
     assert_eq!(known.prepare_delete(Some(o), Some(&max)), Err(Error::Limit));
 }
 #[test]
@@ -387,4 +387,31 @@ fn wire_rejects_positional_arrays_in_place_of_named_records() {
             "unnamed record type {i} accepted"
         );
     }
+}
+
+#[test]
+fn draft_owns_bounded_identity_and_preparation_failure_preserves_strokes_until_owner_aba() {
+    let o = owner();
+    let mut d = {
+        let u = o.page.url.to_owned();
+        let frame = o.frame.to_owned();
+        let loader = o.loader.to_owned();
+        let mut borrowed = o;
+        borrowed.page.url = &u;
+        borrowed.frame = &frame;
+        borrowed.loader = &loader;
+        Draft::begin(borrowed, None).unwrap()
+    }; // all owner strings already dropped
+    d.add(Some(o), Color::Blue, Width::Thin, &line()).unwrap();
+    assert_eq!(
+        d.prepare_save(Some(o), Some(b"changed")),
+        Err(Error::Changed)
+    );
+    assert_eq!(d.strokes(Some(o)).unwrap()[0].points(), &line());
+    let first = d.prepare_save(Some(o), None).unwrap();
+    assert_eq!(d.prepare_save(Some(o), None).unwrap(), first);
+    let mut aba = o;
+    aba.epoch += 2; // same URL, strings, viewport, after leave+return
+    assert!(d.strokes(Some(aba)).is_err());
+    assert!(d.strokes(Some(o)).is_err());
 }

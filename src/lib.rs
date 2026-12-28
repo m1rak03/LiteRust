@@ -89,3 +89,14 @@ pub mod window_close;
 mod goal_session_tests;
 
 pub mod pencil_drawing;
+pub mod pencil_host;
+pub mod pencil_profile;
+
+pub mod checkpoint_context_transfer;
+#[cfg(all(windows, feature = "desktop"))]
+pub mod pencil_surface;
+pub mod pencil_surface_ink;
+
+#[cfg(all(windows, feature = "desktop"))]
+pub mod pencil_adapter;
+pub mod pencil_adapter_state;

@@ -27,3 +27,9 @@
 #checkpoint-return-card{margin:0 0 14px;padding:12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 #checkpoint-return-card :is(h3,p){margin:0 0 .45em}
 #checkpoint-return-card p{white-space:pre-wrap}
+
+/* Optional host-authorized transfer; literal full preview, usable at narrow zoom. */
+.lr-task-checkpoint .ck-copy-options,.lr-task-checkpoint .ck-copy-preview{margin:0;padding:.6rem;min-inline-size:0;border:1px solid var(--line,#50665c);border-radius:.5rem;display:grid;gap:.45rem}
+.lr-task-checkpoint .ck-copy-choice{display:flex;gap:.5rem;align-items:flex-start;cursor:pointer}
+.lr-task-checkpoint .ck-copy-choice input{appearance:auto;width:auto;margin:.25em 0 0;padding:0;flex:none}
+.lr-task-checkpoint .ck-copy-preview p{white-space:pre-wrap;unicode-bidi:plaintext}

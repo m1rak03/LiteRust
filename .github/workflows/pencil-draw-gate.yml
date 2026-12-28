@@ -8,6 +8,10 @@ on:
       - 'examples/pencil_draw/**'
       - 'examples/annotation_layer/**'
       - 'tests/pencil_draw_fixture_contract.rs'
+      - 'tests/pencil_surface_model.rs'
+      - 'src/pencil_surface*.rs'
+      - 'src/pencil_drawing.rs'
+      - 'src/lib.rs'
       - 'tools/pencil-draw-driver.py'
       - 'tools/test-pencil-draw-driver.py'
       - 'tools/annotation-overlay-driver.py'
@@ -35,7 +39,7 @@ jobs:
         run: |
           python -B tools/test-pencil-draw-driver.py
           if ($LASTEXITCODE -ne 0) { throw 'Pencil driver preflight failed' }
-          cargo test --locked --no-default-features --test pencil_draw_fixture_contract
+          cargo test --locked --no-default-features --test pencil_draw_fixture_contract --test pencil_surface_model
           if ($LASTEXITCODE -ne 0) { throw 'Pencil model failed' }
       - name: Build isolated native drawing example
         shell: pwsh

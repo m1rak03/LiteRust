@@ -1,8 +1,10 @@
 //! Scoped black-box UI Automation client. Only a disposable descendant job and
 //! its verified foreground root/owned popup are eligible for input.
+use super::{can_reacquire, ApiKind};
 use std::{
     env,
     error::Error,
+    fmt,
     io::{self, Write},
     mem::size_of,
     os::windows::ffi::OsStrExt,
@@ -20,6 +22,42 @@ use windows::{
 };
 type R<T> = Result<T, Box<dyn Error>>;
 type El = IUIAutomationElement;
+#[derive(Debug)]
+struct ApiFailure {
+    name: &'static str,
+    kind: ApiKind,
+    hresult: u32,
+}
+impl fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.hresult == 0 {
+            write!(f, "{}: no COM/Win32 result (HRESULT 0x00000000)", self.name)
+        } else {
+            write!(f, "{}: HRESULT 0x{:08X}", self.name, self.hresult)
+        }
+    }
+}
+impl Error for ApiFailure {}
+fn api<T>(name: &'static str, kind: ApiKind, result: windows::core::Result<T>) -> R<T> {
+    result.map_err(|e| {
+        Box::new(ApiFailure {
+            name,
+            kind,
+            hresult: e.code().0 as u32,
+        }) as Box<dyn Error>
+    })
+}
+// Stage names are compile-time fixture labels only, never provider-supplied text.
+fn phase<T>(name: &'static str, result: R<T>) -> R<T> {
+    result.map_err(|e| {
+        let detail = e.downcast_ref::<windows::core::Error>().map_or_else(
+            || e.to_string(),
+            |w| format!("HRESULT 0x{:08X}", w.code().0 as u32),
+        );
+        format!("{name}: {detail}").into()
+    })
+}
+
 struct Owned(HANDLE);
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -128,9 +166,17 @@ impl Scope {
     }
     unsafe fn member(&self, p: u32) -> R<()> {
         ok(p != 0, "missing provider PID")?;
-        let handle = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p)?);
+        let handle = Owned(api(
+            "OpenProcess(provider)",
+            ApiKind::Strict,
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p),
+        )?);
         let mut yes = windows::core::BOOL::default();
-        IsProcessInJob(handle.0, Some(self.app.job.0), &mut yes)?;
+        api(
+            "IsProcessInJob(provider)",
+            ApiKind::Strict,
+            IsProcessInJob(handle.0, Some(self.app.job.0), &mut yes),
+        )?;
         ok(
             yes.as_bool(),
             "provider process is not in this disposable job",
@@ -169,41 +215,101 @@ impl Scope {
         }
         handles
             .into_iter()
-            .map(|h| Ok(self.ui.ElementFromHandle(h)?))
+            .map(|h| {
+                api(
+                    "ElementFromHandle",
+                    ApiKind::QueryObject,
+                    self.ui.ElementFromHandle(h),
+                )
+            })
             .collect()
     }
     unsafe fn items(&self, root: &El, t: UIA_CONTROLTYPE_ID) -> R<Vec<El>> {
-        let c = self
-            .ui
-            .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0))?;
-        let list = root.FindAll(TreeScope_Descendants, &c)?;
-        let n = list.Length()?;
+        let c = api(
+            "CreatePropertyCondition",
+            ApiKind::Strict,
+            self.ui
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)),
+        )?;
+        let list = api(
+            "FindAll(Descendants)",
+            ApiKind::QueryObject,
+            root.FindAll(TreeScope_Descendants, &c),
+        )?;
+        let n = api("ElementArray.Length", ApiKind::QueryProperty, list.Length())?;
         ok((0..=512).contains(&n), "unexpected accessibility subtree")?;
-        (0..n).map(|i| Ok(list.GetElement(i)?)).collect()
+        (0..n)
+            .map(|i| {
+                api(
+                    "ElementArray.GetElement",
+                    ApiKind::QueryObject,
+                    list.GetElement(i),
+                )
+            })
+            .collect()
     }
     unsafe fn guard(&self, e: &El, menu: bool) -> R<()> {
         self.foreground()?;
-        self.member(e.CurrentProcessId()?.try_into()?)?;
+        self.member(
+            api(
+                "target.CurrentProcessId",
+                ApiKind::Strict,
+                e.CurrentProcessId(),
+            )?
+            .try_into()?,
+        )?;
         ok(
-            e.CurrentIsEnabled()?.as_bool() && !e.CurrentIsOffscreen()?.as_bool(),
+            api(
+                "CurrentIsEnabled",
+                ApiKind::QueryProperty,
+                e.CurrentIsEnabled(),
+            )?
+            .as_bool()
+                && !api(
+                    "CurrentIsOffscreen",
+                    ApiKind::QueryProperty,
+                    e.CurrentIsOffscreen(),
+                )?
+                .as_bool(),
             "target disabled or offscreen",
         )?;
         let roots = self.roots(menu)?;
-        let walker = self.ui.RawViewWalker()?;
+        let walker = api("RawViewWalker", ApiKind::Strict, self.ui.RawViewWalker())?;
         let mut at = e.clone();
         for _ in 0..48 {
             for root in &roots {
-                if self.ui.CompareElements(&at, root)?.as_bool() {
+                if api(
+                    "CompareElements(ancestor, root)",
+                    ApiKind::Strict,
+                    self.ui.CompareElements(&at, root),
+                )?
+                .as_bool()
+                {
                     return Ok(());
                 }
             }
             // Never walk through an unrelated provider or across a foreign HWND.
-            self.member(at.CurrentProcessId()?.try_into()?)?;
-            let h = at.CurrentNativeWindowHandle()?;
+            self.member(
+                api(
+                    "ancestor.CurrentProcessId",
+                    ApiKind::Strict,
+                    at.CurrentProcessId(),
+                )?
+                .try_into()?,
+            )?;
+            let h = api(
+                "ancestor.CurrentNativeWindowHandle",
+                ApiKind::Strict,
+                at.CurrentNativeWindowHandle(),
+            )?;
             if !h.is_invalid() {
                 self.window(h)?;
             }
-            at = walker.GetParentElement(&at)?;
+            at = api(
+                "RawView.GetParentElement",
+                ApiKind::QueryObject,
+                walker.GetParentElement(&at),
+            )?;
         }
         Err("could not bind target to a known root".into())
     }
@@ -218,17 +324,41 @@ impl Scope {
         let mut found: Option<El> = None;
         for root in self.roots(menu)? {
             for e in self.items(&root, t)? {
-                if (!id.is_empty() && e.CurrentAutomationId()? != id)
+                if (!id.is_empty()
+                    && api(
+                        "CurrentAutomationId",
+                        ApiKind::QueryProperty,
+                        e.CurrentAutomationId(),
+                    )? != id)
                     || (!names.is_empty()
-                        && !names.contains(&e.CurrentName()?.to_string().as_str()))
-                    || !e.CurrentIsEnabled()?.as_bool()
-                    || e.CurrentIsOffscreen()?.as_bool()
+                        && !names.contains(
+                            &api("CurrentName", ApiKind::QueryProperty, e.CurrentName())?
+                                .to_string()
+                                .as_str(),
+                        ))
+                    || !api(
+                        "CurrentIsEnabled",
+                        ApiKind::QueryProperty,
+                        e.CurrentIsEnabled(),
+                    )?
+                    .as_bool()
+                    || api(
+                        "CurrentIsOffscreen",
+                        ApiKind::QueryProperty,
+                        e.CurrentIsOffscreen(),
+                    )?
+                    .as_bool()
                 {
                     continue;
                 }
                 if let Some(prev) = &found {
                     ok(
-                        self.ui.CompareElements(prev, &e)?.as_bool(),
+                        api(
+                            "CompareElements(unique target)",
+                            ApiKind::Strict,
+                            self.ui.CompareElements(prev, &e),
+                        )?
+                        .as_bool(),
                         "ambiguous named UIA target",
                     )?;
                 } else {
@@ -243,26 +373,53 @@ impl Scope {
     }
     unsafe fn wait(&self, t: UIA_CONTROLTYPE_ID, names: &[&str], id: &str, menu: bool) -> R<El> {
         let until = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(e) = self.find(t, names, id, menu)? {
-                return Ok(e);
+        let mut last_transient = None;
+        while Instant::now() < until {
+            // Each new observation traverses only owner-verified roots; a
+            // disappearing element/ancestor is not permission to dispatch.
+            match self.find(t, names, id, menu) {
+                Ok(Some(e)) => {
+                    if let Some(detail) = last_transient {
+                        eprintln!("Reacquired the exact owned UIA target after: {detail}");
+                    }
+                    return Ok(e);
+                }
+                Ok(None) => {}
+                Err(e)
+                    if e.downcast_ref::<ApiFailure>()
+                        .is_some_and(|a| can_reacquire(a.kind, a.hresult)) =>
+                {
+                    self.foreground()?;
+                    last_transient = Some(e.to_string());
+                }
+                Err(e) => return Err(e),
             }
-            if Instant::now() >= until {
-                return Err(format!("not exposed in owned UIA tree: {id} {names:?}").into());
-            }
-            thread::sleep(Duration::from_millis(85));
+            thread::sleep(
+                Duration::from_millis(85).min(until.saturating_duration_since(Instant::now())),
+            );
         }
+        let detail =
+            last_transient.map_or_else(String::new, |e| format!("; last lost observation: {e}"));
+        Err(format!("not exposed in owned UIA tree: {id} {names:?}{detail}").into())
     }
     unsafe fn invoke(&self, e: &El, menu: bool) -> R<()> {
-        let p: IUIAutomationInvokePattern = e.GetCurrentPatternAs(UIA_InvokePatternId)?;
-        self.guard(e, menu)?;
-        p.Invoke()?;
+        let p: IUIAutomationInvokePattern = api(
+            "GetCurrentPatternAs(Invoke)",
+            ApiKind::Strict,
+            e.GetCurrentPatternAs(UIA_InvokePatternId),
+        )?;
+        phase("Invoke owner guard", self.guard(e, menu))?;
+        api("Invoke", ApiKind::Strict, p.Invoke())?;
         Ok(())
     }
     unsafe fn show(&self, e: &El) -> R<()> {
-        let target = e.cast::<IUIAutomationElement3>()?;
-        self.guard(e, false)?;
-        target.ShowContextMenu()?;
+        let target = api(
+            "cast IUIAutomationElement3",
+            ApiKind::Strict,
+            e.cast::<IUIAutomationElement3>(),
+        )?;
+        phase("ShowContextMenu owner guard", self.guard(e, false))?;
+        api("ShowContextMenu", ApiKind::Strict, target.ShowContextMenu())?;
         Ok(())
     }
     unsafe fn tab(&self, title: &str) -> R<El> {
@@ -271,59 +428,97 @@ impl Scope {
         self.wait(UIA_ButtonControlTypeId, &[title, &ru, &en], "", false)
     }
     unsafe fn select_source(&self) -> R<()> {
-        self.invoke(&self.tab("L22 Source")?, false)
+        self.invoke(&phase("source tab lookup", self.tab("L22 Source"))?, false)
     }
     unsafe fn related(&self, name: &str, title: &str) -> R<()> {
-        let e = self.wait(UIA_HyperlinkControlTypeId, &[name], "", false)?;
-        self.show(&e)?;
-        let item = self.wait(
-            UIA_MenuItemControlTypeId,
-            &[
-                "Open link as a related tab",
-                "Открыть ссылку с привязкой к этой странице",
-            ],
-            "",
-            true,
+        let e = phase(
+            "related hyperlink lookup",
+            self.wait(UIA_HyperlinkControlTypeId, &[name], "", false),
         )?;
-        let parent = self.ui.ControlViewWalker()?.GetParentElement(&item)?;
+        phase("related hyperlink context menu", self.show(&e))?;
+        let item = phase(
+            "native custom menu lookup",
+            self.wait(
+                UIA_MenuItemControlTypeId,
+                &[
+                    "Open link as a related tab",
+                    "Открыть ссылку с привязкой к этой странице",
+                ],
+                "",
+                true,
+            ),
+        )?;
+        let walker = api(
+            "ControlViewWalker",
+            ApiKind::Strict,
+            self.ui.ControlViewWalker(),
+        )?;
+        let parent = api(
+            "ControlView.GetParentElement(menu item)",
+            ApiKind::Strict,
+            walker.GetParentElement(&item),
+        )?;
         ok(
             parent.CurrentControlType()? == UIA_MenuControlTypeId,
             "named custom item is not in a native menu",
         )?;
-        self.invoke(&item, true)?;
-        self.tab(title)?;
+        phase("native custom menu invoke", self.invoke(&item, true))?;
+        phase("related tab observation", self.tab(title))?;
         Ok(())
     }
     unsafe fn inside_id(&self, e: &El, id: &str) -> R<()> {
         self.guard(e, false)?;
-        let walker = self.ui.RawViewWalker()?;
+        let walker = api("RawViewWalker", ApiKind::Strict, self.ui.RawViewWalker())?;
         let mut at = e.clone();
         let root = self.ui.ElementFromHandle(self.root)?;
         for _ in 0..32 {
             if self.ui.CompareElements(&at, &root)?.as_bool() {
                 break;
             }
-            self.member(at.CurrentProcessId()?.try_into()?)?;
+            self.member(
+                api(
+                    "ancestor.CurrentProcessId",
+                    ApiKind::QueryProperty,
+                    at.CurrentProcessId(),
+                )?
+                .try_into()?,
+            )?;
             if at.CurrentAutomationId()? == id {
                 return Ok(());
             }
-            at = walker.GetParentElement(&at)?;
+            at = api(
+                "RawView.GetParentElement",
+                ApiKind::QueryObject,
+                walker.GetParentElement(&at),
+            )?;
         }
         Err("target is not inside the expected dialog".into())
     }
     unsafe fn preview(&self) -> R<()> {
-        self.show(&self.tab("L22 B")?)?;
-        let b = self.wait(
-            UIA_ButtonControlTypeId,
-            &[
-                "Group tabs from the same page…",
-                "Сгруппировать вкладки с одной страницы…",
-            ],
-            "group-related",
-            false,
+        phase(
+            "related tab ShowContextMenu",
+            self.show(&phase("L22 B lookup", self.tab("L22 B"))?),
         )?;
-        self.invoke(&b, false)?;
-        let list = self.wait(UIA_ListControlTypeId, &[], "group-related-members", false)?;
+        let b = phase(
+            "related-group preview action lookup",
+            self.wait(
+                UIA_ButtonControlTypeId,
+                &[
+                    "Group tabs from the same page…",
+                    "Сгруппировать вкладки с одной страницы…",
+                ],
+                "group-related",
+                false,
+            ),
+        )?;
+        phase(
+            "related-group preview action invoke",
+            self.invoke(&b, false),
+        )?;
+        let list = phase(
+            "related-group members lookup",
+            self.wait(UIA_ListControlTypeId, &[], "group-related-members", false),
+        )?;
         let rows = self.items(&list, UIA_ListItemControlTypeId)?;
         ok(rows.len() == 2, "preview is not two items")?;
         for (el, title) in rows.iter().zip(["L22 A", "L22 B"]) {
@@ -387,30 +582,46 @@ pub unsafe fn run() -> R<()> {
             && root.read_dir()?.next().is_none(),
         "not a fresh test directory",
     )?;
-    let scope = Scope::start(launch(&exe, url)?)?;
+    let scope = phase(
+        "candidate foreground start",
+        Scope::start(phase("job launch", launch(&exe, url))?),
+    )?;
     // This fresh profile shows Accounts on its first Ready. The toolbar
     // covers/hides the page WebView until the service's actual Close control
     // is invoked. Don't bypass onboarding with a seed profile or injected IPC.
-    let close_accounts = scope.wait(
-        UIA_ButtonControlTypeId,
-        &["Закрыть", "Close"],
-        "accounts-close",
-        false,
+    let close_accounts = phase(
+        "first-run Accounts Close lookup",
+        scope.wait(
+            UIA_ButtonControlTypeId,
+            &["Закрыть", "Close"],
+            "accounts-close",
+            false,
+        ),
     )?;
-    scope.invoke(&close_accounts, false)?;
+    phase(
+        "first-run Accounts Close invoke",
+        scope.invoke(&close_accounts, false),
+    )?;
     eprintln!("Invoked the owned first-run Accounts Close control; awaiting the fixture page.");
-    let link = scope.wait(UIA_HyperlinkControlTypeId, &["Ordinary popup"], "", false)?;
-    scope.invoke(&link, false)?;
-    scope.tab("L22 Popup")?;
-    scope.select_source()?;
-    scope.related("Related A", "L22 A")?;
-    scope.select_source()?;
-    scope.related("Related B", "L22 B")?;
-    scope.preview()?;
+    let link = phase(
+        "ordinary popup link lookup",
+        scope.wait(UIA_HyperlinkControlTypeId, &["Ordinary popup"], "", false),
+    )?;
+    phase("ordinary popup link invoke", scope.invoke(&link, false))?;
+    eprintln!("Invoked ordinary popup fixture hyperlink; awaiting owned popup tab.");
+    phase("ordinary popup tab observation", scope.tab("L22 Popup"))?;
+    eprintln!("Observed owned popup tab; returning to source.");
+    phase("source selection before A", scope.select_source())?;
+    eprintln!("Invoked owned source tab; awaiting Related A hyperlink.");
+    phase("related A", scope.related("Related A", "L22 A"))?;
+    eprintln!("Observed related A tab; returning to source.");
+    phase("source selection before B", scope.select_source())?;
+    phase("related B", scope.related("Related B", "L22 B"))?;
+    phase("first related preview", scope.preview())?;
     let cancel = scope.wait(UIA_ButtonControlTypeId, &[], "group-menu-close", false)?;
     scope.invoke(&cancel, false)?;
     handshake("PREVIEW_CANCELLED", "CONFIRM")?;
-    scope.preview()?;
+    phase("second related preview", scope.preview())?;
     let input = scope.wait(UIA_EditControlTypeId, &[], "group-title", false)?;
     let value: IUIAutomationValuePattern = input.GetCurrentPatternAs(UIA_ValuePatternId)?;
     let name = format!("L22-{}", &nonce[..12]);

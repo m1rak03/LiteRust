@@ -1,22 +1,17 @@
 //! Standalone acceptance fixture; no real sites, injected script, production
 //! browser wiring, page/profile persistence or inputs to unrelated applications.
 #[cfg(all(windows, feature = "desktop"))]
-#[path = "pencil_draw/model.rs"]
-mod model;
-#[cfg(all(windows, feature = "desktop"))]
-#[allow(dead_code)]
-#[path = "annotation_layer/surface.rs"]
-mod passive_owner;
-#[cfg(all(windows, feature = "desktop"))]
 #[path = "annotation_layer/startup.rs"]
 mod startup;
 #[cfg(all(windows, feature = "desktop"))]
-#[path = "pencil_draw/surface.rs"]
-mod surface;
-
-#[cfg(all(windows, feature = "desktop"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use literust_browser::{
+        pencil_drawing::{Color, Width},
+        pencil_surface::{self as surface, Notice, Placement, Surface},
+        pencil_surface_ink::Style,
+    };
     use std::{
+        cell::Cell,
         io::Write,
         rc::Rc,
         time::{Duration, Instant},
@@ -28,7 +23,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         platform::{run_return::EventLoopExtRunReturn, windows::WindowExtWindows},
         window::WindowBuilder,
     };
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{IsWindow, IsWindowVisible},
+    };
     use wry::{
         dpi::{LogicalPosition, LogicalSize as WSize},
         NewWindowResponse, PermissionResponse, Rect, WebContext, WebViewBuilder, WebViewExtWindows,
@@ -127,10 +125,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Passive,
         Typing(usize),
         Dismiss,
+        Reopen,
+        Revoke,
         Close,
     }
+    let permit = Rc::new(Cell::new(true));
     let mut stage = Stage::Loading;
-    let mut layer: Option<surface::Surface<'_>> = None;
+    let mut layer: Option<Surface> = None;
+    let mut previous_revoker: Option<surface::Revoker> = None;
     let mut outcome: Result<(), Box<dyn std::error::Error>> =
         Err("pencil fixture ended before completion".into());
     let end = Instant::now() + Duration::from_secs(100);
@@ -155,19 +157,77 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         stage = Stage::Ready;
                         println!("READY {} {}", root.0 as usize, parent.0 as usize);
                     }
-                    (Stage::Ready, Op::Begin) => {
-                        let s = surface::Surface::open(&view, root, window.scale_factor())?;
-                        println!("SHOWN {} {} {}", s.handle(), s.focus(), challenge);
+                    (Stage::Ready | Stage::Reopen, Op::Begin) => {
+                        let second = matches!(stage, Stage::Reopen);
+                        let px = |n: f64| (n * window.scale_factor()).round() as i32;
+                        let place = Placement {
+                            x: px(24.),
+                            y: px(64.),
+                            width: px(320.),
+                            height: px(144.),
+                        };
+                        let viewport = surface::observe_viewport(&view, root, place, 0, 0)?;
+                        let local = init.clone();
+                        let admitted = permit.clone();
+                        let s = Surface::open(
+                            &view,
+                            None,
+                            root,
+                            place,
+                            viewport,
+                            Style {
+                                color: Color::Amber,
+                                width: Width::Thick,
+                            },
+                            Rc::new(move || local.admitted() && admitted.get()),
+                            Rc::new(|n| match n {
+                                Notice::Stroke { count, points } => {
+                                    println!("STROKE {count} {points}")
+                                }
+                                Notice::Cancelled { count } => println!("CANCEL {count}"),
+                                Notice::Revoked => {}
+                            }),
+                        )?;
+                        let focus = s.current_focus().ok_or("native focus unavailable")?.0 as usize;
+                        if s.stroke_count() != Some(0) {
+                            return Err("new surface did not start empty".into());
+                        }
+                        if second {
+                            previous_revoker
+                                .take()
+                                .ok_or("missing prior weak token")?
+                                .revoke();
+                            if !s.current() || s.stroke_count() != Some(0) {
+                                return Err("prior revoker affected fresh child".into());
+                            }
+                            println!("REOPENED {} {}", s.handle().0 as usize, focus);
+                            stage = Stage::Revoke;
+                        } else {
+                            println!("SHOWN {} {} {}", s.handle().0 as usize, focus, challenge);
+                            stage = Stage::Active;
+                        }
                         layer = Some(s);
-                        stage = Stage::Active;
                     }
                     (Stage::Active, Op::Undo) => {
-                        layer.as_ref().ok_or("missing pencil")?.undo()?;
+                        let s = layer.as_ref().ok_or("missing pencil")?;
+                        if s.stroke_count() != Some(2) || !s.undo()? || s.stroke_count() != Some(1)
+                        {
+                            return Err("expected two strokes before Undo and one after".into());
+                        }
                         stage = Stage::Undone;
                         println!("UNDO 1");
                     }
                     (Stage::Undone, Op::Done) => {
-                        layer.as_ref().ok_or("missing pencil")?.finish()?;
+                        let s = layer.as_ref().ok_or("missing pencil")?;
+                        s.done()?;
+                        let paths = s.completed()?;
+                        if paths.len() != 1
+                            || paths[0].points().len() < 3
+                            || paths[0].style().color != Color::Amber
+                            || paths[0].style().width != Width::Thick
+                        {
+                            return Err("unexpected passive ink".into());
+                        }
                         stage = Stage::Passive;
                         println!("DONE 1");
                     }
@@ -187,9 +247,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                     }
                     (Stage::Dismiss, Op::Dismiss) => {
-                        layer.take().ok_or("missing pencil")?.dismiss()?;
-                        stage = Stage::Close;
+                        let s = layer.take().ok_or("missing pencil")?;
+                        previous_revoker = Some(s.revoker());
+                        s.dismiss()?;
+                        stage = Stage::Reopen;
                         println!("CLEARED");
+                    }
+                    (Stage::Revoke, Op::Dismiss) => {
+                        let s = layer.take().ok_or("missing second pencil")?;
+                        if s.stroke_count() != Some(1) {
+                            return Err("second native stroke missing".into());
+                        }
+                        let h = s.handle();
+                        let revoke = s.revoker();
+                        permit.set(false);
+                        revoke.revoke();
+                        if !unsafe { IsWindow(Some(h)).as_bool() }
+                            || unsafe { IsWindowVisible(h).as_bool() }
+                        {
+                            return Err("revoked child did not hide synchronously".into());
+                        }
+                        permit.set(true);
+                        if s.current() || s.completed().is_ok() || s.undo().is_ok() {
+                            return Err("revoked owner resurrected".into());
+                        }
+                        s.dismiss()?;
+                        // The old weak token cannot affect another instance.
+                        revoke.revoke();
+                        stage = Stage::Close;
+                        println!("REVOKED");
                     }
                     _ => return Err("out-of-order or leaked page input".into()),
                 },

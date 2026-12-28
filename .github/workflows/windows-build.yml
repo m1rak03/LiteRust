@@ -174,12 +174,15 @@ jobs:
       - run: node tools/test-work-items.cjs
       - run: node tools/test-goal-session.cjs
       - run: node tools/test-task-checkpoint.cjs
+      - run: node tools/test-checkpoint-context-copy.cjs
       - run: node tools/test-checkpoint-return.cjs
       - run: node tools/test-tab-observation.cjs
       - run: node tools/test-checkpoint-refresh-probe.cjs
       - run: node tools/test-checkpoint-scroll-script.cjs
       - run: node tools/test-work-center-host.cjs
       - run: node tools/test-work-reminders-split.cjs
+      - run: node tools/test-pencil-toolbar.cjs
+      - run: node tools/test-pencil-viewport-observer.cjs
       - run: node tools/test-page-evidence.cjs
       - run: node tools/test-quote-reopen.cjs
       - run: node tools/test-page-evidence-panel.cjs

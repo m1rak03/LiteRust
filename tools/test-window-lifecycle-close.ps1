@@ -89,10 +89,21 @@ function Get-Root([IntPtr]$frame) {
     if ($r.Current.ProcessId -ne $OwnerId) { throw 'Wrong accessibility frame owner' }
     return $r
 }
-function Assert-OwnedForeground {
+function Assert-RequestedForeground([string]$Stage) {
+    $focus=Get-FixtureCloseFocus $initial ($hwnd.ToInt64()) ([LifecycleFrame]::GetForegroundWindow().ToInt64())
+    if ($focus -cne 'target') {
+        $problem=[InvalidOperationException]::new("Lost original foreground lifecycle frame: stage=$Stage; focus=$focus")
+        # Only this precise observation can turn a post-dispatch, read-only
+        # review lookup into a passive wait. No other exception grants input.
+        $problem.Data['LiteRustFixtureFocusLoss']=$focus
+        throw $problem
+    }
+}
+function Assert-OwnedForeground([string]$Stage='review-read') {
     Assert-Owner
+    Assert-RequestedForeground $Stage
     Assert-FixtureFrames $initial @(Get-Frames)
-    if ([LifecycleFrame]::GetForegroundWindow() -ne $hwnd) { throw 'Lost original foreground lifecycle frame' }
+    Assert-RequestedForeground $Stage
 }
 # Native foreground identity and visible internal page controls are readiness
 # conditions. A count of toolbar startup messages alone does not prove either.
@@ -141,17 +152,19 @@ while ($watch.Elapsed.TotalSeconds -lt 20) {
     Start-Sleep -Milliseconds 100
 }
 if ($hwnd -eq [IntPtr]::Zero) { throw 'No settled foreground fixture frame with a visible loaded internal page' }
-Assert-OwnedForeground
+[Console]::Error.WriteLine('Lifecycle: settled exact frame; validating before close.')
+Assert-OwnedForeground 'before-existing-review-check'
 $root=Get-Root $hwnd
 $existing=Find-UniqueId $root 'smart-close-dialog'
 if ($existing -and (Test-Visible $existing)) { throw 'Existing window review before requested close' }
-Assert-OwnedForeground
+Assert-OwnedForeground 'before-WM_CLOSE'
 # Exact native equivalent of CloseMainWindow (WM_CLOSE); no process-wide or
 # guessed main-window dispatch, no second request if the review keeps it open.
 $requestTicks=[DateTime]::UtcNow.Ticks
 $watch.Restart()
 if (-not [LifecycleFrame]::PostMessageW($hwnd,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Exact frame rejected WM_CLOSE' }
-$confirmed=$false;$category='target still open'
+[Console]::Error.WriteLine('Lifecycle: one exact WM_CLOSE dispatched; observing actual destruction.')
+$confirmed=$false;$category='target still open';$observation='review-ready'
 $Ordinal=1 # the only permitted non-clean synthetic row is Home at index zero
 $limit=if ($ExpectedCount -eq 2) {20} else {10}
 do {
@@ -159,34 +172,70 @@ do {
     $remaining=@(Get-Frames)
     $targetAlive=[LifecycleFrame]::IsWindow($hwnd)
     if (Test-FixtureCloseOutcome $initial ($hwnd.ToInt64()) $remaining $proc.HasExited $targetAlive) {
+        if ($remaining.Count) {
+            # Before reporting retained-sibling success, prove the original
+            # bound process/image is still live and resample exact native
+            # inventory. This stays passive; never inspect or focus a sibling.
+            Assert-Owner
+            $fresh=@(Get-Frames)
+            if (-not (Test-FixtureCloseOutcome $initial ($hwnd.ToInt64()) $fresh $proc.HasExited ([LifecycleFrame]::IsWindow($hwnd)))) {
+                throw 'Retained sibling outcome changed before receipt'
+            }
+            $remaining=$fresh
+        }
         # The parent owns the original Process from Start and checks its exit
         # code; this independent observer proves only its bound native exit.
         Write-Output "PASS: exact requested frame destroyed; siblings=$($remaining.Count); explicitReview=$confirmed; requestTicks=$requestTicks"
         exit 0
     }
-    if ($hwnd.ToInt64() -in $remaining) {
+    $focus=Get-FixtureCloseFocus $initial ($hwnd.ToInt64()) ([LifecycleFrame]::GetForegroundWindow().ToInt64())
+    $next=Advance-FixtureCloseObservation $observation $focus $confirmed
+    if (-not $targetAlive -and $observation -ceq 'review-ready') { $next='passive-target-destroyed' }
+    if ($next -cne $observation) {
+        [Console]::Error.WriteLine("Lifecycle: observation mode=$next; no further UIA reads or actions.")
+        $observation=$next
+    }
+    if ($observation -cne 'review-ready') {
+        # Observe only exact frame destruction, sibling survival and process
+        # exit. Never inspect a new foreground review or return to the old
+        # control even if focus later returns to the requested frame.
+        $category=$observation
+    } elseif ($hwnd.ToInt64() -in $remaining) {
         $s=$null
         try {
-            Assert-OwnedForeground
+            Assert-OwnedForeground 'before-review-read'
             $s=Read-Review
         } catch {
-            # A normal close may destroy this exact frame between enumeration
-            # and an accessibility read; only actual native destruction allows
-            # another outcome observation. Review admission itself is outside
-            # this catch and can never be ignored.
-            if ([LifecycleFrame]::IsWindow($hwnd)) { throw }
+            # Only an actual native destruction or the precise foreground-loss
+            # exception during read-only lookup permits passive observation.
+            # Any other live-frame failure, including a changed owner or
+            # unexpected inventory, still stops. Review admission and Invoke
+            # below are deliberately outside this catch.
+            if ([LifecycleFrame]::IsWindow($hwnd)) {
+                $lost=$_.Exception.Data['LiteRustFixtureFocusLoss']
+                if ($lost -cnotin @('original-sibling','none','foreign-or-other')) { throw }
+                $observation=Advance-FixtureCloseObservation $observation $lost $false
+                $category=$observation
+                [Console]::Error.WriteLine("Lifecycle: observation mode=$observation during read; no further UIA reads or actions.")
+            } else {
+                $s=$null;$observation='passive-target-destroyed';$category=$observation
+                [Console]::Error.WriteLine('Lifecycle: target destroyed during read; no further UIA reads or actions.')
+            }
         }
-        if ($s -and $s.visible) {
+        if ($observation -ceq 'review-ready' -and $s -and $s.visible) {
             $category='visible review not actionable'
             if ($s.enabled -and $s.focused) {
-                if ($confirmed) { throw 'Unexpected second actionable review after the one confirmation' }
+                [Console]::Error.WriteLine('Lifecycle: actionable review found; verifying exact unchanged review and foreground before one Invoke.')
                 Invoke-FixtureHomeReview $hasHome $s { Read-Review } {
                     param($review)
                     $pattern=$review.target.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-                    Assert-OwnedForeground
+                    Assert-OwnedForeground 'before-review-invoke'
                     $pattern.Invoke()
                 }
-                $confirmed=$true;$category='awaiting verified closure after explicit review'
+                $confirmed=$true
+                $observation=Advance-FixtureCloseObservation $observation 'target' $confirmed
+                $category=$observation
+                [Console]::Error.WriteLine('Lifecycle: explicit review Invoke completed; passive observation only.')
             }
         }
     } else { $category=if ($targetAlive) {'target hidden or disabled; not destroyed'} else {'awaiting normal final process exit'} }

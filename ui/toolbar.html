@@ -438,6 +438,7 @@ body.split-active{--page-start:172px}
   body:not(.split-active) .address-wrap>#toggle-site-adblock{width:24px;padding-inline:2px}
   body:not(.split-active) #work-center-shortcut[data-goal]{max-width:4em}
 }
+/* PENCIL_TOOLBAR_CSS */
 /* OFFICE_EDITOR_CSS */
 /* OFFICE_SHEETS_CSS */
 /* OFFICE_CLEAN_CSS */
@@ -461,7 +462,20 @@ body.split-active{--page-start:172px}
 #office-preview-page figure img{display:block;max-width:100%;height:auto;width:auto;object-fit:contain}
 #office-preview-page figcaption{white-space:pre-wrap;overflow-wrap:anywhere;font-size:10pt;color:#444}
 </style></head><body>
-<div class="tabstrip"><button id="profile-account" title="Аккаунты Google, Яндекс и другие" aria-label="Аккаунты"><span class="google-g" data-icon="user"></span><span>Аккаунты<small>Google · Яндекс</small></span></button><button type="button" id="workspace-switcher" aria-label="Рабочие пространства" title="Рабочие пространства"><i class="workspace-icon" aria-hidden="true"></i><span id="workspace-label">Пространства</span></button><div class="tabs" id="tabs" aria-label="Вкладки"></div><div id="window-drag-space" aria-hidden="true"></div><div class="window-controls"><button id="window-minimize" aria-label="Свернуть окно">−</button><button id="window-maximize" aria-label="Развернуть окно">□</button><button id="window-close" aria-label="Закрыть окно">×</button></div></div>
+<div class="tabstrip"><button id="profile-account" title="Аккаунты Google, Яндекс и другие" aria-label="Аккаунты"><span class="google-g" data-icon="user"></span><span>Аккаунты<small>Google · Яндекс</small></span></button><button type="button" id="workspace-switcher" aria-label="Рабочие пространства" title="Рабочие пространства"><i class="workspace-icon" aria-hidden="true"></i><span id="workspace-label">Пространства</span></button><div class="tabs" id="tabs" aria-label="Вкладки"></div><section id="pencil-ui" hidden inert>
+  <button id="pencil-toggle" type="button" aria-controls="pencil-strip" aria-expanded="false" disabled><span aria-hidden="true">✎</span><span id="pencil-dirty-mark" aria-hidden="true" hidden>*</span></button>
+  <div id="pencil-strip" role="group" hidden inert>
+    <span id="pencil-status" aria-hidden="true"></span>
+    <button id="pencil-begin" type="button" hidden disabled><span aria-hidden="true">✎</span><span class="pencil-label"></span></button>
+    <button id="pencil-undo" type="button" hidden disabled><span aria-hidden="true">↶</span><span class="pencil-label"></span></button>
+    <button id="pencil-done" type="button" hidden disabled><span aria-hidden="true">✓</span><span class="pencil-label"></span></button>
+    <button id="pencil-save" type="button" hidden disabled><svg aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M2 2h10l2 2v10H2z M5 2v5h6V2 M5 14v-4h6v4"/></svg><span class="pencil-label"></span></button>
+    <button id="pencil-dismiss" type="button" hidden disabled><span aria-hidden="true">×</span><span class="pencil-label"></span></button>
+    <button id="pencil-confirm-discard" type="button" hidden disabled><svg aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M3 4h10 M6 4V2h4v2 M4 4l1 10h6l1-10 M7 7v4 M9 7v4"/></svg><span class="pencil-label"></span></button>
+    <button id="pencil-cancel-discard" type="button" hidden disabled><span aria-hidden="true">↶</span><span class="pencil-label"></span></button>
+  </div>
+  <span id="pencil-announcement" role="status" aria-live="polite" aria-atomic="true"></span>
+</section><div id="window-drag-space" aria-hidden="true"></div><div class="window-controls"><button id="window-minimize" aria-label="Свернуть окно">−</button><button id="window-maximize" aria-label="Развернуть окно">□</button><button id="window-close" aria-label="Закрыть окно">×</button></div></div>
 <div class="controls">
   <button class="btn" id="back" title="Назад" aria-label="Назад"><span data-icon="back"></span></button>
   <button class="btn" id="forward" title="Вперёд" aria-label="Вперёд"><span data-icon="forward"></span></button>
@@ -980,6 +994,7 @@ body.split-active{--page-start:172px}
 /* WORK_ITEMS_SCRIPT */
 /* WORK_REMINDERS_SCRIPT */
 /* CHECKPOINT_SCRIPT */
+/* PENCIL_TOOLBAR_SCRIPT */
 /* PAGE_EVIDENCE_SCRIPT */
 const tabsEl=document.getElementById('tabs');
 const address=document.getElementById('address');
@@ -993,6 +1008,12 @@ const bookmark=document.getElementById('bookmark');
 const menu=document.getElementById('menu');
 let state={live_ids:[],private_mode:false,cosmetic_filter:false,network_blocking:false,site_host:null,site_adblock_exception:false,live_tab_budget:3,url_warning:null,tabs:[{title:'Новая вкладка',url:''}],active:0,url:'',loading:false,bookmarked:false,bookmarks:0,history:0,downloads:0,can_back:false,can_forward:false};
 function send(action,extra={}){window.ipc?.postMessage(JSON.stringify({action,...extra}));}
+const pencilToolbar=window.LiteRustPencilToolbar?.mount(document.getElementById('pencil-ui'),(action,payload)=>{
+  if(typeof window.ipc?.postMessage!=='function')return false;
+  send(action,payload);return true;
+});
+window.pencilToolbarAck=value=>pencilToolbar?.ack(value);
+
 const smartCloseDialog=document.getElementById('smart-close-dialog');
 const smartCloseKeep=document.getElementById('smart-close-keep');
 const smartCloseConfirm=document.getElementById('smart-close-confirm');
@@ -1621,9 +1642,10 @@ document.querySelector('#tab-observation button').onclick=()=>{
     send('tab_observation_refresh',{key:observationSample.key});
   }
 };
-window.browserUpdate=value=>{const previous=state;state=value;window.LiteRustTaskCheckpoint?.returnUpdate?.(state,send);document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
+window.browserUpdate=value=>{const previous=state;state=value;pencilToolbar?.update(state);window.LiteRustTaskCheckpoint?.returnUpdate?.(state,send);document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
   updateGoalBadge();updateTabObservation(state.tab_observation);
   if(!!previous.private_mode!==!!state.private_mode||(previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile)window.workScopeChanged?.();
+  if(previous.url!==state.url||previous.tabs?.[previous.active]?.id!==state.tabs?.[state.active]?.id||previous.loading!==state.loading)window.dismissCheckpointCopy?.();
   if(state.private_mode&&!previous.private_mode)window.workReminderUpdate?.(null);
   if(!!previous.private_mode!==!!state.private_mode)renderBookmarkTransfer();
   if(panelName==='print')updatePrintSource();
@@ -1982,6 +2004,7 @@ window.openPanel=name=>{
   if(name==='appearance')ensureAppearanceChoices();
   if(panelName==='vpn'&&name!=='vpn')setVpnImport(false,false);
   if(name!==panelName)window.invalidateEvidenceComparison?.();
+  if(panelName==='work-center'&&name!=='work-center')window.dismissCheckpointCopy?.();
   if(panelName!==name)updateTabObservation(null);panelName=name;closeTabGroupMenu();clearSuggestions();
   if(typeof cancelShortcutRecording==='function')cancelShortcutRecording();
   for(const id of ['passwords','about-page','appearance','settings','vpn','accounts','tools','print','office','bookmarks-manager','downloads-manager','workspaces','work-center','page-evidence'])document.getElementById(id).hidden=id!==name&&!(name==='vpn'&&id===current);
@@ -2021,7 +2044,7 @@ function focusLocalGoalNote(state){
   let items=null,checkpoints=null,goalFocus=null;
   const a=document.getElementById('work-items-view'), b=document.getElementById('checkpoint-view');
   const ar=document.getElementById('work-items-root'),br=document.getElementById('checkpoint-root');
-  function show(checkpoint){a.setAttribute('aria-pressed',String(!checkpoint));b.setAttribute('aria-pressed',String(checkpoint));ar.hidden=checkpoint;br.hidden=!checkpoint;}
+  function show(checkpoint){if(!checkpoint)checkpoints?.dismissCopy();a.setAttribute('aria-pressed',String(!checkpoint));b.setAttribute('aria-pressed',String(checkpoint));ar.hidden=checkpoint;br.hidden=!checkpoint;}
   a.onclick=()=>show(false);b.onclick=()=>show(true);
   document.getElementById('tool-work-center').onclick=()=>window.openPanel('work-center');
   document.getElementById('work-center-shortcut').onclick=()=>{
@@ -2032,9 +2055,15 @@ function focusLocalGoalNote(state){
     // A click while this panel is already open may not cause another host update.
     if(goalFocus&&items){items.focusGoal();goalFocus.focus=document.activeElement;}
   };
+  // A delayed work-panel payload must not re-authorize copy after the
+  // actual toolbar profile/workspace/active page changed. Host scope_key
+  // still owns navigation/review ABA and durable authority.
+  const liveCopyScope=(scope,work)=>panelName==='work-center'&&!br.hidden&&!state.private_mode
+    &&scope?.profile_id===state.current_profile&&scope.workspace===(state.current_workspace??0)
+    &&scope.source_tab===state.tabs?.[state.active]?.id&&state.url===work.active_url&&state.loading===false;
   window.workCenterUpdate=state=>{
     if(!items&&window.LiteRustWorkItems)items=window.LiteRustWorkItems.mount(ar,{language:document.documentElement.lang,send,openAnnotation:openGoalNote});
-    if(!checkpoints&&window.LiteRustTaskCheckpoint)checkpoints=window.LiteRustTaskCheckpoint.mount(br,{language:document.documentElement.lang,send});
+    if(!checkpoints&&window.LiteRustTaskCheckpoint)checkpoints=window.LiteRustTaskCheckpoint.mount(br,{language:document.documentElement.lang,send,copyActive:liveCopyScope});
     items?.update(state);checkpoints?.update(state);
     if(goalFocus){
       const intent=goalFocus;goalFocus=null;
@@ -2049,6 +2078,7 @@ function focusLocalGoalNote(state){
   window.windowCloseWork=()=>Number(!!items?.hasDraft())*4+Number(!!checkpoints?.hasDraft())*8;
   window.workItemsAck=result=>items?.ack(result);
   window.checkpointAck=result=>checkpoints?.ack(result);
+  window.dismissCheckpointCopy=()=>checkpoints?.dismissCopy();
 })();
 (() => {
   const tool=document.getElementById('tool-page-evidence');

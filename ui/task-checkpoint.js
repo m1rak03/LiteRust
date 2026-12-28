@@ -19,6 +19,11 @@
       ordinaryReturn:'Task context is shown only on eligible pages with exact saved addresses.',
       noReturn:'No saved page is eligible for task context. The reason and notes remain in the checkpoint.',
       returnInstead:'To return with context, cancel and use “Open this page with task context” on an eligible page.',
+      namedCopyReturn:'The new window opens in the ordinary workspace. The original checkpoint stays in its workspace.',copyOptions:'Optional context copy',copyExplain:'Copy only the selected fields into the new ordinary window for this page. Nothing is copied by default.',
+      copyWhy:'Copy reason',copyNotes:'Copy task notes',reviewCopy:'Review selected copy',waitingCopy:'Waiting for a fresh browser preview…',
+      confirmCopy:'Confirm reviewed copy and restore',withoutCopy:'Restore without copying',copyPreview:'Review the exact text to copy',
+      copySource:'Source workspace',copyDestination:'Destination: new ordinary window. Temporary card only; not saved or sent to the site.',
+
       deleteWarn:'Delete this checkpoint and its task notes? The open tabs will stay as they are.',
       submitted:'Request sent to the browser.', failed:'Could not send the request. Nothing was confirmed.',
       openHere:'Open this page with task context',observe:'Record current observation', observed:'Observed', noObs:'No observation', unknownAge:'Observation age unknown',
@@ -44,6 +49,11 @@
       ordinaryReturn:'Контекст задачи показан только на подходящих страницах с точным сохранённым адресом.',
       noReturn:'Ни одна сохранённая страница не подходит для показа контекста задачи. Причина и заметки останутся в снимке.',
       returnInstead:'Чтобы вернуться с контекстом, отмените открытие и нажмите «Открыть эту страницу с заметками задачи» у подходящей страницы.',
+      namedCopyReturn:'Новое окно откроется в обычном пространстве. Исходный снимок останется в своём пространстве.',copyOptions:'Необязательное копирование контекста',copyExplain:'Перенесите только выбранные поля в новое обычное окно для этой страницы. По умолчанию ничего не копируется.',
+      copyWhy:'Копировать причину',copyNotes:'Копировать заметки задачи',reviewCopy:'Проверить выбранный текст',waitingCopy:'Жду актуального предпросмотра от браузера…',
+      confirmCopy:'Подтвердить копирование и открытие',withoutCopy:'Открыть без копирования',copyPreview:'Проверьте точный текст для копирования',
+      copySource:'Исходное пространство',copyDestination:'Назначение: новое обычное окно. Временная карточка, без сохранения и отправки на сайт.',
+
       deleteWarn:'Удалить снимок и его заметки? Открытые вкладки останутся на месте.',
       submitted:'Запрос передан браузеру.',failed:'Не удалось отправить запрос. Изменение не подтверждено.',
       openHere:'Открыть эту страницу с заметками задачи',observe:'Отметить текущее наблюдение',observed:'Наблюдение',noObs:'Наблюдений нет',unknownAge:'Возраст наблюдения неизвестен',
@@ -82,15 +92,80 @@
     (e.tabs.some(returnEligible)?t.ordinaryReturn:t.noReturn);
   const titleFor=tab=>tab.address_shortened?new URL(tab.url).hostname:safeString(tab.title);
 
-  function mount(root, {language='en',send}={}) {
+  // The normal checkpoint row is NOT an offer. This optional native-only
+  // contract is deliberately inert unless the trusted host supplies the
+  // current scope and a separate, exactly bound offer and preview.
+  const sameFields=(a,b)=>!!a&&!!b&&Object.keys(a).length===2&&typeof a.why==='boolean'&&typeof a.notes==='boolean'&&a.why===b.why&&a.notes===b.notes;
+  const anyFields=f=>!!(f?.why||f?.notes);
+  function exactCopyUrl(tab){
+    if(!tabSafe(tab)||!returnEligible(tab))return false;
+    try{return new URL(tab.url).href===tab.url}catch{return false}
+  }
+  function offerFor(state,e){
+    const scope=state?.checkpoint_copy_scope, offers=state?.checkpoint_copy_offers;
+    if(!e||!scope||!Array.isArray(offers)||offers.length>32||scope.context_key!==state.context_key
+      ||!keyOK(scope.context_key)||!keyOK(scope.profile_key)||!keyOK(scope.scope_key)||!keyOK(scope.profile_id)||!idOK(scope.source_tab)
+      ||!scoped(e)||e.workspace===0||scope.workspace!==e.workspace||!Number.isInteger(e.active)
+      ||!exactCopyUrl(e.tabs[e.active])||state.active_url!==e.tabs[e.active].url||state.active_address_shortened!==false
+      ||typeof e.why!=='string'||typeof e.notes!=='string'||!validText(e.why,e.notes))return null;
+    const matches=offers.filter(o=>o?.id===e.id);
+    if(matches.length!==1)return null;
+    const o=matches[0];
+    if(o.context_key!==scope.context_key||o.profile_key!==scope.profile_key||o.scope_key!==scope.scope_key||o.workspace!==scope.workspace
+      ||!keyOK(o.key)||o.tab_index!==e.active||o.url!==e.tabs[e.active].url
+      ||typeof o.allow_why!=='boolean'||typeof o.allow_notes!=='boolean'||(!o.allow_why&&!o.allow_notes)
+      ||(o.allow_notes&&!e.notes))return null;
+    const payload={context_key:o.context_key,profile_key:o.profile_key,scope_key:o.scope_key,offer_key:o.key,id:o.id,tab_index:o.tab_index};
+    return {signature:JSON.stringify([payload,scope.profile_id,scope.source_tab,o.workspace,o.url,o.allow_why,o.allow_notes,e.saved_at,e.why,e.notes]),
+      payload,workspace:o.workspace,url:o.url,allow_why:o.allow_why,allow_notes:o.allow_notes};
+  }
+  function exactCopyPreview(state,e,flow){
+    const p=state?.checkpoint_copy_preview,o=flow?.offer;
+    if(!p||!o||!idOK(flow.request)||!idOK(p.review_nonce)||p.request!==flow.request
+      ||Object.keys(o.payload).some(k=>p[k]!==o.payload[k])||p.workspace!==o.workspace||p.url!==o.url
+      ||p.destination!=='new_ordinary_window'||!sameFields(p.fields,flow.fields)
+      ||p.why!==(flow.fields.why?e.why:null)||p.notes!==(flow.fields.notes?e.notes:null))return null;
+    // No unselected field is rendered; the request/consent carries tokens and
+    // booleans only. Host model owns the actual source strings and revision.
+    return p;
+  }
+  const copyPreviewSignature=p=>JSON.stringify([p.review_nonce,p.fields.why,p.fields.notes,p.why,p.notes]);
+  function mount(root, {language='en',send,copyActive=()=>true}={}) {
     const loc=String(language).toLowerCase().startsWith('ru')?'ru':'en', t=copy[loc], d=root.ownerDocument;
     const frame=d.createElement('section');frame.className='lr-task-checkpoint';frame.lang=loc;root.replaceChildren(frame);
     const make=(tag,txt='',klass='')=>{const e=d.createElement(tag);if(klass)e.className=klass;if(txt!=='')e.textContent=txt;return e};
     const btn=(label,key,click)=>{const b=make('button',label);b.type='button';b.dataset.ckFocus=key;b.addEventListener('click',ev=>{if(current()&&frame.contains(b))click(ev)});return b};
     let state=null,entries=[],selected=null,confirm=null,pending=null,dead=false,why,notes,save,preview,rows,status,hint;
-    let viewSignature=null,hasInput=false;
+    let viewSignature=null,hasInput=false,copyFlow=null;
     const current = () => !dead && state?.private_mode===false && keyOK(state.context_key);
     const get = id => entries.find(e=>e.id===id);
+    const activeCopy=()=>current()&&root.isConnected&&!root.closest('[hidden]')&&copyActive(state?.checkpoint_copy_scope,state)===true;
+    function copyPayload(flow){return {...flow.offer.payload,request:flow.request,fields:{...flow.fields}}}
+    function clearCopy(revoke=false){
+      const old=copyFlow;copyFlow=null;
+      if(revoke&&old&&idOK(old.request)&&activeCopy()&&offerFor(state,get(selected))?.signature===old.offer.signature)
+        intent('checkpoint_copy_cancel',copyPayload(old));
+    }
+    function ensureCopy(e){
+      const o=activeCopy()&&confirm==='restore'&&selected===e.id?offerFor(state,e):null;
+      if(!o){clearCopy();return null}
+      if(copyFlow?.offer.signature!==o.signature){clearCopy();copyFlow={offer:o,fields:{why:false,notes:false},request:null,seen:null}}
+      const flow=copyFlow,p=exactCopyPreview(state,e,flow);
+      const signature=p&&copyPreviewSignature(p);
+      // Missing/changed preview after review, or a malformed current reply,
+      // permanently resets that selection/request. A stale other request
+      // cannot satisfy or overwrite the current review.
+      if((flow.seen&&signature!==flow.seen)||(flow.request!==null&&state.checkpoint_copy_preview?.request===flow.request&&!p)){
+        clearCopy();copyFlow={offer:o,fields:{why:false,notes:false},request:null,seen:null};
+        return copyFlow;
+      }
+      if(p)flow.seen=signature;
+      return flow;
+    }
+    function latestCopy(e,flow){
+      return activeCopy()&&confirm==='restore'&&selected===e.id&&get(e.id)===e&&copyFlow===flow
+        &&offerFor(state,e)?.signature===flow.offer.signature&&!pending;
+    }
     const say=msg=>{if(status)status.textContent=msg};
     function keyfocus(key){
       if(!key)return;
@@ -127,7 +202,7 @@
       const request=++sequence;
       const payload={request,mutation,context_key:state.context_key};
       if(mutation.op==='save'){if(!activePreview())return;payload.preview_key=state.preview_key}
-      pending={request,mutation};confirm=null;say(t.waiting);validate();renderRows();
+      clearCopy(true);pending={request,mutation};confirm=null;say(t.waiting);validate();renderRows();
       if(!intent('checkpoint_mutate',payload)&&pending?.request===request){
         pending=null;validate();renderRows();
       }
@@ -171,7 +246,7 @@
       for(const e of [...entries].reverse()){
         const id=e.id,context_key=state.context_key,card=make('article','','ck-card');card.dataset.checkpointId=String(id);
         const head=make('div','','ck-head'),name=make('div');name.append(make('h4',safeString(e.why)),make('small',t.savedAt+': '+time(e.saved_at)+' · '+t.tab+': '+e.tabs.length,'ck-muted'));
-        const details=btn(t.details,'detail-'+id,()=>{confirm=null;selected=selected===id?null:id;renderRows();keyfocus('detail-'+id)});
+        const details=btn(t.details,'detail-'+id,()=>{clearCopy(true);confirm=null;selected=selected===id?null:id;renderRows();keyfocus('detail-'+id)});
         details.setAttribute('aria-expanded',String(selected===id));head.append(name,details);card.append(head);rows.append(card);
         if(selected!==id)continue;
         if(e.notes){const body=make('div','','ck-note');body.append(make('strong',t.notes),make('p',safeString(e.notes)));card.append(body)}
@@ -195,28 +270,70 @@
         });
         card.append(list,make('small',t.notice,'ck-muted'));
         const actions=make('div','','ck-actions');
-        const start=(kind,label)=>{const b=btn(label,kind+'-'+id,()=>{if(!get(id)||pending)return;confirm=kind;renderRows();keyfocus('cancel-'+id)});b.disabled=!!pending;return b};
+        const start=(kind,label)=>{const b=btn(label,kind+'-'+id,()=>{if(!get(id)||pending)return;clearCopy(true);confirm=kind;renderRows();keyfocus('cancel-'+id)});b.disabled=!!pending;return b};
         actions.append(start('restore',t.restore),start('remove',t.del));card.append(actions);
         if(!confirm)continue;
         const kind=confirm,box=make('section','','ck-confirm'),prompt=kind==='restore'?t.restoreWarn:t.deleteWarn;
         box.setAttribute('aria-label',prompt);box.append(make('p',prompt));
-        if(kind==='restore')box.append(make('p',restoreContext(e,t)));
+        const flow=kind==='restore'?ensureCopy(e):null;
+        if(kind==='restore')box.append(make('p',flow?t.namedCopyReturn:restoreContext(e,t)));
+        if(flow){
+          const area=make('fieldset','','ck-copy-options');area.append(make('legend',t.copyOptions),make('p',t.copyExplain,'ck-muted'));
+          function checkbox(field,label,allowed){
+            const input=make('input');input.type='checkbox';input.checked=flow.fields[field];input.disabled=!allowed;
+            input.dataset.ckFocus='copy-'+field+'-'+id;
+            const line=make('label','','ck-copy-choice');line.append(input,make('span',label));
+            input.addEventListener('change',ev=>{
+              if(!ev.isTrusted||!latestCopy(e,flow)||!area.contains(input)||input.disabled){input.checked=flow.fields[field];return}
+              if(flow.request!==null){intent('checkpoint_copy_cancel',copyPayload(flow));flow.request=null;flow.seen=null}
+              flow.fields[field]=input.checked;renderRows();
+            });
+            return line;
+          }
+          area.append(checkbox('why',t.copyWhy,flow.offer.allow_why),checkbox('notes',t.copyNotes,flow.offer.allow_notes));
+          const review=btn(t.reviewCopy,'copy-review-'+id,ev=>{
+            if(!ev.isTrusted||!latestCopy(e,flow)||!anyFields(flow.fields)||flow.request!==null||sequence>=Number.MAX_SAFE_INTEGER)return;
+            flow.request=++sequence;flow.seen=null;
+            const req=flow.request;
+            if(!intent('checkpoint_copy_preview',copyPayload(flow))&&copyFlow===flow&&flow.request===req)flow.request=null;
+            renderRows();
+          });
+          review.disabled=!anyFields(flow.fields)||flow.request!==null;area.append(review);
+          const p=exactCopyPreview(state,e,flow);
+          if(p&&flow.seen){
+            const body=make('section','','ck-copy-preview');body.setAttribute('aria-label',t.copyPreview);
+            body.append(make('h4',t.copyPreview),make('p',t.copySource+' #'+flow.offer.workspace+' · '+t.tab+' '+(flow.offer.payload.tab_index+1)),
+              make('bdi',flow.offer.url,'ck-address'),make('p',t.copyDestination,'ck-muted'));
+            if(flow.fields.why)body.append(make('strong',t.why),make('p',p.why));
+            if(flow.fields.notes)body.append(make('strong',t.notes),make('p',p.notes));
+            const commit=btn(t.confirmCopy,'copy-confirm-'+id,ev=>{
+              if(!ev.isTrusted||!latestCopy(e,flow))return;
+              const actual=exactCopyPreview(state,e,flow);
+              if(!actual||copyPreviewSignature(actual)!==flow.seen)return;
+              const payload={...copyPayload(flow),review_nonce:actual.review_nonce};
+              clearCopy();confirm=null;renderRows();keyfocus('restore-'+id);
+              if(intent('checkpoint_copy_confirm',payload))say(t.submitted);
+            });
+            body.append(commit);area.append(body);
+          }else if(flow.request!==null)area.append(make('p',t.waitingCopy,'ck-muted'));
+          box.append(area);
+        }
         const controls=make('div','','ck-actions');
-        controls.append(btn(t.cancel,'cancel-'+id,()=>{confirm=null;renderRows();keyfocus(kind+'-'+id)}),
-          btn(kind==='restore'?t.confirm:t.confirmDelete,'confirm-'+id,()=>{
+        controls.append(btn(t.cancel,'cancel-'+id,()=>{clearCopy(true);confirm=null;renderRows();keyfocus(kind+'-'+id)}),
+          btn(kind==='restore'?(flow&&anyFields(flow.fields)?t.withoutCopy:t.confirm):t.confirmDelete,'confirm-'+id,()=>{
             if(!current()||pending||selected!==id||confirm!==kind||get(id)!==e)return;
-            confirm=null;
+            clearCopy(true);confirm=null;
             if(kind==='restore'){
               renderRows();keyfocus('restore-'+id);if(intent('checkpoint_restore',{id,context_key}))say(t.submitted);
             }else{mutate({op:'remove',id});keyfocus('detail-'+id)}
           }));
-        box.addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();confirm=null;renderRows();keyfocus(kind+'-'+id)}});
+        box.addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();clearCopy(true);confirm=null;renderRows();keyfocus(kind+'-'+id)}});
         box.append(controls);card.append(box);
       }
       keyfocus(focusKey);
     }
     function reset(){
-      hasInput=false;if(why)why.value='';if(notes)notes.value='';
+      clearCopy();hasInput=false;if(why)why.value='';if(notes)notes.value='';
       why=notes=save=preview=rows=status=hint=null;entries=[];selected=confirm=pending=null;viewSignature=null;
     }
     function update(next){
@@ -227,7 +344,7 @@
       if(changed)build();
       if(!normal)return;
       entries=Array.isArray(state.entries)?state.entries.slice(0,32).filter(r=>idOK(r?.id)&&Array.isArray(r.tabs)&&r.tabs.length>0&&r.tabs.length<=24&&r.tabs.every(tabSafe)):[];
-      if(!get(selected)){selected=null;confirm=null}
+      if(!get(selected)){clearCopy();selected=null;confirm=null}
       const sig=activePreview()?JSON.stringify(state.active_tabs.map(a=>[a.url,titleFor(a),!!a.scroll_available,!!a.address_shortened])):'unavailable';
       if(!changed&&viewSignature!==sig&&why.value.trim()&&!pending)say(t.changed);
       viewSignature=sig;drawPreview();renderRows();validate();
@@ -239,7 +356,7 @@
       say(result.ok?(mutation.op==='remove'?t.removed:t.saved):t.rejected);renderRows();validate();
     }
     build();
-    return {update,ack,hasDraft:()=>hasInput||!!pending,destroy(){if(dead)return;dead=true;reset();state=null;frame.remove()}};
+    return {update,ack,hasDraft:()=>hasInput||!!pending,dismissCopy(){if(dead||!copyFlow)return;clearCopy(true);if(confirm==='restore'){confirm=null;renderRows()}},destroy(){if(dead)return;dead=true;reset();state=null;frame.remove()}};
   }
   let rendered=null;
   function returnUpdate(s,send){

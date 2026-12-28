@@ -15,6 +15,38 @@ fn address(s: &str) -> Option<&str> {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     .then_some(nonce)
 }
+// S_OK can accompany a NULL COM interface; windows-core represents that as
+// Error::empty(). Reacquisition is only for a read-only element observation,
+// not for control patterns, Win32 ownership, or dispatch of an action.
+#[cfg(any(windows, test))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ApiKind {
+    QueryObject,
+    QueryProperty,
+    Strict,
+}
+#[cfg(any(windows, test))]
+fn can_reacquire(kind: ApiKind, hresult: u32) -> bool {
+    // UIA_E_ELEMENTNOTAVAILABLE: the element is no longer valid.
+    matches!(
+        (kind, hresult),
+        (ApiKind::QueryObject, 0 | 0x80040201) | (ApiKind::QueryProperty, 0x80040201)
+    )
+}
+#[test]
+fn read_only_reacquisition_does_not_retry_failed_actions_or_scope() {
+    assert!(can_reacquire(ApiKind::QueryObject, 0));
+    assert!(can_reacquire(ApiKind::QueryObject, 0x80040201));
+    assert!(can_reacquire(ApiKind::QueryProperty, 0x80040201));
+    assert!(!can_reacquire(ApiKind::QueryProperty, 0));
+    for hr in [0, 0x80040201, 0x80004005, 0x80070005, 0x800705b4] {
+        assert!(!can_reacquire(ApiKind::Strict, hr));
+        if hr != 0 && hr != 0x80040201 {
+            assert!(!can_reacquire(ApiKind::QueryObject, hr));
+            assert!(!can_reacquire(ApiKind::QueryProperty, hr));
+        }
+    }
+}
 #[cfg(windows)]
 fn main() {
     if let Err(e) = unsafe { owned::run() } {

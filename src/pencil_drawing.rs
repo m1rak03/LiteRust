@@ -146,7 +146,7 @@ pub struct Owner<'a> {
     pub viewport: Viewport,
 }
 impl Owner<'_> {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         let p = self.page;
         let token = |s: &str| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control);
         p.eligible
@@ -159,6 +159,57 @@ impl Owner<'_> {
             && self.epoch != 0
             && self.viewport.valid()
             && source_ok(p.url)
+    }
+}
+/// Copy only the validated, bounded admission stamp. This is independent of
+/// the lifetime of the live window's Page strings; do not keep a cached
+/// borrowed Owner, self-reference the owning window or persist these tokens.
+struct Stamp {
+    request: u64,
+    window: u64,
+    workspace: u32,
+    tab: u64,
+    view: u64,
+    navigation: u64,
+    url: String,
+    frame: String,
+    loader: String,
+    epoch: u64,
+    viewport: Viewport,
+}
+impl Stamp {
+    fn new(o: Owner<'_>) -> Self {
+        Self {
+            request: o.page.request,
+            window: o.page.window,
+            workspace: o.page.workspace,
+            tab: o.page.tab,
+            view: o.page.view,
+            navigation: o.page.navigation,
+            url: o.page.url.to_owned(),
+            frame: o.frame.to_owned(),
+            loader: o.loader.to_owned(),
+            epoch: o.epoch,
+            viewport: o.viewport,
+        }
+    }
+    fn as_owner(&self) -> Owner<'_> {
+        Owner {
+            page: Page {
+                request: self.request,
+                window: self.window,
+                workspace: self.workspace,
+                tab: self.tab,
+                view: self.view,
+                navigation: self.navigation,
+                url: &self.url,
+                eligible: true,
+            },
+            frame: &self.frame,
+            loader: &self.loader,
+            epoch: self.epoch,
+            viewport: self.viewport,
+        }
     }
 }
 fn source_ok(source: &str) -> bool {
@@ -337,28 +388,28 @@ fn candidate(revision: u64, drawings: Vec<&RawValue>) -> Result<Vec<u8>, Error> 
 /// A transient drawing, not serializable or clonable. A rejected identity
 /// permanently dismisses it. Opaque previous bytes include unknown formatting;
 /// callers must distinguish a missing member from unreadable/corrupt bytes.
-pub struct Draft<'a> {
-    owner: Option<Owner<'a>>,
+pub struct Draft {
+    owner: Option<Stamp>,
     expected: Option<Vec<u8>>,
     id: Option<u64>,
     strokes: Vec<Stroke>,
 }
-impl<'a> Draft<'a> {
+impl Draft {
     /// Explicit start is always blank, including when saved records exist.
-    pub fn begin(owner: Owner<'a>, prior: Option<&[u8]>) -> Result<Self, Error> {
+    pub fn begin(owner: Owner<'_>, prior: Option<&[u8]>) -> Result<Self, Error> {
         if !owner.valid() {
             return Err(Error::Unavailable);
         }
         Parsed::read(prior)?;
         Ok(Self {
-            owner: Some(owner),
+            owner: Some(Stamp::new(owner)),
             expected: prior.map(<[u8]>::to_vec),
             id: None,
             strokes: Vec::new(),
         })
     }
     /// Explicit user selection only. Do not call in response to a navigation.
-    pub fn open_explicit(owner: Owner<'a>, raw: &[u8], id: u64) -> Result<Self, Error> {
+    pub fn open_explicit(owner: Owner<'_>, raw: &[u8], id: u64) -> Result<Self, Error> {
         if !owner.valid() {
             return Err(Error::Unavailable);
         }
@@ -369,20 +420,27 @@ impl<'a> Draft<'a> {
             .find(|(d, _)| d.id == id && d.belongs(owner))
             .ok_or(Error::NotFound)?;
         Ok(Self {
-            owner: Some(owner),
+            owner: Some(Stamp::new(owner)),
             expected: Some(raw.to_vec()),
             id: Some(id),
             strokes: d.strokes,
         })
     }
-    fn check(&mut self, now: Option<Owner<'_>>) -> Result<Owner<'a>, Error> {
-        if self.owner != now {
-            self.owner = None;
-            self.id = None;
-            self.expected = None;
-            self.strokes.clear();
+    pub(crate) fn dismiss(&mut self) {
+        self.owner = None;
+        self.id = None;
+        self.expected = None;
+        self.strokes.clear();
+    }
+    fn check<'live>(&mut self, now: Option<Owner<'live>>) -> Result<Owner<'live>, Error> {
+        if self.owner.as_ref().map(Stamp::as_owner) == now && now.is_some() {
+            return now.ok_or(Error::Unavailable);
         }
-        self.owner.ok_or(Error::Unavailable)
+        self.dismiss();
+        Err(Error::Unavailable)
+    }
+    pub(crate) fn validate(&mut self, now: Option<Owner<'_>>) -> Result<(), Error> {
+        self.check(now).map(drop)
     }
     pub fn strokes(&mut self, now: Option<Owner<'_>>) -> Result<&[Stroke], Error> {
         self.check(now)?;
@@ -414,21 +472,21 @@ impl<'a> Draft<'a> {
         });
         Ok(())
     }
-    fn compare(
+    fn compare<'live>(
         &mut self,
-        now: Option<Owner<'_>>,
+        now: Option<Owner<'live>>,
         actual: Option<&[u8]>,
-    ) -> Result<Owner<'a>, Error> {
+    ) -> Result<Owner<'live>, Error> {
         let owner = self.check(now)?;
         if self.expected.as_deref() != actual {
             return Err(Error::Changed);
         }
         Ok(owner)
     }
-    /// Prepare only. No host bytes are changed. Commit under the profile's
+    /// Prepare only; retain strokes on failure and until an explicit commit. No host bytes are changed. Commit under the profile's
     /// existing exclusive mutation guard; do not queue a blind later write.
     pub fn prepare_save(
-        mut self,
+        &mut self,
         now: Option<Owner<'_>>,
         actual: Option<&[u8]>,
     ) -> Result<(u64, Vec<u8>), Error> {
@@ -441,7 +499,7 @@ impl<'a> Draft<'a> {
             workspace: o.page.workspace,
             source: o.page.url.to_owned(),
             viewport: o.viewport,
-            strokes: self.strokes,
+            strokes: self.strokes.clone(),
         };
         d.validate(id)?;
         if let Some(id) = existing {
@@ -478,7 +536,7 @@ impl<'a> Draft<'a> {
     /// Deletion must also advance revision, including removal of the last
     /// record; never delete the watermark and then accidentally reuse an ID.
     pub fn prepare_delete(
-        mut self,
+        &mut self,
         now: Option<Owner<'_>>,
         actual: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {

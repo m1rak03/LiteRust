@@ -56,10 +56,10 @@ class PencilDesktop(base.Desktop):
         focus = super().guard()
         if self.canvas:
             name = c.create_unicode_buffer(64)
-            token = self.u.GetPropW(self.canvas,'LiteRustPencilFixtureOwner')
+            token = self.u.GetPropW(self.canvas,'LiteRustPencilSurfaceOwner')
             check(self.owned(self.canvas) and self.u.GetParent(self.canvas) == self.parent
                   and self.u.IsWindowVisible(self.canvas) and token and token == self.token
-                  and self.u.GetClassNameW(self.canvas,name,len(name)) and name.value == 'LiteRustPencilFixture',
+                  and self.u.GetClassNameW(self.canvas,name,len(name)) and name.value == 'LiteRustPencilSurface',
                   'Exact pencil HWND, class, marker or owner changed')
         return focus
 
@@ -153,7 +153,7 @@ def drive(exe):
             d.click_at((52,27),'control')
             h,focus,challenge=step('draw surface',r'SHOWN (\d+) (\d+) (\d{4})')
             d.canvas,d.focus=int(h),int(focus)
-            d.token=d.u.GetPropW(d.canvas,'LiteRustPencilFixtureOwner')
+            d.token=d.u.GetPropW(d.canvas,'LiteRustPencilSurfaceOwner')
             d.guard()
             blank=d.settle('draw overlay',a1,'draw',lambda v:channel_delta(v,BLUE)>=12)
             for p in (a2,b1,b2): check(d.color(p,'draw')==blank,'Unequal unmarked drawing canvas')
@@ -184,11 +184,26 @@ def drive(exe):
             check(not d.u.IsWindow(d.canvas),'Pencil child still exists')
             d.canvas=None
             for p in (a1,a2): d.settle('exposed original page',p,'page',lambda v:v==BLUE)
+            d.click_at((52,27),'control')
+            h,focus=step('fresh second surface',r'REOPENED (\d+) (\d+)')
+            d.canvas,d.focus=int(h),int(focus)
+            d.token=d.u.GetPropW(d.canvas,'LiteRustPencilSurfaceOwner')
+            d.guard()
+            blank=d.settle('fresh drawing background',a1,'draw',lambda v:channel_delta(v,BLUE)>=12)
+            check(d.color(a2,'draw')==blank,'Old ink appeared on new surface')
+            d.drag(FIRST)
+            (pts,)=step('fresh native stroke',r'STROKE 1 (\d+)')
+            check(has_moves(pts),'Fresh stroke missing intermediate point')
+            d.settle('second-instance native paint',a1,'draw',lambda v:channel_delta(v,blank)>=48)
+            d.click_at((316,27),'control');step('synchronous lease revocation then destruction',r'REVOKED')
+            check(not d.u.IsWindow(d.canvas),'Revoked native child survived')
+            d.canvas=None
+            d.settle('revoked ink removed',a1,'page',lambda v:v==BLUE)
             d.guard()
             check(d.u.PostMessageW(d.root,0x10,0,0),'Cannot close owned fixture')
             step('complete',r'PASS standalone native pencil')
             check(proc.wait(timeout=5)==0,'Pencil fixture failed after native checks')
-    print('PASS hosted standalone pencil: two separate native polylines, cancellation, Undo, Done, compositor ink, click and four keys passed through, Dismiss destroyed child.')
+    print('PASS hosted standalone pencil: two separate native polylines, cancellation, Undo, Done, compositor ink, click and four keys passed through, Dismiss destroyed child; fresh second surface and irreversible immediate revocation verified.')
 
 
 if __name__=='__main__':

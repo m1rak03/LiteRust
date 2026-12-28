@@ -25,6 +25,44 @@ Assert-Result $false (Test-FixtureCloseOutcome @(100) 100 @() $false $true)
 Assert-Result $false (Test-FixtureCloseOutcome @(100) 100 @() $false $false)
 Assert-Result $true (Test-FixtureCloseOutcome @(100) 100 @() $true $false)
 'PASS: exact sibling, actual destroyed target, final process exit; pending/hide/replace/wrong sibling not success'
+
+# Native close is already dispatched. A focus transfer is NOT a reason to
+# send another close, reacquire focus, or read a foreign review. Actual
+# destruction and exact-sibling/process outcome remain separate requirements.
+foreach ($sample in @(
+    @{front=100;category='target';mode='review-ready'},
+    @{front=200;category='original-sibling';mode='passive-original-sibling'},
+    @{front=0;category='none';mode='passive-none'},
+    @{front=300;category='foreign-or-other';mode='passive-foreign-or-other'}
+)) {
+    $category=Get-FixtureCloseFocus @(100,200) 100 $sample.front
+    if ($category -cne $sample.category) {throw 'Wrong exact focus category'}
+    $mode=Advance-FixtureCloseObservation 'review-ready' $category $false
+    if ($mode -cne $sample.mode) {throw 'Wrong review/observation mode'}
+    if ($category -cne 'target') {
+        if ((Advance-FixtureCloseObservation $mode 'target' $false) -cne $mode) {throw 'Lost-focus operation rearmed'}
+        # A still-alive target does not count as success, regardless of focus.
+        Assert-Result $false (Test-FixtureCloseOutcome @(100,200) 100 @(100,200) $false $true)
+    }
+}
+if ((Get-FixtureCloseFocus @(100) 100 200) -cne 'foreign-or-other') {throw 'Unowned sibling fabricated'}
+foreach ($focus in @('target','original-sibling','none','foreign-or-other')) {
+    if ((Advance-FixtureCloseObservation 'review-ready' $focus $true) -cne 'passive-confirmed') {throw 'Confirmation did not permanently lock input'}
+    if ((Advance-FixtureCloseObservation 'passive-confirmed' $focus $true) -cne 'passive-confirmed' -or
+        (Advance-FixtureCloseObservation 'passive-confirmed' $focus $false) -cne 'passive-confirmed') {throw 'Repeated action rearmed'}
+}
+Refuses {Get-FixtureCloseFocus @(100,100) 100 200}
+Refuses {Advance-FixtureCloseObservation 'review-ready' 'invented' $false}
+Refuses {Advance-FixtureCloseObservation 'passive-original-sibling' 'target' $true}
+Refuses {Advance-FixtureCloseObservation 'passive-foreign-or-other' 'target' $true}
+if ((Advance-FixtureCloseObservation 'passive-target-destroyed' 'target' $false) -cne 'passive-target-destroyed') {throw 'Destroyed target rearmed'}
+# Exact fixture-focus exception marker survives PowerShell throw/catch.
+$sample=[InvalidOperationException]::new('static focus-loss test')
+$sample.Data['LiteRustFixtureFocusLoss']='original-sibling'
+try {throw $sample} catch {
+    if ($_.Exception.Data['LiteRustFixtureFocusLoss'] -cne 'original-sibling') {throw 'Foreground-only exception category lost'}
+}
+'PASS: post-dispatch focus categories; passive mode never re-arms action, after confirmation never read or act again'
 function Review { @{identity='a/b/c';title='Before closing this window';text='Tab 1: unknown';keep='Keep';close='Close window';focused=$true;enabled=$true;visible=$true} }
 $script:choices=0
 Invoke-FixtureHomeReview $true (Review) {Review} {param($s)$script:choices++}
