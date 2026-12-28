@@ -1,6 +1,6 @@
 //! Scoped black-box UI Automation client. Only a disposable descendant job and
 //! its verified foreground root/owned popup are eligible for input.
-use super::{can_reacquire, tab_body_id, ApiKind};
+use super::{can_reacquire, tab_body_id, ApiKind, MenuTrace};
 use std::{
     env,
     error::Error,
@@ -320,10 +320,19 @@ impl Scope {
         names: &[&str],
         id: &str,
         menu: bool,
+        mut trace: Option<&mut MenuTrace>,
     ) -> R<Option<El>> {
         let mut found: Option<El> = None;
-        for root in self.roots(menu)? {
-            for e in self.items(&root, t)? {
+        let roots = self.roots(menu)?;
+        if let Some(trace) = trace.as_mut() {
+            trace.roots(roots.len());
+        }
+        for root in roots {
+            let items = self.items(&root, t)?;
+            if let Some(trace) = trace.as_mut() {
+                trace.items(items.len());
+            }
+            for e in items {
                 if (!id.is_empty()
                     && api(
                         "CurrentAutomationId",
@@ -336,19 +345,27 @@ impl Scope {
                                 .to_string()
                                 .as_str(),
                         ))
-                    || !api(
-                        "CurrentIsEnabled",
-                        ApiKind::QueryProperty,
-                        e.CurrentIsEnabled(),
-                    )?
-                    .as_bool()
-                    || api(
+                {
+                    continue;
+                }
+                let enabled = api(
+                    "CurrentIsEnabled",
+                    ApiKind::QueryProperty,
+                    e.CurrentIsEnabled(),
+                )?
+                .as_bool();
+                // Preserve short-circuit property access for disabled elements.
+                let offscreen = enabled
+                    && api(
                         "CurrentIsOffscreen",
                         ApiKind::QueryProperty,
                         e.CurrentIsOffscreen(),
                     )?
-                    .as_bool()
-                {
+                    .as_bool();
+                if let Some(trace) = trace.as_mut() {
+                    trace.exact(enabled, offscreen);
+                }
+                if !enabled || offscreen {
                     continue;
                 }
                 if let Some(prev) = &found {
@@ -374,10 +391,11 @@ impl Scope {
     unsafe fn wait(&self, t: UIA_CONTROLTYPE_ID, names: &[&str], id: &str, menu: bool) -> R<El> {
         let until = Instant::now() + Duration::from_secs(15);
         let mut last_transient = None;
+        let mut trace = (menu && t == UIA_MenuItemControlTypeId).then(MenuTrace::default);
         while Instant::now() < until {
             // Each new observation traverses only owner-verified roots; a
             // disappearing element/ancestor is not permission to dispatch.
-            match self.find(t, names, id, menu) {
+            match self.find(t, names, id, menu, trace.as_mut()) {
                 Ok(Some(e)) => {
                     if let Some(detail) = last_transient {
                         eprintln!("Reacquired the exact owned UIA target after: {detail}");
@@ -400,7 +418,44 @@ impl Scope {
         }
         let detail =
             last_transient.map_or_else(String::new, |e| format!("; last lost observation: {e}"));
+        if let Some(trace) = trace {
+            // Read-only diagnostics after the unchanged deadline. No extra
+            // lookup, enlarged root set, selection, physical input or retry.
+            return Err(format!(
+                "exact menu item not available: {}; max owned roots={}, max menu items per root={}; foreground Win32 menu mode at deadline={}{}",
+                trace.state(), trace.max_roots, trace.max_items_per_root, self.menu_mode(), detail,
+            ).into());
+        }
         Err(format!("not exposed in owned UIA tree: {id} {names:?}{detail}").into())
+    }
+    // A negative Win32 menu-mode sample is not proof no Chromium popup
+    // exists. Inspect only the verified foreground window thread, never the
+    // desktop tree or a foreground window outside the disposable app job.
+    unsafe fn menu_mode(&self) -> &'static str {
+        let h = GetForegroundWindow();
+        if self.foreground().is_err() || self.window(h).is_err() {
+            return "unknown-owner";
+        }
+        let tid = GetWindowThreadProcessId(h, None);
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if tid == 0 || GetGUIThreadInfo(tid, &mut info).is_err() {
+            return "unavailable";
+        }
+        if GetForegroundWindow() != h || self.window(h).is_err() {
+            return "changed-owner";
+        }
+        if info.flags.0 & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE).0 == 0 {
+            "not-reported"
+        } else if info.hwndMenuOwner.is_invalid() {
+            "reported-without-menu-owner"
+        } else if self.window(info.hwndMenuOwner).is_ok() {
+            "reported-with-verified-menu-owner"
+        } else {
+            "reported-with-unverified-menu-owner"
+        }
     }
     unsafe fn invoke(&self, e: &El, menu: bool) -> R<()> {
         let p: IUIAutomationInvokePattern = api(

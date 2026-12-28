@@ -107,3 +107,68 @@ fn exact_local_route_only() {
         assert!(address(&bad).is_none());
     }
 }
+
+// Diagnostic memory only. It never supplies an element, identity or permission
+// to select a command. No provider text, HWND, PID, URL or profile data.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct MenuTrace {
+    max_roots: usize,
+    max_items_per_root: usize,
+    disabled: bool,
+    offscreen: bool,
+    visible_enabled: bool,
+}
+#[cfg(any(windows, test))]
+impl MenuTrace {
+    fn roots(&mut self, count: usize) {
+        self.max_roots = self.max_roots.max(count);
+    }
+    fn items(&mut self, count: usize) {
+        self.max_items_per_root = self.max_items_per_root.max(count);
+    }
+    fn exact(&mut self, enabled: bool, offscreen: bool) {
+        if !enabled {
+            self.disabled = true;
+        } else if offscreen {
+            self.offscreen = true;
+        } else {
+            self.visible_enabled = true;
+        }
+    }
+    fn state(&self) -> &'static str {
+        match (self.visible_enabled, self.disabled, self.offscreen) {
+            (true, _, _) => "exact-visible-enabled-observed",
+            (_, true, true) => "exact-label-disabled-or-offscreen",
+            (_, true, false) => "exact-label-disabled",
+            (_, false, true) => "exact-label-offscreen",
+            _ if self.max_roots == 0 => "no-owned-root-sampled",
+            _ if self.max_items_per_root == 0 => "no-menu-items-under-sampled-roots",
+            _ => "menu-items-present-without-exact-label",
+        }
+    }
+}
+#[test]
+fn menu_timeout_distinguishes_lookup_visibility_without_upgrading_acceptance() {
+    let mut t = MenuTrace::default();
+    assert_eq!(t.state(), "no-owned-root-sampled");
+    t.roots(1);
+    assert_eq!(t.state(), "no-menu-items-under-sampled-roots");
+    t.items(7);
+    assert_eq!(t.state(), "menu-items-present-without-exact-label");
+    t.exact(false, false);
+    assert_eq!(t.state(), "exact-label-disabled");
+    t.exact(true, true);
+    assert_eq!(t.state(), "exact-label-disabled-or-offscreen");
+    t.exact(true, false);
+    assert_eq!(t.state(), "exact-visible-enabled-observed");
+    t.roots(3);
+    t.items(2);
+    assert_eq!(t.max_roots, 3);
+    assert_eq!(t.max_items_per_root, 7);
+    let mut hidden = MenuTrace::default();
+    hidden.roots(1);
+    hidden.items(1);
+    hidden.exact(true, true);
+    assert_eq!(hidden.state(), "exact-label-offscreen");
+}

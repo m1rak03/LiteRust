@@ -1450,6 +1450,13 @@ impl Driver {
         match self.advance(w) {
             Ok(finished) => finished,
             Err(e) => {
+                if self.phase == "context-copy" {
+                    let _ = writeln!(
+                        self.log,
+                        "copy proof: {}",
+                        super::checkpoint_copy_host::fixture_report(w.len())
+                    );
+                }
                 let _ = writeln!(
                     self.log,
                     "FAIL {}: {e}; owner events: {:?}",

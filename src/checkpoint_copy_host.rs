@@ -6,17 +6,31 @@ use literust_browser::{checkpoint_context_transfer as copy, checkpoint_copy_prot
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
+#[path = "checkpoint_copy_stages.rs"]
+mod stages;
+use stages::{Probe, Stage};
+
 const RELEASE_ACTIVATION_VERIFIED: bool = false;
-static OWNED_FIXTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OWNED_FIXTURE: Probe = Probe::new();
 /// Called only by the native workflow launcher after verifying its exact
 /// empty disposable LOCALAPPDATA and fixed loopback fixture phase.
 #[cfg(windows)]
 pub(super) fn enable_owned_fixture() {
-    OWNED_FIXTURE.store(true, std::sync::atomic::Ordering::Relaxed);
+    OWNED_FIXTURE.enable();
 }
 fn enabled() -> bool {
-    cfg!(windows)
-        && (RELEASE_ACTIVATION_VERIFIED || OWNED_FIXTURE.load(std::sync::atomic::Ordering::Relaxed))
+    cfg!(windows) && (RELEASE_ACTIVATION_VERIFIED || OWNED_FIXTURE.enabled())
+}
+/// Only called by the selected disposable acceptance fixture on failure.
+#[cfg(windows)]
+pub(super) fn fixture_report(window_count: usize) -> String {
+    let count = match window_count {
+        0 => "none",
+        1 => "source-only",
+        2 => "source-and-peer",
+        _ => "unexpected",
+    };
+    format!("windows={count}; stages={:?}", OWNED_FIXTURE.stages())
 }
 fn origin() -> Instant {
     static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -153,11 +167,24 @@ fn cached_owner(b: &Browser, first_restore: bool) -> Option<Snapshot> {
         || url.contains(['?', '#', '\\'])
         || url::Url::parse(url).ok()?.as_str() != url
     {
+        if first_restore {
+            OWNED_FIXTURE.mark(Stage::AwaitEligiblePage);
+        }
         return None;
     }
     let runtime = p.history.try_borrow().ok()?;
-    let navigation = runtime.copy_document_sequence(url)?;
+    let Some(navigation) = runtime.copy_document_sequence(url) else {
+        if first_restore {
+            OWNED_FIXTURE.mark(Stage::AwaitCommittedDocument);
+        }
+        return None;
+    };
     if first_restore && !runtime.verified_first_restore_source(url) {
+        OWNED_FIXTURE.mark(if navigation == 1 {
+            Stage::AwaitDirectFirstRestore
+        } else {
+            Stage::NotFirstDocument
+        });
         return None;
     }
     Some(Snapshot {
@@ -180,6 +207,9 @@ fn live_owner(b: &Browser, first_restore: bool) -> Option<Snapshot> {
     let before = cached_owner(b, first_restore)?;
     // COM/native source check. Read all pure identity again after this getter.
     if b.pages.get(&before.tab)?.view.url().ok()? != before.url {
+        if first_restore {
+            OWNED_FIXTURE.mark(Stage::NativeSourceMismatch);
+        }
         return None;
     }
     (cached_owner(b, first_restore).as_ref() == Some(&before)).then_some(before)
@@ -243,19 +273,28 @@ impl Browser {
         } = outcome
         {
             if !self.queue_copy_restore(checkpoint, context) {
+                OWNED_FIXTURE.mark(Stage::QueueRejected);
                 self.navigation_work.copy.borrow_mut().host.cancel();
+            } else {
+                OWNED_FIXTURE.mark(Stage::Queued);
             }
         }
         self.sync_work_center();
     }
     pub(super) fn take_copy_plan(&self, checkpoint: u64) -> Result<protocol::Plan, copy::Error> {
         let source = source_snapshot(self, true);
-        self.navigation_work.copy.borrow_mut().host.take_plan(
+        let plan = self.navigation_work.copy.borrow_mut().host.take_plan(
             &self.data.task_checkpoints,
             source.as_ref().map(SourceSnapshot::context),
             checkpoint,
             tick(),
-        )
+        );
+        OWNED_FIXTURE.mark(if plan.is_ok() {
+            Stage::PlanTaken
+        } else {
+            Stage::PlanRejected
+        });
+        plan
     }
     pub(super) fn cancel_copy_transfer(&self) {
         self.navigation_work.copy.borrow_mut().host.cancel();
@@ -267,6 +306,9 @@ impl Browser {
         let mut state = self.navigation_work.copy.borrow_mut();
         state.review_boundary();
         state.host.cancel();
+        if state.incoming.is_some() {
+            OWNED_FIXTURE.mark(Stage::PanelBoundary);
+        }
         state.incoming = None;
     }
     pub(super) fn copy_focus_gained(&self) {
@@ -284,6 +326,7 @@ impl Browser {
             let mut state = self.navigation_work.copy.borrow_mut();
             state.review_boundary();
             if state.incoming.as_ref().is_some_and(|v| v.focus_seen) {
+                OWNED_FIXTURE.mark(Stage::FocusLostPending);
                 state.incoming = None;
             }
             let had = state.has_copy;
@@ -291,6 +334,7 @@ impl Browser {
             had
         };
         if had_copy {
+            OWNED_FIXTURE.mark(Stage::FocusLostCard);
             self.sync_toolbar();
         }
     }
@@ -318,10 +362,12 @@ impl Browser {
             || seed.initial_usage.checked_add(1) != Some(self.usage_clock)
             || generation == 0
         {
+            OWNED_FIXTURE.mark(Stage::ControllerRejected);
             state.incoming = None;
             return;
         }
         seed.first = Some((generation, self.usage_clock));
+        OWNED_FIXTURE.mark(Stage::ControllerBound);
     }
     pub(super) fn copy_deadline(&self) -> Option<Instant> {
         if !enabled() {
@@ -342,6 +388,7 @@ impl Browser {
             return None;
         }
         if self.checkpoint_return_occupied() {
+            OWNED_FIXTURE.mark(Stage::SlotOccupied);
             self.navigation_work.copy.borrow_mut().discard_card();
             return None;
         }
@@ -353,6 +400,7 @@ impl Browser {
                 "source_workspace":v.source_workspace,"why":v.why,"notes":v.notes})
         });
         if result.is_none() {
+            OWNED_FIXTURE.mark(Stage::CardInvalidated);
             state.discard_card();
         }
         result
@@ -362,25 +410,35 @@ impl Browser {
 /// Called only by the actual separate-window creation arm. Capture the
 /// destination's real window and assigned selected tab, before it has a page.
 pub(super) fn attached(source: &Browser, destination: &Browser, plan: protocol::Plan) {
-    let accepted = enabled()
-        && destination.workspace_id() == 0
-        && !destination.private_mode
-        && destination.print_window_instance != plan.source_window
-        && !destination.ready
-        && destination.pages.is_empty()
-        && destination.data.active == plan.ordinal
-        && destination.current_url() == plan.url
-        && source.navigation_work.copy.borrow().host.in_flight(&plan)
-        && profile_instance() == Some(plan.profile);
-    if !accepted {
+    let denial = if !enabled()
+        || destination.workspace_id() != 0
+        || destination.private_mode
+        || destination.print_window_instance == plan.source_window
+    {
+        Some(Stage::AttachOwnerRejected)
+    } else if destination.ready || !destination.pages.is_empty() {
+        Some(Stage::AttachAlreadyInitialized)
+    } else if destination.data.active != plan.ordinal
+        || destination.current_url() != plan.url
+        || !source.navigation_work.copy.borrow().host.in_flight(&plan)
+        || profile_instance() != Some(plan.profile)
+    {
+        Some(Stage::AttachPlanRejected)
+    } else {
+        None
+    };
+    if let Some(reason) = denial {
+        OWNED_FIXTURE.mark(reason);
         source.cancel_copy_transfer();
         return;
     }
     let mut state = destination.navigation_work.copy.borrow_mut();
     if state.incoming.is_some() || state.has_copy {
+        OWNED_FIXTURE.mark(Stage::AttachOccupied);
         source.cancel_copy_transfer();
         return;
     }
+    OWNED_FIXTURE.mark(Stage::Attached);
     state.incoming = Some(Incoming {
         plan,
         window: destination.print_window_instance,
@@ -409,6 +467,9 @@ pub(super) fn process(windows: &[Browser]) {
     let now = tick();
     for b in windows {
         let changed = b.navigation_work.copy.borrow_mut().host.expire(now);
+        if changed {
+            OWNED_FIXTURE.mark(Stage::TransferExpired);
+        }
         if changed && b.work_available() {
             b.sync_work_center();
         }
@@ -421,24 +482,38 @@ pub(super) fn process(windows: &[Browser]) {
             .iter()
             .position(|s| s.print_window_instance == seed.plan.source_window);
         let Some(j) = source_idx.filter(|j| *j != i) else {
+            OWNED_FIXTURE.mark(Stage::SourceMissing);
             reject(windows, i, source_idx, &seed.plan);
             continue;
         };
         let source = &windows[j];
-        let Some(s) =
-            source_snapshot(source, false).filter(|s| seed.plan.matches_source(s.source()))
-        else {
+        let Some(s) = source_snapshot(source, false) else {
+            OWNED_FIXTURE.mark(Stage::SourceNotLive);
             reject(windows, i, Some(j), &seed.plan);
             continue;
         };
+        if !seed.plan.matches_source(s.source()) {
+            OWNED_FIXTURE.mark(Stage::SourceMismatch);
+            reject(windows, i, Some(j), &seed.plan);
+            continue;
+        }
         if !source
             .navigation_work
             .copy
             .borrow()
             .host
             .in_flight(&seed.plan)
-            || now >= seed.deadline_ms
-            || b.print_window_instance != seed.window
+        {
+            OWNED_FIXTURE.mark(Stage::TransferLost);
+            reject(windows, i, Some(j), &seed.plan);
+            continue;
+        }
+        if now >= seed.deadline_ms {
+            OWNED_FIXTURE.mark(Stage::TransferExpired);
+            reject(windows, i, Some(j), &seed.plan);
+            continue;
+        }
+        if b.print_window_instance != seed.window
             || b.active_id() != seed.tab
             || b.workspace_id() != 0
             || b.private_mode
@@ -446,10 +521,12 @@ pub(super) fn process(windows: &[Browser]) {
             || b.restart_requested
             || b.current_url() != seed.plan.url
         {
+            OWNED_FIXTURE.mark(Stage::DestinationMismatch);
             reject(windows, i, Some(j), &seed.plan);
             continue;
         }
         let Some((generation, epoch)) = seed.first else {
+            OWNED_FIXTURE.mark(Stage::AwaitController);
             continue;
         };
         if b.usage_clock != epoch
@@ -457,13 +534,16 @@ pub(super) fn process(windows: &[Browser]) {
                 .get(&seed.tab)
                 .is_none_or(|p| p.generation != generation)
         {
+            OWNED_FIXTURE.mark(Stage::GenerationMismatch);
             reject(windows, i, Some(j), &seed.plan);
             continue;
         }
         let Some(d) = live_owner(b, true) else {
+            OWNED_FIXTURE.mark(Stage::AwaitLiveOwner);
             continue;
         };
         if !b.smart_close_foreground() {
+            OWNED_FIXTURE.mark(Stage::AwaitForeground);
             continue;
         }
         // Last native getter just ran. Recheck both pure identities and the
@@ -474,6 +554,7 @@ pub(super) fn process(windows: &[Browser]) {
             || d.epoch != epoch
             || d.tab != seed.tab
         {
+            OWNED_FIXTURE.mark(Stage::FinalMismatch);
             reject(windows, i, Some(j), &seed.plan);
             continue;
         }
@@ -504,8 +585,13 @@ pub(super) fn process(windows: &[Browser]) {
             &mut to.slot,
             now,
         );
-        if result.is_ok() {
-            to.has_copy = true;
+        match &result {
+            Ok(()) => {
+                to.has_copy = true;
+                OWNED_FIXTURE.mark(Stage::Installed);
+            }
+            Err(copy::Error::Occupied) => OWNED_FIXTURE.mark(Stage::SlotOccupied),
+            Err(_) => OWNED_FIXTURE.mark(Stage::ReceiptRejected),
         }
         drop(to);
         drop(from);

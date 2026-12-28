@@ -38,22 +38,49 @@ use std::{fs, path::PathBuf};
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let base = std::env::temp_dir().join(format!(
-            "lr-exit-{}-{}",
-            std::process::id(),
+        Self::at_tick(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&base).unwrap();
-        Self(base)
+                .as_nanos(),
+        )
+    }
+
+    fn at_tick(tick: u128) -> Self {
+        // A timestamp is not unique across test threads. Only own a directory
+        // we atomically created; never reuse or remove a colliding fixture.
+        let temp = std::env::temp_dir();
+        let pid = std::process::id();
+        for suffix in 0..128 {
+            let base = temp.join(format!("lr-exit-{pid}-{tick}-{suffix}"));
+            match fs::create_dir(&base) {
+                Ok(()) => return Self(base),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("could not create profile exit fixture: {error}"),
+            }
+        }
+        panic!("could not reserve a distinct profile exit fixture");
     }
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn same_clock_tick_yields_distinct_owned_scratch_directories() {
+    // Windows SystemTime can have the same value on two test threads.
+    let first = Scratch::at_tick(u128::MAX);
+    let marker = first.0.join("owned");
+    fs::write(&marker, b"first").unwrap();
+    let second = Scratch::at_tick(u128::MAX);
+    assert_ne!(first.0, second.0);
+    assert!(!second.0.join("owned").exists());
+    let second_path = second.0.clone();
+    drop(second);
+    assert!(!second_path.exists());
+    assert_eq!(fs::read(marker).unwrap(), b"first");
 }
 
 #[test]

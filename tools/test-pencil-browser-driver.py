@@ -20,7 +20,7 @@ class Transport(unittest.TestCase):
         here=Path(__file__).resolve().parent
         actual=re.findall(rb'<title>([^<>]+)</title>',driver.HTML)
         self.assertEqual(actual,[b'Owned pencil test'])
-        native=(here.parent/'src/navigation_workflow_test.rs').read_text()
+        native=(here.parent/'src/navigation_workflow_test.rs').read_text(encoding='utf-8')
         if 'pencil_title::expected_title(&self.phase)' not in native:
             # Reproduce the old Check::Begin fall-through on exactly the
             # title served by the existing synthetic transport.
@@ -32,7 +32,7 @@ class Transport(unittest.TestCase):
             self.fail('Title must come from the same fixed synthetic fixture')
         doc=(here/'pencil-browser-fixture.html').read_bytes()
         self.assertEqual(driver.HTML,doc)
-        contract=(here.parent/'src/navigation_workflow_test/pencil_title.rs').read_text()
+        contract=(here.parent/'src/navigation_workflow_test/pencil_title.rs').read_text(encoding='utf-8')
         self.assertIn('tools/pencil-browser-fixture.html',contract)
     def test_exact_nonce_loopback_only(self):
         nonce='1234567890abcdef'*2
