@@ -106,7 +106,7 @@ impl Browser {
             && self.active_id() == r.tab
             && !self.appearance_open
             && self.panel.is_none()
-            && self.window.is_focused()
+            && self.smart_close_foreground()
             && self.window.is_visible()
             && !self.window.is_minimized()
             && self.is_visible_tab(r.tab)

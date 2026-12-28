@@ -178,11 +178,13 @@ impl Browser {
         format!("{}:{}", self.print_window_instance, self.workspace_id())
     }
     fn evidence_stamp(&self, nonce: u64, visible_only: bool) -> Option<Stamp> {
+        // The selected text and toolbar live in WebView2 children. Child keyboard
+        // focus is normal; only this exact foreground owner may capture.
         if !cfg!(windows)
             || self.private_mode
             || !self.ready
             || self.window.is_minimized()
-            || !self.window.is_focused()
+            || !self.smart_close_foreground()
             || !self.window.is_visible()
         {
             return None;
@@ -224,7 +226,7 @@ impl Browser {
         !self.private_mode
             && self.panel.as_deref() == Some("page-evidence")
             && self.evidence_scope() == scope
-            && self.window.is_focused()
+            && self.smart_close_foreground()
             && !self.window.is_minimized()
     }
     fn evidence_reply(&self, request: u64, status: &str, comparison: Option<Value>) {

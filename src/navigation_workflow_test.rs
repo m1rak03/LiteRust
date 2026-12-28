@@ -198,6 +198,7 @@ pub(super) fn run() -> Result<()> {
 
 #[derive(Clone, Copy, Debug)]
 enum Surface {
+    Dock,
     Toolbar,
     Page,
     Restored,
@@ -213,6 +214,7 @@ enum Check {
     SmartClosed,
     Checkpoint,
     TwoWindows,
+    QuoteControl,
     Preview,
     Saved,
     QuoteReturned,
@@ -237,7 +239,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
             p.push(("set source scroll before any capture",wait(P,"document.querySelector('#long') && (scrollTo(0,519), scrollX===0 && scrollY===519)")));
         }
         p.extend([
-            ("open tools via owner UserEvent", Op::Tools),
+            ("click Tools in the owned dock", Op::Tools),
             ("click Work Center in Tools", click(T, "#tool-work-center")),
         ]);
     }
@@ -286,7 +288,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
             ("verify exact native capture and durable snapshot",Op::Host(Check::Checkpoint)),
             ("close Work Center",click(T,"#work-center .close-panel")),
             ("change visible source position after save",wait(P,"document.visibilityState==='visible' && document.querySelector('#long') && (scrollTo(0,147),scrollY===147)")),
-            ("reopen tools via owner UserEvent",Op::Tools),
+            ("reclick Tools in the owned dock",Op::Tools),
             ("reopen Work Center",click(T,"#tool-work-center")),
             ("show saved checkpoints again",click(T,"#checkpoint-view")),
             ("open saved detail",click(T,"[data-ck-focus=detail-1]")),
@@ -309,6 +311,7 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
         "evidence"=>p.extend([
             ("select one literal using native double click",Op::Click(P,"#quotation",2)),
             ("verify actual native selection",wait(P,"window.getSelection()?.toString()==='Bluejayquartz'")),
+            ("verify owned quote control after native selection",Op::Host(Check::QuoteControl)),
             ("request selected quote through toolbar",click(T,"#page-evidence-quick[data-evidence-operation=quote]")),
             ("verify exact preview source and text",Op::Wait(T,format!("document.querySelector('[data-evidence=preview-source]')?.textContent==={} && document.querySelector('[data-evidence=preview-text]')?.textContent==={}",json!(url),json!(WORD)))),
             ("verify nothing saved before confirmation",Op::Host(Check::Preview)),
@@ -351,6 +354,9 @@ fn surface<'a>(
     if !b.ready || b.initial_page_pending {
         return None;
     }
+    if matches!(which, Surface::Dock) {
+        return Some((b, &b.dock, (b.print_window_instance, 0, 0, 1)));
+    }
     if matches!(which, Surface::Toolbar | Surface::RestoredToolbar) {
         return Some((b, &b.toolbar, (b.print_window_instance, 0, 0, 0)));
     }
@@ -368,10 +374,13 @@ fn surface<'a>(
 type Reply = Arc<Mutex<Option<String>>>;
 #[derive(Default)]
 struct Io {
+    quote_gate: Option<(bool, bool, bool, &'static str)>,
     owner: Option<Stamp>,
     eval: Option<Reply>,
     sent: Option<Rc<Cell<Option<bool>>>>,
     pos: Option<[f64; 2]>,
+    sample: Option<([f64; 4], f64)>,
+    waiting: Option<&'static str>,
     n: u8,
 }
 impl Io {
@@ -428,6 +437,14 @@ impl Io {
         self.n += 1;
         Ok(true)
     }
+    fn not_ready(&mut self, reason: &'static str) -> Result<bool> {
+        self.waiting = Some(reason);
+        self.sample = None;
+        if self.n != 0 {
+            return Err(format!("Hit target invalidated during pointer sequence: {reason}").into());
+        }
+        Ok(false)
+    }
     fn input(
         &mut self,
         b: &Browser,
@@ -454,37 +471,71 @@ impl Io {
         }
         // Verify hit target on every dispatch, including release, and never send to
         // a newly positioned target at the previous pointer coordinates.
-        let guard = if matches!(which, Surface::Toolbar | Surface::RestoredToolbar) {
+        let guard = if matches!(
+            which,
+            Surface::Dock | Surface::Toolbar | Surface::RestoredToolbar
+        ) {
             "true".to_owned()
         } else {
             format!("location.href==={}", json!(expected))
         };
+        if matches!(which, Surface::Dock)
+            && (b.appearance_open || b.dock_animation.is_some() || b.suggestion_rows > 0)
+        {
+            return self.not_ready("dock covered or resizing");
+        }
+        let mut visible = Default::default();
+        unsafe { v.controller().IsVisible(&mut visible)? };
+        if !visible.as_bool() || !fixture_enabled(v)? {
+            return self.not_ready("controller");
+        }
         let js = format!(
-            r#"(()=>{{if(!({guard})||document.readyState!=='complete')return null;
-        const el=document.querySelector({sel});if(!el||el.disabled)return null;
-        {scroll}
-        const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-        if(!r.width||!r.height||x<0||y<0||x>=innerWidth||y>=innerHeight||!el.contains(document.elementFromPoint(x,y)))return null;
-        return [x,y,el===document.activeElement];}})()"#,
-            sel = json!(sel),
-            scroll = if self.n == 0 {
-                "el.scrollIntoView({block:'nearest',inline:'nearest'});"
-            } else {
-                ""
-            }
+            "{}({}, {}, {}, ({guard}))",
+            include_str!("../tools/nav-workflow-hit.js"),
+            json!(sel),
+            self.n != 0,
+            json!(self.pos)
         );
         let Some(raw) = self.evaluate(v, &js)? else {
             return Ok(false);
         };
-        if raw.is_null() {
-            if self.n > 0 {
-                return Err("Hit target invalidated during pointer sequence".into());
-            }
-            return Ok(false);
+        if let Some(reason) = raw.as_str() {
+            let category = match reason {
+                "document" => "document",
+                "motion" => "target/ancestor motion",
+                "candidate" => "new target",
+                "unavailable" => "unavailable target",
+                "occluded" => "center occluded",
+                "origin-occluded" => "press point occluded",
+                "replaced" => "target replaced",
+                _ => return Err("Unexpected pointer diagnostic".into()),
+            };
+            return self.not_ready(category);
         }
-        let (x, y, focused): (f64, f64, bool) = serde_json::from_value(raw)?;
-        if !x.is_finite() || !y.is_finite() {
+        let (x, y, focused, frame, width, height, panel): (f64, f64, bool, f64, f64, f64, String) =
+            serde_json::from_value(raw)?;
+        if ![x, y, frame, width, height].iter().all(|v| v.is_finite()) {
             return Err("Invalid hit target coordinates".into());
+        }
+        // JS makes the panel visible before its owner has accepted AppearancePanel
+        // and resized/raised the toolbar. Check the current owner AFTER the callback.
+        if matches!(which, Surface::Toolbar | Surface::RestoredToolbar)
+            && !panel.is_empty()
+            && (!b.appearance_open || b.panel.as_deref() != Some(&panel))
+        {
+            return self.not_ready("panel owner not ready");
+        }
+        if self.n == 0 {
+            let rect = [x, y, width, height];
+            match self.sample {
+                Some((prev, t)) if prev == rect && frame > t => (),
+                Some((prev, _)) if prev == rect => return Ok(false),
+                _ => {
+                    self.sample = Some((rect, frame));
+                    self.waiting = Some("stable geometry on a new frame");
+                    return Ok(false);
+                }
+            }
         }
         match action {
             Input::Text(text) => {
@@ -494,15 +545,17 @@ impl Io {
                 self.send(v, "Input.insertText", json!({"text":text}))?;
             }
             Input::Click(_) => {
-                if self
-                    .pos
-                    .replace([x, y])
-                    .is_some_and(|p| (p[0] - x).abs() > 0.5 || (p[1] - y).abs() > 0.5)
-                {
-                    return Err("Pointer target moved during click".into());
+                let [px, py] = *self.pos.get_or_insert([x, y]);
+                if (px - x).abs() > 0.5 || (py - y).abs() > 0.5 {
+                    let axis = match ((px - x).abs() > 0.5, (py - y).abs() > 0.5) {
+                        (true, true) => "both axes",
+                        (true, _) => "horizontal",
+                        _ => "vertical",
+                    };
+                    return Err(format!("Pointer target moved during click: {axis}").into());
                 }
                 let down = self.n.is_multiple_of(2);
-                self.send(v,"Input.dispatchMouseEvent",json!({"type":if down{"mousePressed"}else{"mouseReleased"},"x":x,"y":y,"button":"left","buttons":if down{1}else{0},"clickCount":self.n/2+1}))?;
+                self.send(v,"Input.dispatchMouseEvent",json!({"type":if down{"mousePressed"}else{"mouseReleased"},"x":px,"y":py,"button":"left","buttons":if down{1}else{0},"clickCount":self.n/2+1}))?;
             }
         }
         Ok(false)
@@ -849,6 +902,44 @@ impl Driver {
                     );
                 }
             }
+            Check::QuoteControl => {
+                // Read only the privileged toolbar; never inspect or log page contents.
+                // Let a real owner-state sync enable the button, never enable it here.
+                if stamp(b) != self.original || !b.smart_close_foreground() {
+                    return Err("Quote source or foreground owner changed".into());
+                }
+                self.io.bind((b.print_window_instance, 0, 0, 0))?;
+                let Some(result) = self.io.evaluate(&b.toolbar, r#"(() => {
+                  if(document.readyState!=='complete'||typeof pageEvidenceUpdate!=='function')return 0;
+                  const q=document.getElementById('page-evidence-quick');
+                  if(!q)return 1;if(q.dataset.evidenceOperation!=='quote')return 2;
+                  if(q.disabled)return 3;
+                  const r=q.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+                  if(!r.width||!r.height||x<0||y<0||x>=innerWidth||y>=innerHeight)return 4;
+                  return q.contains(document.elementFromPoint(x,y))?6:5;
+                })()"#)? else {return Ok(false)};
+                let status = match result.as_u64() {
+                    Some(0) => "unmounted",
+                    Some(1) => "missing",
+                    Some(2) => "not-quote",
+                    Some(3) => "disabled",
+                    Some(4) => "offscreen",
+                    Some(5) => "covered",
+                    Some(6) => "hittable",
+                    _ => return Err("Invalid quote-toolbar diagnostic".into()),
+                };
+                let gate = (
+                    b.window.is_focused(),
+                    fixture_enabled(&b.toolbar)?,
+                    b.appearance_open || b.panel.is_some(),
+                    status,
+                );
+                if self.io.quote_gate != Some(gate) {
+                    writeln!(self.log, "quote owner foreground: yes; frame focus: {}; toolbar input: {}; panel open: {}; control: {}", gate.0, gate.1, gate.2, status)?;
+                    self.io.quote_gate = Some(gate);
+                }
+                return Ok(gate.1 && !gate.2 && status == "hittable");
+            }
             Check::Preview | Check::Saved => {
                 let mut expected = vec![
                     "quote start",
@@ -892,12 +983,29 @@ impl Driver {
     }
     fn advance(&mut self, w: &[Browser]) -> Result<bool> {
         if self.start.elapsed() > Duration::from_secs(125) {
-            return Err("Timed out waiting for exact native condition".into());
+            return Err(format!(
+                "Timed out waiting for exact native condition ({})",
+                self.io.waiting.unwrap_or("no actionable hit sample")
+            )
+            .into());
         }
         let (label, op) = self.plan[self.i].clone();
         let done = match op {
             Op::Host(check) => self.host(w, check)?,
-            Op::Tools => w[0].proxy.send_event(AppEvent::Ui(UiCommand::ShowTools)),
+            Op::Tools => {
+                let Some((b, view, owner)) = surface(w, Surface::Dock, &self.url) else {
+                    return Ok(false);
+                };
+                self.io.bind(owner)?;
+                self.io.input(
+                    b,
+                    view,
+                    Surface::Dock,
+                    &self.url,
+                    "[data-action=show_tools]",
+                    Input::Click(1),
+                )?
+            }
             Op::Wait(v, code) => {
                 let Some((_, view, owner)) = surface(w, v, &self.url) else {
                     return Ok(false);

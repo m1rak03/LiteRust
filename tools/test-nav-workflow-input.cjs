@@ -40,4 +40,5 @@ const {fixtureServer}=require('./test-nav-workflows-windows.cjs');
    }finally{await p.close();await h.close();}
   }
  }finally{await browser.close()}
+ await require('./test-nav-workflow-hit.cjs').run();
 })().catch(e=>{console.error(e);process.exitCode=1});
