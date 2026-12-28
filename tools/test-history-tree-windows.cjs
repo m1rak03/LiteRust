@@ -12,13 +12,20 @@ const path = require('node:path');
 
 async function fixtureServer(root, nonce) {
   const hits = [], timers = new Set(), prefix = '/' + nonce + '/';
-  let outcome = null, successorBeforeRelease = false;
+  let outcome = null, successorBeforeRelease = false, spaRequests = 0;
   const server = http.createServer((req, res) => {
     const page = req.url.startsWith(prefix) && req.url.slice(prefix.length);
-    if (req.method !== 'GET' || !['a','b','c','d','redirect','slow'].includes(page)) {
+    if (page === 'spa-push' || page === 'spa-replace') ++spaRequests;
+    if (req.method !== 'GET' || !['a','b','c','d','redirect','slow','failed'].includes(page)) {
       res.writeHead(404).end(); return;
     }
     hits.push(page);
+    if (page === 'failed') {
+      // Deliberate no-headers transport failure, not a successful 404 document.
+      res.destroy();
+      return;
+    }
+    const responseIndex = hits.filter(hit => hit === page).length;
     if (page === 'c' && hits.includes('slow') && !fs.existsSync(path.join(root,'release'))) successorBeforeRelease = true;
     if (page === 'redirect') {
       res.writeHead(302, { Location:prefix + 'c', 'Cache-Control':'no-store' }).end(); return;
@@ -26,7 +33,7 @@ async function fixtureServer(root, nonce) {
     const finish = () => {
       res.writeHead(200, { 'Content-Type':'text/html; charset=UTF-8', 'Cache-Control':'no-store',
         'Content-Security-Policy':"default-src 'none'; base-uri 'none'" });
-      res.end('<!doctype html><title>' + page.toUpperCase() + '</title><main id="section">' + page + '</main>');
+      res.end('<!doctype html><title>' + page.toUpperCase() + '</title><main id="section" data-response="' + responseIndex + '">' + page + '</main>');
     };
     if (page !== 'slow') { finish(); return; }
     // No sleep can release this document. The native harness must finish its
@@ -46,7 +53,7 @@ async function fixtureServer(root, nonce) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { port:server.address().port, hits, get outcome() { return outcome; },
+  return { port:server.address().port, hits, get spaRequests() { return spaRequests; }, get outcome() { return outcome; },
     get successorBeforeRelease() { return successorBeforeRelease; }, async close() {
     for (const timer of timers) clearInterval(timer);
     const closed = new Promise(resolve => server.close(resolve));
@@ -60,7 +67,7 @@ async function run() {
   const parent = fs.realpathSync(process.env.RUNNER_TEMP || os.tmpdir());
   const base = fs.mkdtempSync(path.join(parent, 'literust-history-tree-'));
   try {
-    for (const phase of ['branch','clear','off','overlap','hash']) {
+    for (const phase of ['branch','clear','off','overlap','hash','push','replace','reload','failed','split']) {
       const root = path.join(base, phase);
       fs.mkdirSync(root);
       const nonce = randomBytes(16).toString('hex');
@@ -82,7 +89,8 @@ async function run() {
         assert.equal(exit, 0, 'Phase: ' + phase + '; owned HTTP routes: ' + JSON.stringify(host.hits) + '\n' + log + '\n' + stderr);
         assert.ok(log.includes('PASS: ' + phase + ' verified'), log);
         const expected = {branch:['a','b','redirect','c','d'], clear:['a','slow','d'], off:['a','slow','d'],
-          overlap:['a','slow','c','d'], hash:['a','b','c']}[phase];
+          overlap:['a','slow','c','d'], hash:['a','b','c'], push:['a','b','c'], replace:['a','b','c'],
+          reload:['a','a','b'], failed:['a','failed','b','c'], split:['a','b','c','d']}[phase];
         for (const page of expected) assert.ok(host.hits.includes(page), 'Missing HTTP request: ' + page);
         if (['clear','off','overlap'].includes(phase)) assert.equal(host.hits.filter(p => p === 'slow').length, 1);
         if (['clear','off'].includes(phase)) assert.equal(host.outcome, 'sent', 'Late document was not actually served');
@@ -91,7 +99,16 @@ async function run() {
           assert.ok(['sent','cancelled'].includes(host.outcome), 'Superseded response did not settle');
           console.log('Original held HTTP response: ' + host.outcome);
         }
-        if (phase === 'hash') assert.deepEqual(host.hits, expected, 'Hash changed documents or requested unexpected pages');
+        if (['hash','push','replace','reload','split'].includes(phase))
+          assert.deepEqual(host.hits, expected, 'Unexpected request count/order for ' + phase);
+        if (phase === 'split') assert.ok(log.includes('Dispatching queued NewTab via owner-window UserEvent'),
+          'New tab did not use the real owner-window dispatch');
+        assert.equal(host.spaRequests, 0, 'SPA requested a new document');
+        if (phase === 'failed') {
+          // Chromium may retry a GET on a disconnected socket. All attempts
+          // must be this same operation, bounded by A and the fresh B/C pair.
+          assert.match(host.hits.join(','), /^a,(?:failed,)+b,c$/);
+        }
         console.log(log.trimEnd());
       } finally { await host.close(); }
     }

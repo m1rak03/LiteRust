@@ -6,6 +6,7 @@ use super::{
 };
 use literust_browser::{
     local_profiles::Catalog,
+    split_view::{Operation, Pane},
     storage::{BrowserData, HistoryEntry, PendingHistoryClear, Tab, HISTORY, NEW_TAB},
 };
 use std::{
@@ -50,6 +51,16 @@ enum Stage {
     FreshD,
     OverlapC,
     OverlapSettled,
+    ReloadSeed,
+    Reloaded,
+    ReloadChild,
+    Failed,
+    Spa,
+    SplitHome,
+    SplitB,
+    SplitOpened,
+    SplitC,
+    SplitD,
     HashSeed,
     Hash,
     HashB,
@@ -69,7 +80,16 @@ impl Fixture {
         let port: u16 = env::var("LITERUST_HISTORY_TREE_PORT")?.parse()?;
         if !matches!(
             phase.as_str(),
-            "branch" | "clear" | "off" | "overlap" | "hash"
+            "branch"
+                | "clear"
+                | "off"
+                | "overlap"
+                | "hash"
+                | "push"
+                | "replace"
+                | "reload"
+                | "failed"
+                | "split"
         ) || port == 0
             || nonce.len() != 32
             || !nonce
@@ -130,10 +150,21 @@ impl Fixture {
         } else if source.is_empty() {
             "empty"
         } else {
-            ["a", "b", "c", "d", "slow", "redirect", "a#section"]
-                .into_iter()
-                .find(|p| source.strip_prefix(&self.base) == Some(*p))
-                .unwrap_or("other")
+            [
+                "a",
+                "b",
+                "c",
+                "d",
+                "slow",
+                "redirect",
+                "a#section",
+                "spa-push",
+                "spa-replace",
+                "failed",
+            ]
+            .into_iter()
+            .find(|p| source.strip_prefix(&self.base) == Some(*p))
+            .unwrap_or("other")
         }
     }
     fn url(&self, page: &str) -> String {
@@ -209,6 +240,61 @@ fn persist_check(b: &Browser, cleared: bool, verify_backup: bool) -> Result<()> 
 fn id_at(b: &Browser, url: &str) -> Option<u64> {
     let p = b.pages.get(&b.active_id())?;
     if p.loading || b.current_url() != url || !p.view.url().is_ok_and(|u| u == url) {
+        return None;
+    }
+    p.history.borrow().current_id()
+}
+// Observe, never synthesize or consume, this exact controller's native Start and
+// Completion. A successful 4xx or an unrelated cancellation cannot pass.
+struct FailedRequest {
+    _observer: super::history_observer::Observer,
+    result: Rc<Cell<Option<bool>>>,
+}
+impl FailedRequest {
+    fn arm(view: &WebView, url: String) -> Result<Self> {
+        let current = Rc::new(Cell::new(None));
+        let started = current.clone();
+        let result = Rc::new(Cell::new(None));
+        let done = result.clone();
+        let observer = super::history_observer::install(
+            view,
+            move |event| {
+                if let Some(s) = event.filter(|e| !e.redirected && e.requested == url) {
+                    started.set(Some(s.id));
+                }
+            },
+            move |event| {
+                if let Some(c) = event.filter(|e| Some(e.id) == current.get()) {
+                    done.set(Some(!c.success));
+                }
+            },
+        )?;
+        Ok(Self {
+            _observer: observer,
+            result,
+        })
+    }
+}
+// Controller creation must run in the same owner-window UserEvent handler as the UI,
+// never inline while Tao is dispatching MainEventsCleared.
+fn queue_ui(browser: &Browser, command: UiCommand) -> Result<()> {
+    if !browser.proxy.send_event(AppEvent::Ui(command)) {
+        return Err("Could not queue the owner-window UI command".into());
+    }
+    Ok(())
+}
+fn pane_visit(browser: &Browser, tab: u64, url: &str, generation: u64) -> Option<u64> {
+    let p = browser.pages.get(&tab)?;
+    if p.loading
+        || !p.foreground
+        || p.generation != generation
+        || !browser
+            .data
+            .tabs
+            .iter()
+            .any(|t| t.id == tab && t.url == url)
+        || !p.view.url().is_ok_and(|s| s == url)
+    {
         return None;
     }
     p.history.borrow().current_id()
@@ -305,6 +391,8 @@ struct Harness<'a> {
     before_slow: Visits,
     original_tab: u64,
     original_generation: u64,
+    other_generation: u64,
+    failed_request: Option<FailedRequest>,
 }
 impl Harness<'_> {
     // Categorical state of the exact owned page only, at a phase boundary/failure.
@@ -424,7 +512,7 @@ impl Harness<'_> {
             return Ok(false);
         };
         if self.original_tab != 0
-            && self.fixture.phase != "branch"
+            && !matches!(self.fixture.phase.as_str(), "branch" | "split")
             && (tab != self.original_tab || browser.data.tabs.len() != 1)
         {
             return Err("Same-tab recovery opened or switched tabs instead".into());
@@ -462,12 +550,28 @@ impl Harness<'_> {
                     // refreshes the recovery copy from that known snapshot.
                     persist_check(browser, false, false)?;
                     persist_check(browser, false, true)?;
-                    if self.fixture.phase == "hash" {
-                        self.stage = Stage::HashSeed;
-                    } else {
-                        self.fixture.go(browser, "slow");
-                        self.stage = Stage::Held;
-                    }
+                    self.stage = match self.fixture.phase.as_str() {
+                        "hash" => Stage::HashSeed,
+                        "push" | "replace" => Stage::Spa,
+                        "reload" => Stage::ReloadSeed,
+                        "failed" => {
+                            self.failed_request =
+                                Some(FailedRequest::arm(&page.view, self.fixture.url("failed"))?);
+                            self.fixture.go(browser, "failed");
+                            Stage::Failed
+                        }
+                        "split" => {
+                            // WebView2 creates the controller and pumps native messages.
+                            // Leave Tao's MainEventsCleared before issuing the actual
+                            // toolbar NewTab command (as for ShowHistory).
+                            queue_ui(browser, UiCommand::NewTab)?;
+                            Stage::SplitHome
+                        }
+                        _ => {
+                            self.fixture.go(browser, "slow");
+                            Stage::Held
+                        }
+                    };
                 }
             }
             Stage::BranchTitle if id_at(browser, &self.fixture.url("a")) == Some(self.a) => {
@@ -739,6 +843,226 @@ impl Harness<'_> {
                 self.fixture.go(browser, "d");
                 self.stage = Stage::FreshD;
             }
+            Stage::ReloadSeed => {
+                if poll_script(&mut self.probe, &page.view, "document.readyState==='complete' && document.querySelector('main')?.dataset.response==='1' && !!(document.querySelector('main').dataset.seed='old')")?.as_deref() != Some("true") {
+                    return Ok(false);
+                }
+                browser.handle(UiCommand::Reload);
+                self.stage = Stage::Reloaded;
+            }
+            Stage::Reloaded if id_at(browser, &self.fixture.url("a")) == Some(self.a) => {
+                if poll_script(&mut self.probe, &page.view, "document.readyState==='complete' && document.querySelector('main')?.dataset.response==='2' && !document.querySelector('main').dataset.seed")?.as_deref() != Some("true") {
+                    return Ok(false);
+                }
+                if page.generation != self.original_generation {
+                    return Err("Reload replaced the original controller".into());
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.fixture.go(browser, "b");
+                self.stage = Stage::ReloadChild;
+            }
+            Stage::ReloadChild => {
+                let Some(b) = id_at(browser, &self.fixture.url("b")) else {
+                    return Ok(false);
+                };
+                self.fixture
+                    .graph(browser, &[("a", self.a, None), ("b", b, Some(self.a))])?;
+                persist_check(browser, false, false)?;
+                writeln!(self.log,"Reload served a fresh A document on its original controller; retained A ID and B parent")?;
+                return Ok(true);
+            }
+            Stage::Failed => {
+                let Some(failed) = self.failed_request.as_ref().and_then(|f| f.result.get()) else {
+                    return Ok(false);
+                };
+                if !failed {
+                    return Err(
+                        "Deliberate socket close did not yield an unsuccessful WebView2 navigation"
+                            .into(),
+                    );
+                }
+                if page.generation != self.original_generation {
+                    return Err("Failed navigation replaced the original controller".into());
+                }
+                if page.loading || !page.history.borrow().can_end_loading_hint() {
+                    return Ok(false);
+                }
+                if page.history.borrow().current_id().is_some() {
+                    return Err("Failed native navigation retained a parent identity".into());
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.check_late_list(browser, false)?;
+                self.failed_request.take();
+                self.fixture.go(browser, "b");
+                self.stage = Stage::HashB;
+            }
+            Stage::Spa => {
+                // Each history API has its own fresh A, so the second operation
+                // cannot pass merely because the first already broke lineage.
+                let (method, dest) = if self.fixture.phase == "push" {
+                    ("pushState", "spa-push")
+                } else {
+                    ("replaceState", "spa-replace")
+                };
+                let a = serde_json::to_string(&self.fixture.url("a"))?;
+                let url = serde_json::to_string(&self.fixture.url(dest))?;
+                let script = format!("(()=>{{const m=document.querySelector('main'); if(document.readyState!=='complete'||m?.textContent!=='a')return false; if(location.href==={a}){{m.dataset.sameDocument='fixture';history.{method}({{fixture:1}},'',{url})}}return location.href==={url}&&m.dataset.sameDocument==='fixture'&&history.state?.fixture===1}})()");
+                if poll_script(&mut self.probe, &page.view, &script)?.as_deref() != Some("true")
+                    || !page.view.url().is_ok_and(|s| s == self.fixture.url(dest))
+                    || !page.history.borrow().can_end_loading_hint()
+                    || page.history.borrow().current_id().is_some()
+                {
+                    return Ok(false);
+                }
+                if page.generation != self.original_generation {
+                    return Err("SPA replaced A's original controller".into());
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.check_late_list(browser, false)?;
+                self.fixture.go(browser, "b");
+                self.stage = Stage::HashB;
+            }
+            Stage::SplitHome if tab != self.original_tab && browser.current_url() == NEW_TAB => {
+                if page.loading
+                    || poll_script(&mut self.probe, &page.view, HOME_READY)?.as_deref()
+                        != Some("true")
+                {
+                    return Ok(false);
+                }
+                if browser.data.tabs.len() != 2
+                    || !browser
+                        .data
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == self.original_tab && t.url == self.fixture.url("a"))
+                    || browser
+                        .pages
+                        .get(&self.original_tab)
+                        .is_none_or(|p| p.generation != self.original_generation)
+                    || page.generation == self.original_generation
+                {
+                    return Err("New tab did not preserve A alongside a distinct controller".into());
+                }
+                self.fixture.graph(browser, &[("a", self.a, None)])?;
+                self.check_late_list(browser, false)?;
+                self.selected_tab = tab;
+                self.other_generation = page.generation;
+                queue_ui(
+                    browser,
+                    UiCommand::Navigate {
+                        value: self.fixture.url("b"),
+                    },
+                )?;
+                self.stage = Stage::SplitB;
+            }
+            Stage::SplitB => {
+                let Some(b) = id_at(browser, &self.fixture.url("b")) else {
+                    return Ok(false);
+                };
+                if tab != self.selected_tab || page.generation != self.other_generation {
+                    return Err("Split B lacks distinct tab/controller".into());
+                }
+                self.b = b;
+                self.fixture
+                    .graph(browser, &[("a", self.a, None), ("b", self.b, None)])?;
+                queue_ui(
+                    browser,
+                    UiCommand::Split {
+                        operation: Operation::Open {
+                            tab: self.original_tab,
+                        },
+                    },
+                )?;
+                self.stage = Stage::SplitOpened;
+            }
+            Stage::SplitOpened if browser.data.split.is_some() => {
+                let split = browser.data.split.ok_or("Real split did not open")?;
+                if split.tab(Pane::First) != self.selected_tab
+                    || split.tab(Pane::Second) != self.original_tab
+                {
+                    return Err("Split does not own expected tab pair".into());
+                }
+                queue_ui(
+                    browser,
+                    UiCommand::Split {
+                        operation: Operation::Navigate {
+                            pane: Pane::Second,
+                            value: self.fixture.url("c"),
+                        },
+                    },
+                )?;
+                self.stage = Stage::SplitC;
+            }
+            Stage::SplitC => {
+                let Some(c) = pane_visit(
+                    browser,
+                    self.original_tab,
+                    &self.fixture.url("c"),
+                    self.original_generation,
+                ) else {
+                    return Ok(false);
+                };
+                if pane_visit(
+                    browser,
+                    self.selected_tab,
+                    &self.fixture.url("b"),
+                    self.other_generation,
+                ) != Some(self.b)
+                {
+                    return Err("B pane lost its independent identity".into());
+                }
+                self.c = c;
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, None),
+                        ("c", c, Some(self.a)),
+                    ],
+                )?;
+                queue_ui(
+                    browser,
+                    UiCommand::Split {
+                        operation: Operation::Navigate {
+                            pane: Pane::First,
+                            value: self.fixture.url("d"),
+                        },
+                    },
+                )?;
+                self.stage = Stage::SplitD;
+            }
+            Stage::SplitD => {
+                let Some(d) = pane_visit(
+                    browser,
+                    self.selected_tab,
+                    &self.fixture.url("d"),
+                    self.other_generation,
+                ) else {
+                    return Ok(false);
+                };
+                if pane_visit(
+                    browser,
+                    self.original_tab,
+                    &self.fixture.url("c"),
+                    self.original_generation,
+                ) != Some(self.c)
+                {
+                    return Err("C pane lost its independent identity".into());
+                }
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, None),
+                        ("c", self.c, Some(self.a)),
+                        ("d", d, Some(self.b)),
+                    ],
+                )?;
+                self.check_appended_list(browser, &["b", "c", "d"])?;
+                persist_check(browser, false, false)?;
+                writeln!(self.log,"Two visible split controllers: C descended from A, D independently descended from B")?;
+                return Ok(true);
+            }
             Stage::HashSeed => {
                 if poll_script(&mut self.probe, &page.view, HASH_SEED)?.as_deref() != Some("true") {
                     return Ok(false);
@@ -796,7 +1120,7 @@ impl Harness<'_> {
                 )?;
                 self.check_appended_list(browser, &["b", "c"])?;
                 persist_check(browser, false, false)?;
-                writeln!(self.log,"A fragment retained its DOM; B restarted as root, C attached to B in the original tab")?;
+                writeln!(self.log,"{} boundary left history unchanged; B restarted as root, C attached to B in the original tab", self.fixture.phase)?;
                 return Ok(true);
             }
             Stage::FreshD => {
@@ -872,6 +1196,8 @@ pub(super) fn run() -> Result<()> {
         before_slow: Vec::new(),
         original_tab: 0,
         original_generation: 0,
+        other_generation: 0,
+        failed_request: None,
     };
     let mut result: Result<()> = Err("Native fixture ended before all assertions".into());
     let mut ended = false;
@@ -890,6 +1216,23 @@ pub(super) fn run() -> Result<()> {
                 {
                     (|| -> Result<bool> {
                         runner.observe_event(&event)?;
+                        if matches!(&event, AppEvent::Ui(UiCommand::NewTab))
+                            && runner.fixture.phase == "split"
+                        {
+                            if runner.stage != Stage::SplitHome
+                                || browser.active_id() != runner.original_tab
+                                || browser.data.tabs.len() != 1
+                            {
+                                return Err(
+                                    "Queued NewTab dispatched outside the expected A window state"
+                                        .into(),
+                                );
+                            }
+                            writeln!(
+                                runner.log,
+                                "Dispatching queued NewTab via owner-window UserEvent"
+                            )?;
+                        }
                         let opening_history =
                             matches!(&event, AppEvent::Ui(UiCommand::ShowHistory));
                         if opening_history {
