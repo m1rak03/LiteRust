@@ -43,6 +43,35 @@ def check(condition, why):
         raise RuntimeError(why)
 
 
+# READY proves the verified local document reached its animation-frame callback,
+# not that the corresponding desktop compositor frame has already presented.
+# Use the same bounded compositor-only interval as the shown/cleared card gate.
+def wait_baseline(desktop):
+    deadline = time.monotonic() + 3
+    stamp = desktop.baseline_stamp()
+    attempts, last = 0, 'not sampled'
+    while True:
+        check(time.monotonic() < deadline,
+              f'Baseline not painted as the fixture; no input sent ({attempts} guarded reads; {last})')
+        check(desktop.baseline_stamp() == stamp,
+              'Baseline owner, focus or geometry changed; no input sent')
+        color = desktop.sample()
+        check(desktop.baseline_stamp() == stamp,
+              'Baseline owner, focus or geometry changed; no input sent')
+        check(isinstance(color, int) and 0 <= color <= 0xffffff,
+              'Baseline display pixel invalid; no input sent')
+        attempts += 1
+        last = ('exact blue' if color == 0x733e16 else 'white' if color == 0xffffff
+                else 'black' if color == 0 else 'nonblue')
+        now = time.monotonic()
+        check(now < deadline,
+              f'Baseline not painted as the fixture; no input sent ({attempts} guarded reads; {last})')
+        if color == 0x733e16:
+            print(f'fixture baseline: exact blue after {attempts} guarded reads', file=sys.stderr)
+            return color, stamp
+        time.sleep(min(.03, deadline-now))
+
+
 class Gui(c.Structure):
     _fields_ = [('size', w.DWORD), ('flags', w.DWORD)] + [
         (n, w.HWND) for n in ('active','focus','capture','menu','move','caret')] + [('rect',w.RECT)]
@@ -95,7 +124,9 @@ class Desktop:
         check(self.u.AreDpiAwarenessContextsEqual(self.u.GetThreadDpiAwarenessContext(),c.c_void_p(-4)),
               'Cannot verify physical DPI coordinates')
         check(c.sizeof(Input) == 40 and c.sizeof(Gui) == 72, 'Expected x64 Win32 ABI')
-        self.guard()
+        # Stabilize exact initial page keyboard owner before baseline polling.
+        # The existing SHOWN handoff may bind the focus after the first click.
+        self.focus = self.guard()
         self.dpi = self.u.GetDpiForWindow(parent)
         check(48 <= self.dpi <= 768, 'Invalid fixture DPI')
 
@@ -140,6 +171,28 @@ class Desktop:
                   'Point is not strictly inside the native overlay')
         return p
 
+    def baseline_stamp(self):
+        # Read-only identity of the exact original visible native target.
+        # A geometry/focus/hit change is a failure, not settling.
+        check(self.card is None and self.focus is not None,
+              'Baseline requires the original page with no overlay')
+        focus = self.guard()
+        u = self.u
+        check(u.IsWindowVisible(self.root) and u.GetDpiForWindow(self.parent) == self.dpi,
+              'Baseline visibility or DPI changed; no input sent')
+        rects = []
+        for hwnd in (self.root, self.parent):
+            r = w.RECT()
+            check(u.GetWindowRect(hwnd,c.byref(r)) and r.right > r.left and r.bottom > r.top,
+                  'Baseline rect unavailable; no input sent')
+            rects.append((r.left,r.top,r.right,r.bottom))
+        p = self.point(300,150)
+        hit = u.WindowFromPoint(p)
+        check(self.under(hit) and u.GetAncestor(hit,2) == self.root,
+              'Baseline hit changed; no input sent')
+        self.guard()
+        return (self.root,self.parent,focus,self.dpi,tuple(rects),p.x,p.y,hit)
+
     def sample(self):
         p = self.point(300,150)
         dc = self.u.GetDC(None)
@@ -159,12 +212,22 @@ class Desktop:
         self.guard()
         check(self.u.SendInput(len(pack),pack,c.sizeof(Input)) == len(pack),'Incomplete Win32 input; abort')
 
-    def click(self):
+    def click(self, baseline=None):
+        if baseline is not None:
+            check(self.baseline_stamp() == baseline,
+                  'Baseline owner, focus or geometry changed before click')
+            # An exact final read is required; if it regressed, abort rather
+            # than retrying readiness or sending input based on the old blue.
+            check(self.sample() == 0x733e16 and self.baseline_stamp() == baseline,
+                  'Baseline changed before click; no input sent')
         target = self.point(265,136)
         check(self.u.SetCursorPos(target.x,target.y),'Cannot position cursor at owned synthetic point')
         now = w.POINT()
         self.point(265,136)
         check(self.u.GetCursorPos(c.byref(now)) and (now.x,now.y)==(target.x,target.y), 'Cursor moved')
+        if baseline is not None:
+            check(self.baseline_stamp() == baseline,
+                  'Baseline owner, focus or geometry changed before dispatch')
         self.send([Input(0,Payload(mouse=Mouse(flags=i))) for i in (2,4)])
 
     def number(self, vk):
@@ -252,9 +315,8 @@ def drive(exe):
                 return expect(lines, proc, phase, pattern)
             root,parent = (int(x) for x in step('READY', r'READY ([0-9]+) ([0-9]+)'))
             d = Desktop(proc,root,parent)
-            before = d.sample()
-            check(before == 0x733e16,'Baseline not painted as the fixture; no input sent')
-            d.click()
+            before, baseline = wait_baseline(d)
+            d.click(baseline)
             card, focus, challenge = step('SHOWN', r'SHOWN ([0-9]+) ([0-9]+) ([0-9]{4})')
             d.card, d.focus = int(card), int(focus)
             # No retry of an input or owner/focus loss. Allow only compositor settling.

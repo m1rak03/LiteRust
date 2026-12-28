@@ -28,26 +28,57 @@ const {chromium}=require('playwright');
     await page.evaluate(()=>browserUpdate({...state,settings_tab:false,service_panel:null,tabs:[{id:1,title:'L22 Source'}],active:0,url:'http://127.0.0.1/'}));
     assert(await accountClose.isHidden());
     console.log('PASS: first-run Accounts has one named Close; click requests closing that service tab, not a preference or external account.');
-    // The native driver selects only this literal tab title with one click;
-    // prove the actual toolbar title body cannot trigger the sibling Close.
-    // This is Chromium DOM evidence, not a Windows UIA provider claim.
-    await page.evaluate(()=>browserUpdate({...state,settings_tab:false,service_panel:null,
-      tabs:[{id:1,title:'L22 Source'},{id:2,title:'L22 Popup'},{id:3,title:'L22 A'},{id:4,title:'L22 B'}],
-      active:1,url:'http://127.0.0.1/'}));
-    const source=page.locator('[data-tab-id="1"]');
-    const sourceTitle=source.locator('.tab-title');
-    const sourceClose=source.locator('.tab-close');
-    assert.equal(await sourceTitle.textContent(),'L22 Source');
-    const bounds=await sourceTitle.boundingBox(), closeBounds=await sourceClose.boundingBox();
-    assert(bounds&&closeBounds&&bounds.width>=3&&bounds.height>=3);
-    assert(bounds.x+bounds.width<=closeBounds.x,'source title and sibling Close overlap');
-    const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
-    assert(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.closest('.tab-title')?.textContent==='L22 Source',{x,y}));
-    await page.evaluate(()=>{sent=[]});
-    await page.mouse.click(x,y);
-    const selects=await page.evaluate(()=>sent.filter(m=>m.action==='select_tab'||m.action==='close_tab'));
-    assert.deepEqual(selects,[{action:'select_tab',index:0,tab_id:1}]);
-    console.log('PASS: actual local source-title body chooses exactly source tab, not close; title/close bounds separated.');
+    // Real DOM actions (not Windows UIA). Verify separate ordinary push
+    // buttons, exact accessible names and keyboard/mouse action isolation.
+    for(const language of ['ru','en'])for(const width of [390,690,1120]){
+      await page.setViewportSize({width,height:450});
+      await page.evaluate(language=>{
+        document.documentElement.lang=language;
+        window.browserUpdate({...state,settings_tab:false,service_panel:null,customization:{animations:false},
+          tabs:[{id:1,title:'L22 Source'},{id:2,title:'L22 Popup'},{id:3,title:'L22 A'},{id:4,title:'L22 B'}],
+          active:1,url:'http://127.0.0.1/'});
+      },language);
+      const source=page.locator('[data-tab-id="1"]');
+      const body=source.getByRole('button',{name:'L22 Source',exact:true});
+      const close=source.getByRole('button',{name:(language==='en'?'Close tab: ':'Закрыть вкладку: ')+'L22 Source',exact:true});
+      assert.equal(await body.count(),1,'independent literal source push button');
+      assert.equal(await close.count(),1,'distinct native close button');
+      assert.equal(await body.getAttribute('id'),'tab-body-1');
+      assert.equal(await body.getAttribute('aria-pressed'),null,'ordinary select is not a toggle button');
+      assert.equal(await source.getAttribute('aria-pressed'),null,'noninteractive tab shell has no toggle state');
+      assert.equal(await body.locator('button').count(),0,'no nested interactive button');
+      assert.equal(await page.locator('#tab-body-2').getAttribute('aria-current'),'page');
+      assert.equal(await body.getAttribute('aria-current'),null);
+      await source.scrollIntoViewIfNeeded();
+      const b=await body.boundingBox(),c=await close.boundingBox();
+      assert(b&&c&&b.width>0&&b.height>0&&c.width>0&&c.height>0);
+      assert(b.x+b.width<=c.x,'body and Close never overlap');
+      const actions=()=>page.evaluate(()=>sent.filter(m=>['select_tab','close_tab'].includes(m.action)));
+      const clear=()=>page.evaluate(()=>{sent=[]});
+      await clear();await body.click();
+      assert.deepEqual(await actions(),[{action:'select_tab',index:0,tab_id:1}]);
+      await clear();await body.focus();await page.keyboard.press('Enter');
+      assert.deepEqual(await actions(),[{action:'select_tab',index:0,tab_id:1}]);
+      await clear();await page.keyboard.press('Tab');
+      assert(await close.evaluate(e=>document.activeElement===e),'keyboard can focus separate Close');
+      await page.keyboard.press('Space');
+      assert.deepEqual(await actions(),[{action:'close_tab',index:0,tab_id:1}]);
+      await clear();await close.click();
+      assert.deepEqual(await actions(),[{action:'close_tab',index:0,tab_id:1}]);
+      await clear();await body.click({modifiers:['Control']});
+      assert.deepEqual(await actions(),[]);
+      assert(await source.evaluate(e=>e.classList.contains('group-selected')));
+      assert.equal(await body.getAttribute('aria-description'),language==='en'?'Selected for grouping':'Выбрана для группировки');
+      await body.click({button:'right'});
+      assert(await page.locator('#tab-group-menu').isVisible());
+      await page.keyboard.press('Escape');
+      assert(await body.evaluate(e=>document.activeElement===e),'context menu restores focus to body');
+      await body.click();
+      assert.equal(await body.getAttribute('aria-description'),null);
+    }
+    console.log('PASS: RU/EN at 390/690/1120px: separate body and Close, mouse/keyboard actions, Ctrl grouping state, context-focus restore.');
+    await page.evaluate(()=>{document.documentElement.lang='ru';});
+    await page.setViewportSize({width:690,height:450});
     await init(tabs);
     const tab=id=>page.locator('[data-tab-id="'+id+'"]');
     const action=page.locator('#group-related');

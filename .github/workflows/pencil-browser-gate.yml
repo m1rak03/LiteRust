@@ -8,6 +8,10 @@ on:
       - 'src/main.rs'
       - 'src/navigation_workflow_test.rs'
       - 'src/navigation_workflow_test/pencil.rs'
+      - 'src/navigation_workflow_test/pencil_title.rs'
+      - 'tools/pencil-browser-fixture.html'
+      - 'tools/pencil-readiness-categories.txt'
+      - 'tests/pencil_fixture_title.rs'
       - 'ui/pencil*.js'
       - 'ui/pencil*.css'
       - 'ui/toolbar.html'
@@ -41,7 +45,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Browser pencil transport preflight failed' }
           python -B tools/test-pencil-draw-driver.py
           if ($LASTEXITCODE -ne 0) { throw 'Pencil driver preflight failed' }
-          cargo test --locked --no-default-features --test pencil_adapter_state --test pencil_host_contract --test pencil_profile --test pencil_merged_regression
+          cargo test --locked --no-default-features --test pencil_adapter_state --test pencil_host_contract --test pencil_profile --test pencil_merged_regression --test pencil_fixture_title
           if ($LASTEXITCODE -ne 0) { throw 'Pencil model failed' }
       - name: Build actual browser for isolated synthetic test
         shell: pwsh

@@ -100,3 +100,5 @@ pub mod pencil_surface_ink;
 #[cfg(all(windows, feature = "desktop"))]
 pub mod pencil_adapter;
 pub mod pencil_adapter_state;
+
+pub mod checkpoint_copy_protocol;

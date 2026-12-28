@@ -9,6 +9,7 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:var(--bg);c
 .tabs{height:43px;display:flex;gap:5px;align-items:end;padding:5px 9px 0;border-bottom:1px solid #222932;overflow-x:auto;scrollbar-width:thin}
 .tab{height:35px;min-width:91px;max-width:215px;flex:0 1 178px;display:flex;align-items:center;gap:7px;padding:0 6px 0 10px;background:#1b2028;color:#a6b1be;border-radius:10px 10px 0 0;border:1px solid #252b35;border-bottom:0;cursor:pointer;font:inherit}
 .tab.active{background:#2a313c;color:white;border-color:#3a4552}
+.tab-body{min-width:0;flex:1 1 auto;height:100%;display:flex;align-items:center;gap:7px;padding:0;border:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;cursor:inherit;text-align:left}.tab-body:focus-visible,.tab-close:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
 .favicon{width:15px;height:15px;border-radius:4px;background:#4a6762;color:#fff;display:grid;place-items:center;font-size:10px;flex-shrink:0}
 .tab-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:left}
 .tab-close{font-size:16px;line-height:17px;border:0;color:#a5b2c0;background:none;padding:1px 4px;border-radius:5px;cursor:pointer}
@@ -1246,7 +1247,11 @@ function showSelectedTabs(){
   for(const tab of tabsEl.querySelectorAll('[data-tab-id]')){
     const selected=selectedTabIds.has(Number(tab.dataset.tabId));
     tab.classList.toggle('group-selected',selected);
-    tab.setAttribute('aria-pressed',String(selected));
+    // Ordinary activation selects the tab; only Ctrl/Meta toggles group
+    // membership. aria-pressed would turn the select button into a toggle.
+    const body=tab.firstElementChild;
+    if(selected)body.setAttribute('aria-description',document.documentElement.lang==='en'?'Selected for grouping':'Выбрана для группировки');
+    else body.removeAttribute('aria-description');
   }
 }
 document.getElementById('split-open').onclick=()=>{
@@ -1409,7 +1414,7 @@ function renderTabStrip(){
       document.getElementById('split-open').hidden=splitCandidate(groupContext.tabId)===null;
     }
   }
-  const tabsKey=JSON.stringify([state.tabs,state.active,ids.slice().sort(),groups]);
+  const tabsKey=JSON.stringify([state.tabs,state.active,ids.slice().sort(),groups,document.documentElement.lang,state.private_mode]);
   if(tabsKey===lastTabsKey)return;
   lastTabsKey=tabsKey;
   const tabs=new Map(Array.from(tabsEl.querySelectorAll('[data-tab-id]'),
@@ -1452,17 +1457,24 @@ function renderTabStrip(){
     previousGroup=group?.id||null;
     let item=tabs.get(tab.id);
     if(!item){
-      item=document.createElement('button');item.dataset.tabId=String(tab.id);
+      // Noninteractive strip shell owns geometry, drag and group styling;
+      // selection and close are separate native HTML push buttons.
+      item=document.createElement('div');item.dataset.tabId=String(tab.id);
       item.className='tab';
       enableTabDrag(item);
       if(state.customization?.animations!==false&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
         item.classList.add('tab-enter');
         item.addEventListener('animationend',()=>item.classList.remove('tab-enter'),{once:true});
       }
-      for(const cls of ['favicon','tab-title','tab-close']){
-        const part=document.createElement('span');part.className=cls;item.append(part);
+      const body=document.createElement('button');body.type='button';body.className='tab-body';body.id='tab-body-'+tab.id;
+      for(const cls of ['favicon','tab-title']){
+        const part=document.createElement('span');part.className=cls;body.append(part);
       }
-      item.onclick=event=>{
+      body.firstElementChild.setAttribute('aria-hidden','true');
+      const close=document.createElement('button');close.type='button';close.className='tab-close';close.id='tab-close-'+tab.id;
+      close.dataset.icon='close';
+      item.append(body,close);
+      const select=event=>{
         if(event.ctrlKey||event.metaKey){
           if(selectedTabIds.has(tab.id))selectedTabIds.delete(tab.id);else selectedTabIds.add(tab.id);
           showSelectedTabs();
@@ -1473,10 +1485,12 @@ function renderTabStrip(){
           if(current>=0)send('select_tab',{index:current,tab_id:tab.id});
         }
       };
-      item.oncontextmenu=event=>showTabGroupMenu(event,item,tab.id,null);
-      item.children[2].dataset.icon='close';
-      item.children[2].title='Закрыть вкладку';
-      item.children[2].onclick=event=>{
+      body.onclick=select;
+      // Padding and space between controls remains a click target for
+      // pointer users, but bubbled body/close events must not select twice.
+      item.onclick=event=>{if(event.target===item)select(event);};
+      item.oncontextmenu=event=>showTabGroupMenu(event,body,tab.id,null);
+      close.onclick=event=>{
         event.stopPropagation();
         const current=state.tabs.findIndex(entry=>entry.id===tab.id);
         if(current>=0)send('close_tab',{index:current,tab_id:tab.id});
@@ -1485,19 +1499,23 @@ function renderTabStrip(){
     item.hidden=Boolean(group?.collapsed);
     if(group)item.dataset.groupColor=group.color;else delete item.dataset.groupColor;
     item.classList.toggle('active',index===state.active);
-    if(index===state.active)item.setAttribute('aria-current','page');else item.removeAttribute('aria-current');
-    const title=tab.title||'Новая вкладка';
+    const body=item.children[0],close=item.children[1],favicon=body.children[0],text=body.children[1];
+    if(index===state.active)body.setAttribute('aria-current','page');else body.removeAttribute('aria-current');
+    const en=document.documentElement.lang==='en',title=tab.title||(en?'New tab':'Новая вкладка');
     const marked=!state.private_mode&&tab.goal_marked===true;
     item.toggleAttribute('data-goal-mark',marked);
-    const label=marked?title+' · '+(document.documentElement.lang==='en'?'Linked to active goal':'Связана с активной целью'):title;
-    if(marked)item.setAttribute('aria-label',label);else item.removeAttribute('aria-label');
-    if(item.title!==label)item.title=label;
+    const label=marked?title+' · '+(en?'Linked to active goal':'Связана с активной целью'):title;
+    if(body.getAttribute('aria-label')!==label)body.setAttribute('aria-label',label);
+    if(body.title!==label)body.title=label;
+    const closeLabel=(en?'Close tab: ':'Закрыть вкладку: ')+title;
+    if(close.getAttribute('aria-label')!==closeLabel)close.setAttribute('aria-label',closeLabel);
+    if(close.title!==closeLabel)close.title=closeLabel;
     const icon=tab.icon||'globe';
-    if(item.children[0].dataset.icon!==icon)item.children[0].dataset.icon=icon;
-    window.updateLiteIcon(item.children[0],icon);
-    item.children[0].style.opacity=icon!=='globe'||live.has(tab.id)?'1':'.4';
-    setText(item.children[1],title);
-    window.updateLiteIcon(item.children[2],'close');
+    if(favicon.dataset.icon!==icon)favicon.dataset.icon=icon;
+    window.updateLiteIcon(favicon,icon);
+    favicon.style.opacity=icon!=='globe'||live.has(tab.id)?'1':'.4';
+    setText(text,title);
+    window.updateLiteIcon(close,'close');
     ordered.push(item);
   });
   let plus=tabsEl.querySelector('.new');
@@ -1642,7 +1660,7 @@ document.querySelector('#tab-observation button').onclick=()=>{
     send('tab_observation_refresh',{key:observationSample.key});
   }
 };
-window.browserUpdate=value=>{const previous=state;state=value;pencilToolbar?.update(state);window.LiteRustTaskCheckpoint?.returnUpdate?.(state,send);document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
+window.browserUpdate=value=>{const previous=state;state=value;try{window.LiteRustTaskCheckpoint?.returnUpdate?.(state,send);document.getElementById('tool-office').hidden=!!state.private_mode;document.getElementById('tool-office-fragment').hidden=!!state.private_mode;
   updateGoalBadge();updateTabObservation(state.tab_observation);
   if(!!previous.private_mode!==!!state.private_mode||(previous.current_workspace??0)!==(state.current_workspace??0)||previous.current_profile!==state.current_profile)window.workScopeChanged?.();
   if(previous.url!==state.url||previous.tabs?.[previous.active]?.id!==state.tabs?.[state.active]?.id||previous.loading!==state.loading)window.dismissCheckpointCopy?.();
@@ -1659,7 +1677,10 @@ window.browserUpdate=value=>{const previous=state;state=value;pencilToolbar?.upd
   }
   if(Boolean(previous.online_suggestions&&!previous.private_mode)!==Boolean(state.online_suggestions&&!state.private_mode))clearSuggestions();
   if(editingBookmark&&!bookmarkDraftContextValid())closeBookmarkEditor();
-  render();if(previous.private_mode!==state.private_mode&&panelName==='bookmarks-manager')renderBookmarkList();
+  // Build the selected tab body before same-turn pencil focus restoration.
+  // The native host already retired unavailable owners; finally also retires
+  // the toolbar model on a synchronous render failure, without yielding.
+  render();}finally{pencilToolbar?.update(state);}if(previous.private_mode!==state.private_mode&&panelName==='bookmarks-manager')renderBookmarkList();
   if(JSON.stringify(previous.saved_palettes)!==JSON.stringify(state.saved_palettes))listPalettes();const current=servicePanel(state),old=servicePanel(previous);if(current!==old&&(current||panelName===old))window.openPanel(current);if(JSON.stringify(previous.shortcuts)!==JSON.stringify(state.shortcuts))renderShortcuts();if(JSON.stringify([previous.local_profiles,previous.current_profile,previous.private_mode,previous.profile_details,previous.profile_scan_pending])!==JSON.stringify([state.local_profiles,state.current_profile,state.private_mode,state.profile_details,state.profile_scan_pending]))renderLocalProfiles();if(JSON.stringify(previous.sidebar)!==JSON.stringify(state.sidebar))renderSidebarSettings();window.updateWindowState(state.maximized);};
 function updateGoalBadge(){
   const b=document.getElementById('work-center-shortcut'),en=document.documentElement.lang==='en',g=state.private_mode?null:state.goal_summary;

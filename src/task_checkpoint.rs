@@ -112,11 +112,39 @@ impl<'a> From<&'a WindowSession> for CheckpointSource<'a> {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(from = "serde_json::Value")]
 pub struct TaskCheckpoints {
     high_water: u64,
     entries: Vec<Checkpoint>,
+    // A process-local mutation identity only. No change to the profile wire
+    // schema, size budget or ID allocator. Clones retain their identity;
+    // successful mutations and recovered/deserialized stores get new tokens.
+    #[serde(skip)]
+    copy_revision: u64,
+}
+fn next_copy_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut previous = NEXT.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = previous.checked_add(1) else {
+            return 0;
+        };
+        match NEXT.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => previous = actual,
+        }
+    }
+}
+impl Default for TaskCheckpoints {
+    fn default() -> Self {
+        Self {
+            high_water: 0,
+            entries: Vec::new(),
+            copy_revision: next_copy_revision(),
+        }
+    }
 }
 
 fn timestamp(t: u64) -> bool {
@@ -464,6 +492,7 @@ impl From<serde_json::Value> for TaskCheckpoints {
                 .unwrap_or(MAX_ID)
                 .min(MAX_ID),
             entries: vec![],
+            copy_revision: next_copy_revision(),
         };
         let Some(rows) = raw.get_mut("entries").and_then(|v| v.as_array_mut()) else {
             state.high_water = MAX_ID;
@@ -519,6 +548,10 @@ impl From<serde_json::Value> for TaskCheckpoints {
 }
 
 impl TaskCheckpoints {
+    /// Exact process-local revision; exhaustion disables context-copy.
+    pub fn copy_revision(&self) -> Option<u64> {
+        (self.copy_revision != 0).then_some(self.copy_revision)
+    }
     /// Use for serde skip_serializing_if, not entries.is_empty(): even after
     /// deleting the last checkpoint, the allocator remains meaningful.
     pub fn is_pristine(&self) -> bool {
@@ -564,6 +597,7 @@ impl TaskCheckpoints {
             self.high_water = previous;
             return Err(CheckpointError::Limit);
         }
+        self.copy_revision = next_copy_revision();
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> bool {
@@ -571,6 +605,7 @@ impl TaskCheckpoints {
             return false;
         };
         self.entries.remove(i);
+        self.copy_revision = next_copy_revision();
         true
     }
     /// Records only a caller-confirmed, explicitly observed exact document. The
@@ -603,6 +638,7 @@ impl TaskCheckpoints {
             self.entries[i].tabs[tab].observed_at = previous;
             return Err(CheckpointError::Limit);
         }
+        self.copy_revision = next_copy_revision();
         Ok(())
     }
 }

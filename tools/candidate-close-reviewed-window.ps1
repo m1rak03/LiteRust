@@ -9,11 +9,14 @@ param(
 )
 $ErrorActionPreference='Stop'
 function Assert-MatchingReview($s,[int]$index) {
-    if (-not $s -or -not $s.identity -or $s.title -cne 'Before closing this window' -or
-        $s.text -cne "Tab ${index}: unknown" -or $s.keep -cne 'Keep' -or $s.close -cne 'Close window' -or
-        $s.focused -ne $true -or $s.enabled -ne $true -or $s.visible -ne $true) {
-        throw 'Not the sole unknown synthetic tab in an enabled foreground window review'
-    }
+    # Fixed categories only: never log UIA text, titles or window contents.
+    if (-not $s -or -not $s.identity) { throw 'No uniquely identified candidate window review' }
+    if ($s.title -cne 'Before closing this window') { throw 'Unexpected candidate review title' }
+    if ($s.text -cne "Tab ${index}: unknown") { throw 'Unexpected candidate review inventory' }
+    if ($s.keep -cne 'Keep' -or $s.close -cne 'Close window') { throw 'Unexpected candidate review buttons' }
+    if ($s.focused -ne $true) { throw 'Candidate review Keep lacks focus' }
+    if ($s.enabled -ne $true) { throw 'Candidate review buttons not enabled' }
+    if ($s.visible -ne $true) { throw 'Candidate review not visible' }
 }
 function Invoke-OneReviewedChoice($first,[int]$index,[scriptblock]$reread,[scriptblock]$invoke) {
     Assert-MatchingReview $first $index
@@ -22,6 +25,14 @@ function Invoke-OneReviewedChoice($first,[int]$index,[scriptblock]$reread,[scrip
     if ($first.identity -cne $last.identity) { throw 'Window review or controls changed before confirmation' }
     & $invoke $last
 }
+$script:lastCandidateReviewStage=$null
+function Trace-CandidateReview([string]$Stage) {
+    if ($script:lastCandidateReviewStage -cne $Stage) {
+        $script:lastCandidateReviewStage=$Stage
+        [Console]::Error.WriteLine("candidate review: $Stage")
+    }
+}
+Trace-CandidateReview 'child started'
 if ($env:OS -cne 'Windows_NT' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
     $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch') -or
@@ -31,9 +42,11 @@ if ($env:OS -cne 'Windows_NT' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -
     $env:TESTED_BROWSER_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $OwnerId -le 0 -or $Frame -eq 0) {
     throw 'Not the checked navigation installer fixture'
 }
+Trace-CandidateReview 'checked host environment'
 . ([IO.Path]::Combine($PSScriptRoot,'fixture-windows-powershell.ps1'))
 Enter-FixtureSystemPowerShell
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Trace-CandidateReview 'loaded in-box UIA assemblies'
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -107,18 +120,24 @@ if ((Get-ExactFixtureSha256 $exe) -cne $env:TESTED_BROWSER_SHA256) {
     throw 'Installed process image differs from the tested candidate'
 }
 Assert-OwnedForeground
+Trace-CandidateReview 'exact foreground image verified; requesting close once'
 if (-not $proc.CloseMainWindow()) { throw 'Original candidate frame rejected the close request' }
+Trace-CandidateReview 'close request dispatched once'
 $watch=[Diagnostics.Stopwatch]::StartNew()
 do {
     $s=Read-Review
     # A disabled Checking... prompt is not the final actionable review.
-    if ($s -and $s.enabled -and $s.focused) { break }
+    if ($s -and $s.enabled -and $s.focused) { Trace-CandidateReview 'actionable control sample'; break }
+    if ($s) { Trace-CandidateReview 'waiting for enabled focused review' }
+    else { Trace-CandidateReview 'no complete review dialog/control sample' }
     Start-Sleep -Milliseconds 100
 } while ($watch.Elapsed.TotalSeconds -lt 8)
 Invoke-OneReviewedChoice $s $Ordinal { Read-Review } {
     param($review)
     $pattern=$review.target.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
     Assert-OwnedForeground
+    Trace-CandidateReview 'matching unchanged review and exact owner verified; invoking once'
     $pattern.Invoke() # exactly once via the identified visible accessibility button
+    Trace-CandidateReview 'review Invoke returned'
 }
-'Confirmed one matching review on the owned installed candidate; process exit checked by caller.'
+[Console]::Out.WriteLine('Confirmed one matching review on the owned installed candidate; process exit checked by caller.')

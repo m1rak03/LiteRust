@@ -363,6 +363,22 @@
     const chip=document.getElementById('checkpoint-return-chip'),root=document.getElementById('checkpoint-return-card');
     if(!chip||!root)return;
     const c=s?.private_mode===false?s.checkpoint_return:null;
+    const copied=s?.private_mode===false&&!c?s.checkpoint_copied_context:null;
+    if(copied&&keyOK(copied.key)&&Number.isInteger(copied.source_workspace)&&copied.source_workspace>0&&copied.source_workspace<=0xffffffff
+      &&(copied.why===null||typeof copied.why==='string'&&bytes(copied.why)<=512)
+      &&(copied.notes===null||typeof copied.notes==='string'&&bytes(copied.notes)<=16384)&&(copied.why||copied.notes)){
+      const ru=document.documentElement.lang.startsWith('ru'),signature=JSON.stringify(['copied',ru,copied.key,copied.source_workspace,copied.why,copied.notes]);
+      if(rendered===signature)return;
+      rendered=signature;const focused=root.contains(document.activeElement);
+      const label=ru?'Копия контекста задачи':'Copied task context';
+      const el=(tag,txt)=>{const node=document.createElement(tag);node.textContent=txt;return node};
+      chip.title=label;chip.setAttribute('aria-label',label);chip.hidden=root.hidden=false;root.tabIndex=-1;root.setAttribute('aria-label',label);
+      chip.onclick=()=>{if(rendered===signature){window.openPanel('work-center');root.focus({preventScroll:true})}};
+      root.replaceChildren(el('h3',label),el('p',(ru?'Из пространства #':'From workspace #')+copied.source_workspace));
+      if(copied.why)root.append(el('strong',copied.why));if(copied.notes)root.append(el('p',copied.notes));
+      root.append(el('p',ru?'Временная копия для этой страницы. Не сохранена.':'Temporary copy for this page. Not saved.'));
+      if(focused)root.focus({preventScroll:true});return;
+    }
     if(!c||!keyOK(c.key)||typeof c.why!=='string'||typeof c.notes!=='string'){
       rendered=null;chip.hidden=root.hidden=true;root.replaceChildren();chip.onclick=null;chip.removeAttribute('title');return;
     }

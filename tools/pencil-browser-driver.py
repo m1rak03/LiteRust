@@ -22,12 +22,8 @@ draw=importlib.util.module_from_spec(spec);spec.loader.exec_module(draw)
 base=draw.base
 check=base.check
 
-HTML=b"""<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none'">
-<title>Owned pencil test</title><style>html,body{margin:0;background:#163e73}#target{position:fixed;inset:0;background:#163e73;border:0;outline:none;color:#163e73}</style>
-<button id=target aria-label="Owned synthetic pointer and key target"></button><script>
-const b=document.getElementById('target');b.onclick=e=>{if(e.isTrusted&&e.button===0&&e.detail>=1)b.dataset.click='yes'};
-b.onkeydown=e=>{if(e.isTrusted&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&/^[0-9]$/.test(e.key))b.dataset.digits=((b.dataset.digits||'')+e.key).slice(0,8)}
-</script>"""
+HTML=Path(__file__).with_name('pencil-browser-fixture.html').read_bytes()
+READINESS=frozenset(Path(__file__).with_name('pencil-readiness-categories.txt').read_text(encoding='ascii').splitlines())
 
 
 class BrowserDesktop(draw.PencilDesktop):
@@ -52,7 +48,7 @@ class BrowserDesktop(draw.PencilDesktop):
 
 class Reports:
     def __init__(self,root,proc):
-        self.path=Path(root)/'workflow.log';self.proc=proc;self.index=0
+        self.path=Path(root)/'workflow.log';self.proc=proc;self.index=0;self.readiness='not-reported'
     def step(self,pattern,timeout=30):
         end=time.monotonic()+timeout
         while time.monotonic()<end:
@@ -64,13 +60,19 @@ class Reports:
                     line=lines[self.index]
                     if not line.endswith('\n'):break
                     self.index+=1;line=line.rstrip('\r\n')
-                    if line.startswith('FAIL '):raise RuntimeError('Native browser fixture failed: '+line[:220])
+                    if line.startswith('pencil-wait:'):
+                        category=re.fullmatch(r'pencil-wait: ([a-z][a-z0-9-]{0,63})',line,re.ASCII)
+                        if not category or category.group(1) not in READINESS:raise RuntimeError('Invalid readiness category (raw record omitted)')
+                        self.readiness=category.group(1)
+                        print('Pencil readiness: '+self.readiness,flush=True)
+                        continue
+                    if line.startswith('FAIL '):raise RuntimeError('Native browser fixture failed; readiness='+self.readiness+' (raw record omitted)')
                     m=re.fullmatch(pattern,line,re.ASCII)
                     if m:return m.groups()
-                    if line.startswith('PENCIL_') or line.startswith('PASS '):raise RuntimeError('Unexpected native pencil phase')
-            check(self.proc.poll() is None,'Native browser terminated before expected phase')
+                    if line.startswith('PENCIL_') or line.startswith('PASS '):raise RuntimeError('Unexpected native pencil phase; readiness='+self.readiness)
+            check(self.proc.poll() is None,'Native browser terminated before expected phase; readiness='+self.readiness)
             time.sleep(.025)
-        raise RuntimeError('Native browser fixture deadline: '+pattern)
+        raise RuntimeError('Native browser fixture deadline: '+pattern+'; readiness='+self.readiness)
 
 
 def receipt(root,name):
@@ -157,7 +159,7 @@ def drive(exe,action):
                     check(proc.wait(timeout=5)==0,'Native browser fixture failed after report')
                     check(hits==(['pencil','pencil'] if action=='revoke' else ['pencil']),'Unexpected owned HTTP request')
                 except BaseException:
-                    print('Owned browser stderr: '+''.join(errors)[-2000:],file=sys.stderr)
+                    print(f'Owned browser diagnostics: stderr_tail_lines={len(errors)}; owned_documents={hits.count("pencil")}; unexpected_requests={hits.count("unexpected")}; raw stderr omitted',file=sys.stderr)
                     raise
     finally:
         host.shutdown();host.server_close();thread.join(timeout=5)

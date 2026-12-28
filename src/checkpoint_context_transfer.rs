@@ -37,7 +37,7 @@ pub struct Owner<'a> {
     pub eligible: bool,
 }
 impl Owner<'_> {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         !self.private
             && self.eligible
             && self.profile != 0

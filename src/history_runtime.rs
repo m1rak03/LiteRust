@@ -86,6 +86,7 @@ pub(super) struct Runtime {
     unresolved: bool,
     recording: bool,
     direct_new: bool,
+    direct_restore: bool,
     outstanding: HashSet<u64>,
     unknown_pending: bool,
     rebind_notice: bool,
@@ -130,6 +131,7 @@ impl Runtime {
             unresolved: false,
             recording,
             direct_new: false,
+            direct_restore: false,
             outstanding: HashSet::new(),
             unknown_pending: false,
             rebind_notice: false,
@@ -168,6 +170,7 @@ impl Runtime {
 
     pub(super) fn boundary(&mut self, recording: bool) {
         self.direct_new = false;
+        self.direct_restore = false;
         self.last_event = "boundary";
         self.document = None;
         self.recording = recording;
@@ -211,6 +214,7 @@ impl Runtime {
 
     pub(super) fn gap(&mut self) {
         self.direct_new = false;
+        self.direct_restore = false;
         self.document = None;
         // A same-document move can alter the shell/native stack correspondence.
         // A missing native ID or unmatched request may never safely be guessed.
@@ -259,6 +263,7 @@ impl Runtime {
 
     pub(super) fn issue(&mut self, intent: Intent, target: &str) {
         self.direct_new = false;
+        self.direct_restore = false;
         self.last_event = "issue";
         self.document = None;
         self.settle();
@@ -309,6 +314,7 @@ impl Runtime {
         if let Some(flight) = self.active.as_mut().filter(|f| f.id == id) {
             if redirected && !html && !flight.html {
                 self.direct_new = false;
+                self.direct_restore = false;
                 flight.url = url;
                 if flight.graph {
                     self.cursor
@@ -368,6 +374,11 @@ impl Runtime {
         self.direct_new = host
             && kind == Kind::New
             && matches!(expected, Some(Expected::Web(Intent::New, _)))
+            && issued_scope == self.scope
+            && !self.unresolved;
+        self.direct_restore = host
+            && kind == Kind::New
+            && matches!(expected, Some(Expected::Web(Intent::Restore, _)))
             && issued_scope == self.scope
             && !self.unresolved;
         let graph = self.recording
@@ -527,6 +538,18 @@ impl Runtime {
     /// a later reload is not authorization to read a newly opened document.
     pub(super) fn verified_first_quote_source(&self, url: &str) -> bool {
         self.sequence == 1 && self.verified_direct_source(url)
+    }
+
+    /// Current exact, consumed native document identity for local context.
+    pub(super) fn copy_document_sequence(&self, url: &str) -> Option<u64> {
+        (self.verified_scroll_source(url) && self.sequence != 0 && self.sequence != u64::MAX)
+            .then_some(self.sequence)
+    }
+    /// A brand new controller's first *Restore* intent. Unlike merely
+    /// matching the final URL, this excludes redirects, reloads, gaps, other
+    /// host intents and unconsumed native callbacks.
+    pub(super) fn verified_first_restore_source(&self, url: &str) -> bool {
+        self.sequence == 1 && self.direct_restore && self.verified_scroll_source(url)
     }
 
     pub(super) fn verified_direct_source(&self, url: &str) -> bool {
@@ -787,6 +810,54 @@ mod tests {
             }
             assert_eq!(r.verified_first_quote_source(A), mode == "direct", "{mode}");
             assert!(!r.verified_first_quote_source(B));
+        }
+    }
+
+    #[test]
+    fn initial_restore_proof_is_native_consumed_exact_first_and_never_redirected() {
+        for mode in [
+            "restore",
+            "new",
+            "redirect",
+            "reloaded",
+            "gap",
+            "superseded",
+        ] {
+            let mut r = Runtime::new(9, false);
+            r.issue(
+                if mode == "new" {
+                    Intent::New
+                } else {
+                    Intent::Restore
+                },
+                A,
+            );
+            assert!(r.start(81, A, false, Kind::New));
+            if mode == "redirect" {
+                r.start(81, B, true, Kind::New);
+                r.start(81, A, true, Kind::New);
+            }
+            let done = r.finish(81, true, A.into(), String::new()).unwrap();
+            assert!(!r.verified_first_restore_source(A));
+            assert!(r.consume(&done, |_| None));
+            if mode == "reloaded" {
+                nav(&mut r, 82, Intent::Reload, A, |_| None);
+            }
+            if mode == "gap" {
+                r.gap();
+            }
+            if mode == "superseded" {
+                r.issue(Intent::New, A);
+            }
+            assert_eq!(
+                r.verified_first_restore_source(A),
+                mode == "restore",
+                "{mode}"
+            );
+            if mode == "restore" {
+                assert_eq!(r.copy_document_sequence(A), Some(1));
+            }
+            assert!(!r.verified_first_restore_source(B));
         }
     }
 

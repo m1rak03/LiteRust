@@ -175,6 +175,7 @@ jobs:
       - run: node tools/test-goal-session.cjs
       - run: node tools/test-task-checkpoint.cjs
       - run: node tools/test-checkpoint-context-copy.cjs
+      - run: node tools/test-checkpoint-copied-card.cjs
       - run: node tools/test-checkpoint-return.cjs
       - run: node tools/test-tab-observation.cjs
       - run: node tools/test-checkpoint-refresh-probe.cjs

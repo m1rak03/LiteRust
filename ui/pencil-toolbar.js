@@ -67,7 +67,7 @@ function mount(root,send){
       b.hidden=!visible;b.disabled=!visible||!!pending||(!confirm&&!allowed(name));
     }
     if(active&&Object.values(controls).includes(focus)&&(focus.hidden||focus.disabled))toggle.focus({preventScroll:true});
-    if(!active&&root.contains(focus))(d.querySelector('#tabs .tab.active')||d.getElementById('address'))?.focus({preventScroll:true});
+    if(!active&&root.contains(focus))(d.querySelector('#tabs .tab.active .tab-body')||d.getElementById('address'))?.focus({preventScroll:true});
   }
   function revoke(extra=0){
     retired=Math.max(retired,epoch,extra);current=null;currentScope=null;pending=null;confirmation=null;opened=false;notice=null;render();

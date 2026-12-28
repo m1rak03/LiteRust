@@ -111,6 +111,7 @@ pub(super) struct State {
     announced: u8,
     seen: Vec<Action>,
     reloads: usize,
+    last_wait: Option<&'static str>,
 }
 fn received(path: &Path, name: &str) -> Result<bool> {
     let root = path
@@ -155,6 +156,20 @@ fn parents(b: &Browser, n: &NativeSnapshot) -> Result<(HWND, HWND, HWND)> {
     Ok((root, page, toolbar))
 }
 impl State {
+    pub(super) fn wait(&mut self, log: &mut fs::File, reason: &'static str) -> Result<bool> {
+        if !include_str!("../../tools/pencil-readiness-categories.txt")
+            .lines()
+            .any(|category| category == reason)
+        {
+            return Err("Unknown categorical pencil readiness reason".into());
+        }
+        if self.last_wait != Some(reason) {
+            self.last_wait = Some(reason);
+            writeln!(log, "pencil-wait: {reason}")?;
+            log.flush()?;
+        }
+        Ok(false)
+    }
     pub(super) fn observe(&mut self, e: &AppEvent) {
         match e {
             AppEvent::PencilCommand(c) => self.seen.push(c.command),
@@ -174,8 +189,9 @@ impl State {
         let [b] = w else {
             return Err("fixture window count changed".into());
         };
-        let Some(n) = b.pencil_fixture_snapshot() else {
-            return Ok(false);
+        let n = match b.pencil_fixture_snapshot() {
+            Ok(n) => n,
+            Err(reason) => return self.wait(log, reason),
         };
         if n.source != url {
             return Err("fixture source changed".into());
@@ -188,10 +204,11 @@ impl State {
         match step {
             Step::Baseline => {
                 if !model.is_some_and(|m| m.mode == Mode::Idle) {
-                    return Ok(false);
+                    return self.wait(log, b.pencil_fixture_model_wait(&n));
                 }
                 blank(path)?;
                 if self.announced == 0 {
+                    self.wait(log, "baseline-owner-verified")?;
                     self.owner = Some(n);
                     self.announced = 1;
                     writeln!(
@@ -205,10 +222,10 @@ impl State {
             }
             Step::Draw => {
                 let Some(child) = b.pencil_fixture_surface() else {
-                    return Ok(false);
+                    return self.wait(log, "draw-child-unavailable");
                 };
                 if !model.is_some_and(|m| m.mode == Mode::Drawing) {
-                    return Ok(false);
+                    return self.wait(log, "draw-model-pending");
                 }
                 if self.announced == 1 {
                     self.child = Some(child);
@@ -230,7 +247,7 @@ impl State {
             }
             Step::Undo => {
                 if b.pencil_fixture_count() != Some(1) {
-                    return Ok(false);
+                    return self.wait(log, "undo-count-pending");
                 }
                 if b.pencil_fixture_surface() != self.child {
                     return Err("Undo replaced native child".into());
@@ -245,7 +262,7 @@ impl State {
             }
             Step::Review => {
                 if !model.is_some_and(|m| m.mode == Mode::Review && m.can_save) {
-                    return Ok(false);
+                    return self.wait(log, "review-model-pending");
                 }
                 let child = self.child.ok_or("missing previously observed HWND")?;
                 if b.pencil_fixture_surface().is_some()

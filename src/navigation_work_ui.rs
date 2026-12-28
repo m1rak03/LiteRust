@@ -23,7 +23,8 @@ pub(super) struct State {
     preview: RefCell<(String, u64)>,
     last_payload: RefCell<String>,
     pending: Option<Edit>,
-    restore: Option<(u64, String)>,
+    restore: Option<(u64, String, bool)>,
+    pub(super) copy: RefCell<super::checkpoint_copy_host::State>,
     next_capture: u64,
 }
 impl State {
@@ -69,7 +70,7 @@ impl Browser {
     fn work_context(&self) -> String {
         format!("{}:{}", self.print_window_instance, self.workspace_id())
     }
-    fn work_available(&self) -> bool {
+    pub(super) fn work_available(&self) -> bool {
         !self.private_mode && self.panel.as_deref() == Some("work-center")
     }
     fn checkpoint_session(&self) -> WindowSession {
@@ -183,6 +184,7 @@ impl Browser {
             state["annotations"] =
                 serde_json::json!(goal_session::annotations(&self.data, self.workspace_id()));
         }
+        let copy_nonce = self.copy_enrich(&mut state);
         let payload = script_json(&state);
         let mut previous = self.navigation_work.last_payload.borrow_mut();
         if *previous != payload
@@ -192,6 +194,9 @@ impl Browser {
                 .is_ok()
         {
             *previous = payload;
+            if let Some(nonce) = copy_nonce {
+                self.copy_published(nonce);
+            }
         }
     }
     fn work_ack(&self, kind: &str, request: u64, ok: bool, error: Option<&str>) {
@@ -500,9 +505,24 @@ impl Browser {
             target,
         });
     }
+    pub(super) fn queue_copy_restore(&mut self, id: u64, context_key: String) -> bool {
+        if !self.work_available()
+            || self.work_context() != context_key
+            || self.navigation_work.pending.is_some()
+            || self.navigation_work.restore.is_some()
+            || self.close_requested
+            || self.restart_requested
+            || self.office.blocked()
+        {
+            return false;
+        }
+        self.navigation_work.restore = Some((id, context_key, true));
+        true
+    }
     pub(super) fn queue_checkpoint_restore(&mut self, id: u64, context_key: String) {
         if self.work_available() && self.work_context() == context_key {
-            self.navigation_work.restore = Some((id, context_key));
+            self.cancel_copy_transfer();
+            self.navigation_work.restore = Some((id, context_key, false));
         }
     }
 }
@@ -679,18 +699,42 @@ pub(super) fn process_pending(
         windows[index].sync_work_center();
     }
 }
-pub(super) fn take_restore(browser: &mut Browser) -> Option<(WindowSession, u64)> {
-    let (id, ctx) = browser.navigation_work.restore.take()?;
+type RestoreTake = (
+    WindowSession,
+    u64,
+    Option<literust_browser::checkpoint_copy_protocol::Plan>,
+);
+pub(super) fn take_restore(browser: &mut Browser) -> Option<RestoreTake> {
+    let (id, ctx, copy_requested) = browser.navigation_work.restore.take()?;
     if !browser.work_available() || browser.work_context() != ctx {
+        if copy_requested {
+            browser.cancel_copy_transfer();
+        }
         return None;
     }
     let session = browser
         .data
         .task_checkpoints
         .get(id)
-        .filter(|r| r.visible_in(browser.workspace_id()))?
-        .restored_session()
-        .ok()?;
+        .filter(|r| r.visible_in(browser.workspace_id()))
+        .and_then(|r| r.restored_session().ok());
+    let Some(session) = session else {
+        if copy_requested {
+            browser.cancel_copy_transfer();
+        }
+        return None;
+    };
+    let plan = if copy_requested {
+        match browser.take_copy_plan(id) {
+            Ok(p) => Some(p),
+            Err(_) => {
+                browser.cancel_copy_transfer();
+                return None;
+            }
+        }
+    } else {
+        None
+    };
     Some((
         WindowSession {
             tabs: session.tabs,
@@ -700,5 +744,6 @@ pub(super) fn take_restore(browser: &mut Browser) -> Option<(WindowSession, u64)
             ..Default::default()
         },
         id,
+        plan,
     ))
 }

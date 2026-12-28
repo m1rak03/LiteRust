@@ -136,5 +136,122 @@ class DriverContract(unittest.TestCase):
         d.u.SendInput.assert_called_once()
 
 
+    def test_baseline_allows_only_guarded_read_only_settling_to_exact_blue(self):
+        desktop = Mock()
+        stamp = ('same synthetic owner',)
+        desktop.baseline_stamp.return_value = stamp
+        desktop.sample.side_effect = [0xffffff, 0x000000, 0x733e16]
+        elapsed = [0.]
+        def pause(seconds):
+            elapsed[0] += seconds
+        with (patch.object(driver.time, 'monotonic', side_effect=lambda: elapsed[0]),
+              patch.object(driver.time, 'sleep', side_effect=pause) as sleep):
+            before, verified = driver.wait_baseline(desktop)
+        self.assertEqual((before, verified), (0x733e16, stamp))
+        self.assertEqual(desktop.sample.call_count, 3)
+        self.assertGreaterEqual(desktop.baseline_stamp.call_count, 7)
+        self.assertEqual(sleep.call_count, 2)
+        desktop.click.assert_not_called()
+        desktop.send.assert_not_called()
+
+    def test_baseline_rejects_drift_or_invalid_pixel_without_retry_or_input(self):
+        stamp = ('owner A',)
+        desktop = Mock()
+        desktop.baseline_stamp.side_effect = [stamp, stamp, ('owner B',)]
+        desktop.sample.return_value = 0x733e16
+        with patch.object(driver.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'Baseline.*changed'):
+                driver.wait_baseline(desktop)
+        desktop.sample.assert_called_once()
+        sleep.assert_not_called()
+        desktop.click.assert_not_called()
+        desktop = Mock()
+        desktop.baseline_stamp.return_value = stamp
+        desktop.sample.return_value = 0xffffffff
+        with patch.object(driver.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'Baseline.*invalid'):
+                driver.wait_baseline(desktop)
+        desktop.sample.assert_called_once()
+        sleep.assert_not_called()
+        desktop.click.assert_not_called()
+
+    def test_baseline_nonblue_never_bypasses_finite_deadline(self):
+        desktop = Mock()
+        desktop.baseline_stamp.return_value = ('same',)
+        desktop.sample.return_value = 0x733f16  # Almost blue is NOT exact.
+        elapsed = [0.]
+        def pause(seconds):
+            self.assertGreater(seconds, 0.)
+            self.assertLessEqual(seconds, .03)
+            elapsed[0] += seconds
+        with (patch.object(driver.time, 'monotonic', side_effect=lambda: elapsed[0]),
+              patch.object(driver.time, 'sleep', side_effect=pause)):
+            with self.assertRaisesRegex(RuntimeError, 'Baseline not painted.*no input sent'):
+                driver.wait_baseline(desktop)
+        self.assertAlmostEqual(elapsed[0], 3.)
+        self.assertLessEqual(desktop.sample.call_count, 101)
+        desktop.click.assert_not_called()
+        desktop.send.assert_not_called()
+
+    def test_baseline_refuses_late_exact_blue_and_propagates_owner_loss(self):
+        d = Mock()
+        d.baseline_stamp.return_value = ('same',)
+        elapsed = [0.]
+        def late():
+            elapsed[0] = 3.01
+            return 0x733e16
+        d.sample.side_effect = late
+        with (patch.object(driver.time, 'monotonic', side_effect=lambda: elapsed[0]),
+              patch.object(driver.time, 'sleep') as sleep):
+            with self.assertRaisesRegex(RuntimeError, 'Baseline not painted.*no input sent'):
+                driver.wait_baseline(d)
+        d.sample.assert_called_once()
+        sleep.assert_not_called()
+        d.click.assert_not_called()
+
+        d = Mock()
+        d.baseline_stamp.side_effect = [('same',), RuntimeError('Lost exact visible foreground owner')]
+        with patch.object(driver.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'Lost exact visible'):
+                driver.wait_baseline(d)
+        d.sample.assert_not_called()
+        sleep.assert_not_called()
+        d.click.assert_not_called()
+
+    def test_desktop_drive_never_dispatches_when_exact_baseline_absent(self):
+        exe = Path('synthetic-fixture.exe')
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.stdout = StringIO('')
+        lines = queue.Queue()
+        lines.put('READY 11 22')
+        d = Mock()
+        with (patch.object(driver, 'hosted', return_value=True),
+              patch.object(Path, 'resolve', return_value=exe),
+              patch.object(driver.tempfile, 'mkdtemp', return_value='temporary-profile'),
+              patch.object(driver.subprocess, 'Popen', return_value=proc),
+              patch.object(driver.queue, 'Queue', return_value=lines),
+              patch.object(driver.threading, 'Thread'),
+              patch.object(driver, 'Desktop', return_value=d),
+              patch.object(driver, 'cleanup_profile'),
+              patch.object(driver, 'wait_baseline', create=True, side_effect=RuntimeError('Baseline not painted; no input sent'))):
+            with self.assertRaisesRegex(RuntimeError, 'Baseline not painted'):
+                driver.drive(exe)
+        d.click.assert_not_called()
+        d.send.assert_not_called()
+        proc.kill.assert_called_once()
+
+    def test_click_refuses_changed_baseline_before_any_cursor_or_input(self):
+        d = object.__new__(driver.Desktop)
+        d.u = Mock()
+        d.baseline_stamp = Mock(return_value=('moved',))
+        d.sample = Mock(return_value=0x733e16)
+        d.send = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'Baseline.*changed'):
+            d.click(('original',))
+        d.u.SetCursorPos.assert_not_called()
+        d.send.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -185,6 +185,43 @@ function Get-FixtureCloseOrdinal($Saved, [string]$Url) {
     return $seen
 }
 
+function Invoke-OwnedReviewHelper([Diagnostics.ProcessStartInfo]$Spec, [string]$TracePath) {
+    # The windowless child has no guaranteed console. Drain BOTH streams while
+    # running; preserve its exact synthetic receipt/diagnostics even on failure.
+    $Spec.RedirectStandardOutput = $true
+    $Spec.RedirectStandardError = $true
+    'parent: starting owned review helper' | Set-Content -LiteralPath $TracePath -Encoding utf8NoBOM
+    $driver = [Diagnostics.Process]::Start($Spec)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $out = $driver.StandardOutput.ReadToEndAsync()
+        $err = $driver.StandardError.ReadToEndAsync()
+        $left = [int][Math]::Max(0, 20000 - $watch.ElapsedMilliseconds)
+        if (-not $driver.WaitForExit($left)) {
+            'parent: helper timed out; no review receipt' | Add-Content -LiteralPath $TracePath
+            $driver.Kill() # helper only; a timeout cannot certify the browser closed
+            throw 'Timed out reading the exact owned window review'
+        }
+        "parent: helper exit=$($driver.ExitCode)" | Add-Content -LiteralPath $TracePath
+        $left = [int][Math]::Max(0, 20000 - $watch.ElapsedMilliseconds)
+        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out,$err),$left)) {
+            'parent: helper diagnostic streams did not finish within original deadline' | Add-Content -LiteralPath $TracePath
+            throw 'Owned review helper diagnostic streams timed out'
+        }
+        if ($out.Result.Length -gt 8192 -or $err.Result.Length -gt 32768) {
+            'parent: unexpected synthetic helper diagnostic size' | Add-Content -LiteralPath $TracePath
+            throw 'Owned review helper produced oversized diagnostics'
+        }
+        @('helper stdout:',$out.Result,'helper stderr:',$err.Result) | Add-Content -LiteralPath $TracePath
+        if ($driver.ExitCode -ne 0) {
+            throw "Owned candidate review helper exit=$($driver.ExitCode); see navigation-reviewed-close-driver.txt"
+        }
+        if ($out.Result.Trim() -cne 'Confirmed one matching review on the owned installed candidate; process exit checked by caller.') {
+            throw 'Owned helper exited without exact explicit visible-review receipt'
+        }
+    } finally { $driver.Dispose() }
+}
+
 function Close-InstalledVisitWithReview([System.Diagnostics.Process]$Process, [int]$Ordinal) {
     $Process.Refresh()
     if ($Process.HasExited -or $Process.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Installed fixture window lost' }
@@ -199,16 +236,16 @@ function Close-InstalledVisitWithReview([System.Diagnostics.Process]$Process, [i
         (Join-Path $PSScriptRoot 'candidate-close-reviewed-window.ps1'),'-OwnerId',$Process.Id,
         '-StartTicks',$Process.StartTime.ToUniversalTime().Ticks,'-Frame',$Process.MainWindowHandle.ToInt64(),
         '-Ordinal',$Ordinal)) { $spec.ArgumentList.Add([string]$arg) }
-    $driver = [Diagnostics.Process]::Start($spec)
-    try {
-        if (-not $driver.WaitForExit(20000)) {
-            $driver.Kill() # helper only; a timeout cannot certify the browser closed
-            throw 'Timed out reading the exact owned window review'
-        }
-        if ($driver.ExitCode -ne 0 -or -not $Process.WaitForExit(15000) -or $Process.ExitCode -ne 0) {
-            throw 'Installed browser did not exit normally after visible review'
-        }
-    } finally { $driver.Dispose() }
+    $trace = Join-Path $evidence 'navigation-reviewed-close-driver.txt'
+    Invoke-OwnedReviewHelper $spec $trace
+    'parent: exact explicit review receipt accepted; waiting for original browser exit' | Add-Content -LiteralPath $trace
+    if (-not $Process.WaitForExit(15000)) {
+        'parent: original browser remained alive after review' | Add-Content -LiteralPath $trace
+        throw 'Installed browser remained alive after explicit visible review'
+    }
+    $Process.Refresh()
+    "parent: original browser exit=$($Process.ExitCode)" | Add-Content -LiteralPath $trace
+    if ($Process.ExitCode -ne 0) { throw "Installed browser exited abnormally after visible review: $($Process.ExitCode)" }
 }
 
 function Assert-FixtureProfile([switch]$PassThru, [switch]$ReviewOrdinal) {

@@ -38,6 +38,47 @@ async function run(){
     assert(await disabled.locator('#pencil-ui').isHidden());assert(await disabled.locator('#pencil-ui').evaluate(e=>e.inert));
     console.log('PASS embedded shipping module remains hidden and inert without native authority');
   }finally{await disabled.close();}
+  // Actual browserUpdate order: revocation and active-tab changes can
+  // arrive in the same trusted model update, before the tab strip is rebuilt.
+  // Never leave keyboard focus on the previous (possibly removed/hidden) tab.
+  for(const lang of ['en','ru']){
+   const p=await browser.newPage({viewport:{width:900,height:650},reducedMotion:'reduce'});
+   try{
+    await p.setContent(html.replace('<html lang="ru">','<html lang="'+lang+'">'));
+    await p.evaluate(m=>{window.sent=[];window.ipc={postMessage:s=>sent.push(JSON.parse(s))};
+      window.base={...state,private_mode:false,tabs:[{id:8,title:'A'},{id:9,title:'B'}],active:0,live_ids:[8,9],url:'https://local.invalid/a',current_workspace:0};
+      browserUpdate({...base,pencil_toolbar:m});
+    },ready);
+    await p.locator('#pencil-toggle').click();await p.locator('#pencil-begin').focus();
+    await p.evaluate(()=>browserUpdate({...base,active:1,url:'https://local.invalid/b',pencil_toolbar:null}));
+    await p.locator('#pencil-ui').evaluate(e=>{if(!e.hidden||!e.inert)throw Error('revocation must hide and retire');});
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'tab-body-9','same-turn revocation must focus the new active body');
+    assert.equal(await p.evaluate(()=>sent.filter(m=>m.action==='pencil_command'||m.action==='select_tab'||m.action==='close_tab').length),0,'restoring focus alone must send no tab/pencil mutation');
+    // A removed active tab is a second case; the next selected body is only
+    // created by the new render, so guessing from old DOM also cannot work.
+    await p.evaluate(m=>browserUpdate({...base,active:1,url:'https://local.invalid/b',pencil_toolbar:{...m,epoch:2,owner:'new'}}),ready);
+    await p.locator('#pencil-toggle').click();await p.locator('#pencil-begin').focus();
+    await p.evaluate(()=>browserUpdate({...base,tabs:[{id:10,title:'New'}],active:0,live_ids:[10],url:'https://local.invalid/c',pencil_toolbar:null}));
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'tab-body-10','same-turn replacement must focus the newly created selected body');
+    assert(await p.locator('#pencil-ui').isHidden());assert(await p.locator('#pencil-ui').evaluate(e=>e.inert));
+    assert.equal(await p.evaluate(()=>sent.filter(m=>m.action==='pencil_command'||m.action==='select_tab'||m.action==='close_tab').length),0);
+    // A synchronous render defect must not leave an old actionable model.
+    // The exception must still propagate; finally is not an error suppressor.
+    await p.evaluate(m=>browserUpdate({...state,pencil_toolbar:{...m,epoch:3,owner:'third'}}),ready);
+    await p.locator('#pencil-toggle').click();await p.locator('#pencil-begin').focus();
+    const propagated=await p.evaluate(()=>{
+      const appearance=window.applyAppearance;
+      window.applyAppearance=()=>{throw Error('fixture render failure')};
+      try{browserUpdate({...state,private_mode:true,pencil_toolbar:null});return false;}
+      catch(e){return e.message==='fixture render failure';}
+      finally{window.applyAppearance=appearance;}
+    });
+    assert(propagated,'render failure must be propagated');
+    assert(await p.locator('#pencil-ui').isHidden());assert(await p.locator('#pencil-ui').evaluate(e=>e.inert));
+    assert.equal(await p.evaluate(()=>sent.filter(m=>m.action==='pencil_command'||m.action==='select_tab'||m.action==='close_tab').length),0);
+    console.log('PASS '+lang+' same-turn tab switch/replacement, render-failure revocation and focus without input');
+   }finally{await p.close();}
+  }
   for(const lang of ['en','ru'])for(const width of [320,390,690,900,1120]){
    const p=await browser.newPage({viewport:{width,height:650},reducedMotion:'reduce'}),errors=[],requests=[];
    p.on('pageerror',e=>errors.push(String(e)));p.on('request',r=>requests.push(r.url()));
@@ -127,6 +168,10 @@ async function run(){
     await toggle.click();const stale=await command('begin');await update({...ready,epoch:8,owner:'new-controller'});
     await ack({...stale,ok:true,model:{...ready,epoch:7,owner:'fresh',revision:2,mode:'drawing'}});
     assert(await strip.isHidden());await toggle.click();assert(await el('pencil-begin').isEnabled());assert(await el('pencil-done').isHidden());
+    await el('pencil-begin').focus();
+    await update(null);
+    assert(await toggle.isHidden());
+    assert(await el('tab-body-8').evaluate(e=>e===document.activeElement),'revocation returns focus to the active tab body, not its shell or Close');
     assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
     console.log('PASS '+lang+'/'+width+' owner/revision/receipt, explicit save/discard, native band/address/badges, private/document/Split guards');
    }finally{await p.close();}

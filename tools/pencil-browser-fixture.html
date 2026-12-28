@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none'">
+<title>Owned pencil test</title><style>html,body{margin:0;background:#163e73}#target{position:fixed;inset:0;background:#163e73;border:0;outline:none;color:#163e73}</style>
+<button id=target aria-label="Owned synthetic pointer and key target"></button><script>
+const b=document.getElementById('target');b.onclick=e=>{if(e.isTrusted&&e.button===0&&e.detail>=1)b.dataset.click='yes'};
+b.onkeydown=e=>{if(e.isTrusted&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&/^[0-9]$/.test(e.key))b.dataset.digits=((b.dataset.digits||'')+e.key).slice(0,8)}
+</script>

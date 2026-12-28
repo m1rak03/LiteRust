@@ -92,6 +92,9 @@ impl Browser {
             self.sync_toolbar();
         }
     }
+    pub(super) fn checkpoint_return_occupied(&self) -> bool {
+        self.returned().is_some()
+    }
     fn returned(&self) -> Option<(&Checkpoint, usize)> {
         if self.private_mode {
             return None;

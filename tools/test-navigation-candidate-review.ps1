@@ -1,4 +1,4 @@
-# Pure admission and one-use sequencing tests; no UI Automation or user input.
+# Admission, one-use sequencing and synthetic helper transport; no UI Automation or user input.
 $ErrorActionPreference='Stop'
 function Import-FixtureFunction($path,$name) {
     $errors=$null
@@ -14,6 +14,11 @@ if (-not (Test-Path -LiteralPath $gate)) { throw 'Missing owner-bound visible re
 . (Import-FixtureFunction $gate 'Assert-MatchingReview')
 . (Import-FixtureFunction $gate 'Invoke-OneReviewedChoice')
 . (Import-FixtureFunction $upgrade 'Get-FixtureCloseOrdinal')
+# Lifecycle imports Read-Review as an isolated function. Keep the candidate
+# trace in the installer-only outer loop; no dependency on its top-level code.
+$reader = Import-FixtureFunction $gate 'Read-Review'
+if ($reader.Ast.Extent.Text -cmatch 'Trace-CandidateReview') { throw 'Shared lifecycle review reader depends on installer diagnostics' }
+
 $url='http://127.0.0.1:8081/'+('a'*32)+'/evidence'
 function Saved($urls,$index){ @{active=$index;tabs=@($urls|ForEach-Object { @{url=$_} })} }
 function Refuses([scriptblock]$f){ $fail=$false;try {& $f|Out-Null}catch{$fail=$true};if(-not $fail){throw 'Expected refusal'} }
@@ -37,3 +42,41 @@ Refuses {Invoke-OneReviewedChoice (State) 2 { throw 'Owner lost' } {param($s)$sc
 Refuses {Invoke-OneReviewedChoice (State) 1 {State} {param($s)$script:count++}}
 if ($count -ne 1) { throw 'Unexpected side effect on refusal' }
 'PASS: exact synthetic visit selection; one matching visible choice; mismatches and owner loss cannot invoke'
+
+# Actual child process transport on disposable synthetic stdout/stderr only.
+# Never launch the native UIA driver or send a close request from this fixture.
+. (Import-FixtureFunction $upgrade 'Invoke-OwnedReviewHelper')
+function Synthetic-ReviewSpec([string]$Body) {
+    $spec=[Diagnostics.ProcessStartInfo]::new()
+    $spec.FileName=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
+    $spec.UseShellExecute=$false
+    $spec.CreateNoWindow=$true
+    foreach($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command',$Body)) { $spec.ArgumentList.Add([string]$arg) }
+    return $spec
+}
+$reviewRoot=[IO.Directory]::CreateTempSubdirectory('literust-reviewed-helper-')
+try {
+    $trace=Join-Path $reviewRoot.FullName 'review-driver.txt'
+    $receipt='Confirmed one matching review on the owned installed candidate; process exit checked by caller.'
+    $good=Synthetic-ReviewSpec "[Console]::Out.WriteLine('$receipt'); [Console]::Error.WriteLine('synthetic matching review stage'); exit 0"
+    $emitted=@(Invoke-OwnedReviewHelper $good $trace)
+    $text=Get-Content -LiteralPath $trace -Raw
+    if ($emitted.Count -or $text -cnotmatch [regex]::Escape($receipt) -or
+        $text -cnotmatch 'synthetic matching review stage' -or $text -cnotmatch 'helper exit=0') {
+        throw 'Owned helper receipt or stage stream not captured exactly'
+    }
+    $bad=Synthetic-ReviewSpec "[Console]::Out.WriteLine('$receipt'); [Console]::Error.WriteLine('synthetic refused owner'); exit 17"
+    $failure=$null
+    try { Invoke-OwnedReviewHelper $bad $trace } catch { $failure=$_.Exception.Message }
+    $text=Get-Content -LiteralPath $trace -Raw
+    if ($failure -cnotmatch 'helper exit=17' -or $text -cnotmatch 'helper exit=17' -or
+        $text -cnotmatch 'synthetic refused owner') { throw 'Nonzero helper result was not distinctly captured' }
+    $missing=Synthetic-ReviewSpec "[Console]::Error.WriteLine('synthetic no visible review'); exit 0"
+    $failure=$null
+    try { Invoke-OwnedReviewHelper $missing $trace } catch { $failure=$_.Exception.Message }
+    $text=Get-Content -LiteralPath $trace -Raw
+    if ($failure -cnotmatch 'explicit visible-review receipt' -or $text -cnotmatch 'synthetic no visible review') {
+        throw 'Zero exit without an explicit review receipt was accepted or lost diagnostics'
+    }
+    'PASS: actual child stdout/stderr captured; exact receipt + exit0 only; nonzero and missing review fail separately'
+} finally { [IO.Directory]::Delete($reviewRoot.FullName,$true) }

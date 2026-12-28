@@ -1,0 +1,87 @@
+name: Owned checkpoint context copy conformance (feature disabled)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/checkpoint-copy-gate.yml'
+      - 'src/checkpoint_copy*.rs'
+      - 'src/checkpoint_context_transfer.rs'
+      - 'src/checkpoint_return_host.rs'
+      - 'src/task_checkpoint.rs'
+      - 'src/history_runtime.rs'
+      - 'src/navigation_work_ui.rs'
+      - 'src/navigation_workflow_test.rs'
+      - 'src/main.rs'
+      - 'ui/task-checkpoint.js'
+      - 'ui/task-checkpoint.css'
+      - 'ui/toolbar.html'
+      - 'tools/test-nav-workflows-windows.cjs'
+      - 'tools/test-nav-workflow-launcher.cjs'
+      - 'tests/checkpoint_context_revision.rs'
+      - 'tests/checkpoint_context_transfer.rs'
+      - 'tests/checkpoint_copy_protocol.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  owned-copy:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record exact source and keep release activation closed
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force checkpoint-copy-evidence | Out-Null
+          $head = (git rev-parse HEAD).Trim()
+          $tree = (git rev-parse "HEAD^{tree}").Trim()
+          "head=$head" | Set-Content checkpoint-copy-evidence/source.txt
+          "tree=$tree" | Add-Content checkpoint-copy-evidence/source.txt
+          if ($env:EXPECTED_HEAD -notmatch '^[0-9a-f]{40}$' -or $head -ne $env:EXPECTED_HEAD) { throw 'Not exact candidate head' }
+          if (-not (Select-String -Quiet -Path src/checkpoint_copy_host.rs -SimpleMatch 'const RELEASE_ACTIVATION_VERIFIED: bool = false;')) { throw 'Release activation must remain closed for this isolated fixture gate' }
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Scoped model and owned fixture transport preflight
+        shell: pwsh
+        run: |
+          rustc --version | Set-Content checkpoint-copy-evidence/tools.txt
+          node --version | Add-Content checkpoint-copy-evidence/tools.txt
+          node tools/test-nav-workflow-launcher.cjs 2>&1 | Tee-Object checkpoint-copy-evidence/transport.log
+          if ($LASTEXITCODE -ne 0) { throw 'Owned launcher preflight failed' }
+          cargo test --locked --no-default-features --test checkpoint_context_revision --test checkpoint_context_transfer --test checkpoint_copy_protocol 2>&1 | Tee-Object checkpoint-copy-evidence/model.log
+          if ($LASTEXITCODE -ne 0) { throw 'Context-copy model tests failed' }
+      - name: Build exact browser candidate and pinned x64 loader
+        shell: pwsh
+        run: |
+          cargo build --locked --release --bin literust-browser 2>&1 | Tee-Object checkpoint-copy-evidence/build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1[\\/]x64[\\/]WebView2Loader\.dll$' })
+          if ($loader.Count -ne 1) { throw 'Expected pinned x64 WebView2Loader' }
+          Copy-Item $loader[0].FullName target/release/WebView2Loader.dll
+          Get-FileHash -Algorithm SHA256 target/release/literust-browser.exe,target/release/WebView2Loader.dll | Format-List | Out-File checkpoint-copy-evidence/hashes.txt
+      - name: Real Windows native named-to-ordinary opt-in copy
+        shell: pwsh
+        run: |
+          node tools/test-nav-workflows-windows.cjs (Resolve-Path target/release/literust-browser.exe) checkpoint-copy 2>&1 | Tee-Object checkpoint-copy-evidence/native.log
+          $code=$LASTEXITCODE
+          "native_exit=$code" | Add-Content checkpoint-copy-evidence/source.txt
+          if ($code -ne 0) { throw 'Native context-copy proof NOT verified' }
+      - name: Retain evidence only (no publish)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checkpoint-copy-native-${{ github.run_id }}
+          path: checkpoint-copy-evidence
+          if-no-files-found: error
+          retention-days: 7

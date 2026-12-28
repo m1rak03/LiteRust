@@ -15,6 +15,7 @@ mod history_observer;
 #[cfg(windows)]
 mod history_runtime;
 use literust_browser::{history_cursor::Intent as NavigationIntent, history_page};
+mod checkpoint_copy_host;
 mod checkpoint_return_host;
 mod history_mode_host;
 #[cfg(windows)]
@@ -597,6 +598,7 @@ impl std::fmt::Debug for UiCommand {
 }
 #[derive(Debug)]
 enum AppEvent {
+    CheckpointCopy(literust_browser::checkpoint_copy_protocol::Command),
     #[cfg(windows)]
     ExternalUrl(String),
     InitializePages,
@@ -840,6 +842,8 @@ struct ToolbarState<'a> {
     print_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checkpoint_return: Option<checkpoint_return_host::Card<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_copied_context: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tab_observation: Option<checkpoint_return_host::TabObservation>,
     sidebar: &'a layout::Sidebar,
@@ -1526,6 +1530,12 @@ impl Browser {
     fn use_shared_profile(&mut self, profile: std::rc::Rc<storage::ProfileData>) {
         #[cfg(windows)]
         self.pencil_boundary();
+        // Record a real shared checkpoint revision boundary, including any
+        // later return to a previous cloned store. The copied destination
+        // card is independent; only pending review/restore is revoked.
+        if self.data.task_checkpoints.copy_revision() != profile.task_checkpoints.copy_revision() {
+            self.copy_panel_boundary();
+        }
         let zoom_changed =
             profile.browser_settings.zoom_percent != self.data.browser_settings.zoom_percent;
         let rules_changed = profile.network_blocking != self.data.network_blocking
@@ -1792,6 +1802,7 @@ impl Browser {
             service_panel: storage::service_panel(url),
             print_source: self.print_source(),
             checkpoint_return: self.checkpoint_return_card(),
+            checkpoint_copied_context: self.copied_context_payload(),
             tab_observation: self.tab_observation(),
             base_palette: &self.data.base_palette,
             saved_palettes: &self.data.saved_palettes,
@@ -2723,6 +2734,7 @@ impl Browser {
         }
         match self.make_view(id) {
             Ok(page) => {
+                self.copy_controller_created(id, page.generation, intent);
                 self.pages.insert(id, page);
                 self.load_page(id, intent);
                 true
@@ -3446,6 +3458,7 @@ impl Browser {
                     | UiCommand::ShowDownloads
             )
         {
+            self.copy_panel_boundary();
             self.appearance_open = false;
             self.panel = None;
             self.resize();
@@ -4552,6 +4565,7 @@ impl Browser {
                 if open != self.appearance_open
                     || (open && name.as_deref() != self.panel.as_deref())
                 {
+                    self.copy_panel_boundary();
                     self.cancel_checkpoint_refresh();
                     self.smart_close_dismiss();
                 }
@@ -5940,6 +5954,7 @@ fn run_browser(
                 if let Some(browser) = windows.iter_mut().find(|browser| browser.window.id() == window_id) {
                     match event {
                         WindowEvent::Focused(true) => {
+                            browser.copy_focus_gained();
                             browser.sync_work_reminders();
                             #[cfg(windows)]
                             browser.sync_lineage();
@@ -5967,6 +5982,7 @@ fn run_browser(
                         WindowEvent::Focused(false) => {
                             #[cfg(windows)]
                             if !windows_platform::is_foreground_window(&browser.window){browser.pencil_boundary();}
+                            browser.copy_focus_boundary();
                             browser.sync_work_reminders();
                             #[cfg(windows)]
                             if !windows_platform::is_foreground_window(&browser.window) {
@@ -6081,7 +6097,7 @@ fn run_browser(
             navigation_work_ui::process_pending(&mut windows,index,&pending_sessions,&pending_clear,data_file.as_deref());
         }
         if let Some(index) = handled {
-            if let Some((session,checkpoint_id))=navigation_work_ui::take_restore(&mut windows[index]) {
+            if let Some((session,checkpoint_id,copy_plan))=navigation_work_ui::take_restore(&mut windows[index]) {
                 if windows.len()+pending_sessions.len()<window_session::MAX_WINDOWS {
                     let source=&windows[index];
                     let data=next_window_data(source.data.profile.clone(),session);
@@ -6089,19 +6105,25 @@ fn run_browser(
                     match create_browser(target,&proxy,data,lens,Some(source)) {
                         Ok(mut browser)=> {
                             browser.bind_restored_layout(checkpoint_id);
+                            if let Some(plan)=copy_plan{checkpoint_copy_host::attached(&windows[index],&browser,plan);}
                             browser.account_prompt_checked=true;
                             focused=browser.window.id();
                             windows.push(browser);
                             changed=true;
                         }
-                        Err(_)=>windows[index].notice(windows[index].ui_language.pick(
-                            "Не удалось восстановить отдельное окно.","Could not restore a separate window.")),
+                        Err(_)=>{
+                            if copy_plan.is_some(){windows[index].cancel_copy_transfer();}
+                            windows[index].notice(windows[index].ui_language.pick(
+                                "Не удалось восстановить отдельное окно.","Could not restore a separate window."));
+                        },
                     }
                 } else {
+                    if copy_plan.is_some(){windows[index].cancel_copy_transfer();}
                     windows[index].notice_localized("Достигнут предел открытых окон.");
                 }
             }
         }
+        checkpoint_copy_host::process(&windows);
         if refresh {
             windows.iter().for_each(Browser::sync_toolbar);
         }
@@ -6340,7 +6362,7 @@ fn run_browser(
         let note_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let release_at = windows.iter().filter_map(Browser::release_deadline).min();
         let smart_close_at = windows.iter().flat_map(|b|[b.smart_close_deadline(),b.window_close_deadline()]).flatten().min();
-        let checkpoint_at=windows.iter().flat_map(|b|[b.checkpoint_capture_deadline(),b.checkpoint_refresh_deadline()]).flatten().min();
+        let checkpoint_at=windows.iter().flat_map(|b|[b.checkpoint_capture_deadline(),b.checkpoint_refresh_deadline(),b.copy_deadline()]).flatten().min();
         let evidence_at = windows.iter().filter_map(Browser::evidence_deadline).min();
         #[cfg(windows)]
         let pencil_at=windows.iter().filter_map(Browser::pencil_deadline).min();
@@ -6495,6 +6517,12 @@ fn create_browser_with_fixture_toolbar(
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             if request.uri() == "about:blank" && request.body().len() <= 2_100_000 {
+                if let Some(command) =
+                    literust_browser::checkpoint_copy_protocol::Command::parse(request.body())
+                {
+                    let _ = toolbar_proxy.send_event(AppEvent::CheckpointCopy(command));
+                    return;
+                }
                 #[cfg(windows)]
                 {
                     if let Some(command) =
@@ -6823,6 +6851,7 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
         }
         #[cfg(windows)]
         AppEvent::LiveRevisitCdp(reply) => browser.live_revisit_reply(reply),
+        AppEvent::CheckpointCopy(command) => browser.copy_command(command),
         AppEvent::Ui(cmd) => {
             #[cfg(windows)]
             let selected = browser.prepare_explicit_revisit(&cmd);

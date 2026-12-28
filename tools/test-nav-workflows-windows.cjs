@@ -18,12 +18,13 @@ function phasesFor(name='all'){
   const choices={decision:['decision','decision-reopen'],work:['work','reopen'],goal:['goal','goal-reopen'],smart:['smart'],checkpoint:['checkpoint','layout'],evidence:['evidence'],live:livePhases};
   if(name==='all')return Object.values(choices).flat();
   if(name==='layout')return ['layout'];
-  if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, layout, evidence, live or all');
+  if(name==='checkpoint-copy')return ['context-copy'];
+  if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, checkpoint-copy, layout, evidence, live or all');
   return choices[name];
 }
 async function fixtureServer(nonce,phase,decisionOpen=()=>false,liveConsent=()=>null){
   if(!/^[a-f0-9]{32}$/.test(nonce))throw new Error('Invalid nonce');
-  const allowed=phase==='decision'?['decision-a','decision-b']:({goal:['goal'],smart:['form'],checkpoint:['scroll'],evidence:['evidence']})[phase]||[],hits=[];
+  const allowed=phase==='decision'?['decision-a','decision-b']:({goal:['goal'],smart:['form'],checkpoint:['scroll'],'context-copy':['scroll'],evidence:['evidence']})[phase]||[],hits=[];
   const s=http.createServer((req,res)=>{
     if(livePhases.includes(phase)){
       const domain='revisit-'+nonce+'.fixture.invalid';
@@ -98,7 +99,7 @@ async function run(){
       if(goal)assert.deepEqual(host.hits.slice(priorGoalHits),phase==='goal'?['goal','goal']:['goal'],'Unexpected owned goal loads');
       else if(live)assert.deepEqual(host.hits,['initial','reload','navigate'],'Unexpected live bookmark document loads');
       else if(phase==='layout')verifyLayoutHits(host.hits);
-      else assert.deepEqual(host.hits,({decision:[],'decision-reopen':['decision-b'],work:[],reopen:[],smart:['form'],checkpoint:['scroll','scroll','scroll'],evidence:['evidence','evidence','evidence']})[phase],'Unexpected actual document loads for '+phase);
+      else assert.deepEqual(host.hits,({decision:[],'decision-reopen':['decision-b'],work:[],reopen:[],smart:['form'],checkpoint:['scroll','scroll','scroll'],'context-copy':['scroll','scroll'],evidence:['evidence','evidence','evidence']})[phase],'Unexpected actual document loads for '+phase);
       if(phase==='work'||phase==='decision'||phase==='goal'){
         const file=path.join(root,'LiteRustBrowser','browser-data.json');
         assert.equal(fs.realpathSync(file),file);

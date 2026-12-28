@@ -96,54 +96,91 @@ impl Browser {
         }
     }
     fn pencil_snapshot(&self) -> Option<NativeSnapshot> {
+        self.pencil_snapshot_checked().ok()
+    }
+    /// Same fail-closed admission checks; categorical errors are exposed
+    /// only in the explicitly permitted synthetic fixture, never raw data.
+    fn pencil_snapshot_checked(&self) -> Result<NativeSnapshot, &'static str> {
         let tab = self.active_id();
-        let page = self.pages.get(&tab)?;
+        let page = self.pages.get(&tab).ok_or("active-page-missing")?;
         let source = self.current_url();
-        if !self.ready
-            || self.initial_page_pending
-            || self.private_mode
-            || self.workspace_id() != 0
-            || self.data.split.is_some()
+        if !self.ready || self.initial_page_pending {
+            return Err("browser-startup");
+        }
+        if self.private_mode || self.workspace_id() != 0 {
+            return Err("ordinary-workspace");
+        }
+        if self.data.split.is_some()
             || self.appearance_open
             || self.panel.is_some()
             || self.suggestion_rows != 0
             || self.dock_animation.is_some()
             || self.dock_peek
             || self.dock_expanded
-            || self.close_requested
+        {
+            return Err("layout-or-panel");
+        }
+        if self.close_requested
             || self.restart_requested
             || !self.window.is_visible()
             || self.window.is_minimized()
             || !self.smart_close_foreground()
-            || self.office.blocked()
+        {
+            return Err("foreground-window");
+        }
+        if self.office.blocked()
             || self.page_evidence_host.close_busy()
             || self.navigation_work.close_busy()
             || !self.pencil_window_close_clear()
             || !self.pencil_smart_close_clear()
-            || !self.data.browser_settings.history_enabled
-            || page.workspace != 0
+        {
+            return Err("modal-or-other-work");
+        }
+        if !self.data.browser_settings.history_enabled {
+            return Err("history-disabled");
+        }
+        if page.workspace != 0
             || !page.foreground
             || !self.is_visible_tab(tab)
             || page.busy()
             || page.loading
             || page.allow_internal_navigation.get()
-            || page._history_observer.is_none()
-            || page._history_source.is_none()
-            || !literust_browser::security::safe_top_level_navigation(source)
+        {
+            return Err("page-not-quiescent");
+        }
+        if page._history_observer.is_none() || page._history_source.is_none() {
+            return Err("history-observers-missing");
+        }
+        if !literust_browser::security::safe_top_level_navigation(source)
             || !super::storage::valid_web_url(source)
             || source.contains(['?', '#', '\\'])
-            || url::Url::parse(source).ok()?.as_str() != source
-            || !page
-                .history
-                .try_borrow()
-                .ok()?
-                .verified_scroll_source(source)
+            || url::Url::parse(source)
+                .map_err(|_| "source-canonical")?
+                .as_str()
+                != source
         {
-            return None;
+            return Err("source-canonical");
         }
-        let view_url = page.view.url().ok()?;
-        if source != view_url || self.toolbar.url().ok()?.as_str() != "about:blank" {
-            return None;
+        if !page
+            .history
+            .try_borrow()
+            .map_err(|_| "history-borrowed")?
+            .verified_scroll_source(source)
+        {
+            return Err("history-document-unverified");
+        }
+        let view_url = page.view.url().map_err(|_| "page-source-unavailable")?;
+        if source != view_url {
+            return Err("page-source-mismatch");
+        }
+        if self
+            .toolbar
+            .url()
+            .map_err(|_| "toolbar-source-unavailable")?
+            .as_str()
+            != "about:blank"
+        {
+            return Err("toolbar-source-mismatch");
         }
         let root = HWND(self.window.hwnd() as _);
         let controller = page.view.controller();
@@ -151,9 +188,17 @@ impl Browser {
         let mut toolbar = HWND::default();
         let mut dock = HWND::default();
         unsafe {
-            controller.ParentWindow(&mut parent).ok()?;
-            self.toolbar.controller().ParentWindow(&mut toolbar).ok()?;
-            self.dock.controller().ParentWindow(&mut dock).ok()?;
+            controller
+                .ParentWindow(&mut parent)
+                .map_err(|_| "page-parent-unavailable")?;
+            self.toolbar
+                .controller()
+                .ParentWindow(&mut toolbar)
+                .map_err(|_| "toolbar-parent-unavailable")?;
+            self.dock
+                .controller()
+                .ParentWindow(&mut dock)
+                .map_err(|_| "dock-parent-unavailable")?;
             let own = |p: HWND| {
                 let mut pid = 0;
                 !p.is_invalid()
@@ -170,13 +215,16 @@ impl Browser {
                 || !own(parent)
                 || !own(toolbar)
                 || !own(dock)
-                || !(super::windows_platform::has_page_focus(&page.view)
-                    || super::windows_platform::has_page_focus(&self.toolbar))
             {
-                return None;
+                return Err("native-child-ownership-or-visibility");
+            }
+            if !(super::windows_platform::has_page_focus(&page.view)
+                || super::windows_platform::has_page_focus(&self.toolbar))
+            {
+                return Err("native-page-toolbar-focus");
             }
             let mut r = RECT::default();
-            GetClientRect(parent, &mut r).ok()?;
+            GetClientRect(parent, &mut r).map_err(|_| "native-client-rect")?;
             let v = pencil_surface::observe_viewport(
                 &page.view,
                 root,
@@ -189,20 +237,20 @@ impl Browser {
                 0,
                 0,
             )
-            .ok()?;
+            .map_err(|_| "native-viewport-dpi-zoom")?;
             let mut pr = RECT::default();
             let mut tr = RECT::default();
             let mut dr = RECT::default();
-            GetWindowRect(parent, &mut pr).ok()?;
-            GetWindowRect(toolbar, &mut tr).ok()?;
-            GetWindowRect(dock, &mut dr).ok()?;
+            GetWindowRect(parent, &mut pr).map_err(|_| "native-page-screen-rect")?;
+            GetWindowRect(toolbar, &mut tr).map_err(|_| "native-toolbar-screen-rect")?;
+            GetWindowRect(dock, &mut dr).map_err(|_| "native-dock-screen-rect")?;
             let overlap = |a: RECT, b: RECT| {
                 a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
             };
             if overlap(pr, tr) || overlap(pr, dr) {
-                return None;
+                return Err("native-child-overlap");
             }
-            Some(NativeSnapshot {
+            Ok(NativeSnapshot {
                 window: self.print_window_instance,
                 workspace: 0,
                 tab,
@@ -253,9 +301,32 @@ impl Browser {
             snapshot: &snapshot,
         })
     }
-    pub(super) fn pencil_fixture_snapshot(&self) -> Option<NativeSnapshot> {
-        self.pencil_window.try_borrow().ok()?.fixture.as_ref()?;
-        self.pencil_snapshot()
+    pub(super) fn pencil_fixture_snapshot(&self) -> Result<NativeSnapshot, &'static str> {
+        self.pencil_window
+            .try_borrow()
+            .map_err(|_| "window-pencil-borrowed")?
+            .fixture
+            .as_ref()
+            .ok_or("fixture-permit-missing")?;
+        self.pencil_snapshot_checked()
+    }
+    pub(super) fn pencil_fixture_model_wait(&self, n: &NativeSnapshot) -> &'static str {
+        let Ok(state) = self.pencil_window.try_borrow() else {
+            return "window-pencil-borrowed";
+        };
+        if state.fixture.is_none() {
+            return "fixture-permit-missing";
+        }
+        if state.blocked {
+            return "adapter-blocked";
+        }
+        if state.scope.as_ref() != Some(n) {
+            return "adapter-scope-not-bound";
+        }
+        if state.adapter.is_none() {
+            return "adapter-uncreated";
+        }
+        "adapter-native-recheck"
     }
     pub(super) fn pencil_fixture_acks(&self) -> Option<Vec<(u64, bool, Mode)>> {
         let state = self.pencil_window.try_borrow().ok()?;

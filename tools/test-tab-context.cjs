@@ -88,13 +88,13 @@ async function hiddenSelection(page){
   await first.click({modifiers:['Control']});
   await third.click({modifiers:['Control']});
   assert.equal(await page.locator('.tab.group-selected').count(),2);
-  assert.equal(await first.getAttribute('aria-pressed'),'true');
-  assert.equal(await third.getAttribute('aria-current'),'page');
+  assert.equal(await first.locator('.tab-body').getAttribute('aria-description'),'Выбрана для группировки');
+  assert.equal(await third.locator('.tab-body').getAttribute('aria-current'),'page');
   await page.locator('[data-tab-group-id="8"]').click();
   await update(page,{tab_groups:[{...group,collapsed:true}]});
   assert(await first.isHidden());
-  assert.equal(await first.getAttribute('aria-pressed'),'false');
-  assert.equal(await third.getAttribute('aria-pressed'),'true');
+  assert.equal(await first.locator('.tab-body').getAttribute('aria-description'),null);
+  assert.equal(await third.locator('.tab-body').getAttribute('aria-description'),'Выбрана для группировки');
   assert.equal(await page.locator('.tab.group-selected').count(),1,'collapse must not leave a hidden selected tab in a later group operation');
   await third.click({button:'right'});
   await page.locator('#group-create').click();
@@ -103,7 +103,7 @@ async function hiddenSelection(page){
   assert.deepEqual(await last(page,'tab_group'),{action:'tab_group',operation:{kind:'create',ids:[3],title:'Visible only',color:'blue'}});
   await update(page,{active:0,url:urls[0]});
   assert.equal(await page.locator('[data-tab-group-id="8"]').getAttribute('aria-current'),'page');
-  assert.equal(await third.getAttribute('aria-current'),null);
+  assert.equal(await third.locator('.tab-body').getAttribute('aria-current'),null);
 }
 async function splitEligibility(page){
   const fourth='https://fourth.example/';

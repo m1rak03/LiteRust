@@ -7,6 +7,7 @@ mod goal;
 mod layout;
 mod live;
 mod pencil;
+mod pencil_title;
 mod queue;
 mod snapshot;
 use super::{AppEvent, Browser, UiCommand};
@@ -76,6 +77,27 @@ fn seed(phase: &str, url: &str) -> BrowserData {
             data.active = 1;
         }
         "checkpoint" | "evidence" => data.tabs = vec![Tab::web(url)],
+        "context-copy" => {
+            let id = data
+                .create_workspace("Fixture named")
+                .expect("fixture workspace");
+            data.workspace.current = Some(id);
+            data.workspace.ordinary = Some(literust_browser::workspaces::TabSession {
+                tabs: vec![Tab::new()],
+                ..Default::default()
+            });
+            data.tabs = vec![Tab::web(url)];
+            let session = data.tab_session();
+            data.task_checkpoints
+                .save(
+                    literust_browser::task_checkpoint::CheckpointSource::from(&session)
+                        .in_workspace(id),
+                    WHY,
+                    NOTE,
+                    10,
+                )
+                .expect("fixture checkpoint");
+        }
         "pencil" => {
             data.tabs = vec![Tab::web(url)];
             // Deterministic separate dock plane; no hover overlay while
@@ -174,6 +196,7 @@ pub(super) fn run() -> Result<()> {
                     | "reopen"
                     | "smart"
                     | "checkpoint"
+                    | "context-copy"
                     | "evidence"
                     | "decision"
                     | "decision-reopen"
@@ -216,7 +239,7 @@ pub(super) fn run() -> Result<()> {
                 "queue" | "queue-reopen" => "reading-twelve",
                 "snapshot" | "snapshot-reopen" => "snapshot",
                 "smart" => "form",
-                "checkpoint" => "scroll",
+                "checkpoint" | "context-copy" => "scroll",
                 "evidence" => "evidence",
                 "pencil" => "pencil",
                 _ => "unused",
@@ -260,6 +283,9 @@ pub(super) fn run() -> Result<()> {
         .write(true)
         .open(root.join("workflow.log"))?;
     let plan = plan(&phase, &title, &url);
+    if phase == "context-copy" {
+        super::checkpoint_copy_host::enable_owned_fixture();
+    }
     super::run_browser(Some(Driver {
         phase,
         url,
@@ -302,6 +328,8 @@ enum Check {
     SmartKept,
     SmartClosed,
     Checkpoint,
+    ContextCancelled,
+    ContextCopied,
     TwoWindows,
     QuoteControl,
     Preview,
@@ -426,6 +454,28 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
             ("read completed reload on restored page",wait(R,"performance.getEntriesByType('navigation')[0]?.type==='reload' && document.querySelector('#long')")),
             ("original document and scroll unchanged after peer reload",wait(P,"performance.getEntriesByType('navigation')[0]?.type!=='reload' && scrollY===147")),
 
+        ]),
+        "context-copy"=>p.extend([
+            ("open real source Tools",Op::Tools),
+            ("open source Work Center",click(T,"#tool-work-center")),
+            ("select checkpoint subpanel",click(T,"#checkpoint-view")),
+            ("open named source checkpoint",click(T,"[data-ck-focus=detail-1]")),
+            ("request separate window without implied copy",click(T,"[data-ck-focus=restore-1]")),
+            ("verify default unchecked authoritative offer",wait(T,"document.querySelector('[data-ck-focus=copy-why-1]')?.checked===false && document.querySelector('[data-ck-focus=copy-notes-1]')?.checked===false")),
+            ("select reason only",click(T,"[data-ck-focus=copy-why-1]")),
+            ("explicitly request source preview",click(T,"[data-ck-focus=copy-review-1]")),
+            ("verify complete reviewed reason only",wait(T,"document.querySelector('.ck-copy-preview')?.textContent.includes('Native checkpoint') && !document.querySelector('.ck-copy-preview')?.textContent.includes('Only local notes')")),
+            ("cancel approved preview before restore",click(T,"[data-ck-focus=cancel-1]")),
+            ("assert cancel created no window or copy",Op::Host(Check::ContextCancelled)),
+            ("request separately again",click(T,"[data-ck-focus=restore-1]")),
+            ("select notes only",click(T,"[data-ck-focus=copy-notes-1]")),
+            ("review exact notes",click(T,"[data-ck-focus=copy-review-1]")),
+            ("verify second exact selected preview",wait(T,"document.querySelector('.ck-copy-preview')?.textContent.includes('Only local notes') && !document.querySelector('.ck-copy-preview')?.textContent.includes('Native checkpoint')")),
+            ("explicitly confirm reviewed copy and restore",click(T,"[data-ck-focus=copy-confirm-1]")),
+            ("require distinct ordinary owner and exact native copy",Op::Host(Check::ContextCopied)),
+            ("verify temporary destination card no refresh or source link",wait(RT,"state.checkpoint_copied_context?.notes==='Only local notes' && state.checkpoint_copied_context?.why===null && !state.checkpoint_return && !document.querySelector('#checkpoint-return-card')?.hidden && !document.querySelector('#checkpoint-return-card button,#checkpoint-return-card a')")),
+            ("leave the exact destination document",click(RT,"#home")),
+            ("require temporary copy to disappear without automatic return",wait(RT,"!state.checkpoint_copied_context && document.querySelector('#checkpoint-return-chip')?.hidden===true && !document.querySelector('#checkpoint-return-card')?.textContent")),
         ]),
         "evidence"=>p.extend([
             ("select one literal using native double click",Op::Click(P,"#quotation",2)),
@@ -812,6 +862,7 @@ impl Driver {
                 }
             }
             Ui(UiCommand::CheckpointRestore { .. }) => "restore",
+            AppEvent::CheckpointCopy(c) => c.kind(),
             AppEvent::SmartCloseAssessed {
                 form: Form::Edited, ..
             } => "edited",
@@ -871,6 +922,9 @@ impl Driver {
                     return Err("Unexpected initial window session".into());
                 }
                 if !b.ready || b.initial_page_pending {
+                    if self.phase == "pencil" {
+                        return self.pencil.wait(&mut self.log, "startup-browser-not-ready");
+                    }
                     return Ok(false);
                 }
                 if !self.focus_requested {
@@ -878,6 +932,9 @@ impl Driver {
                     b.window.set_focus();
                 }
                 if !b.smart_close_foreground() {
+                    if self.phase == "pencil" {
+                        return self.pencil.wait(&mut self.log, "startup-foreground-owner");
+                    }
                     return Ok(false);
                 }
                 if queue::phase(&self.phase) {
@@ -898,21 +955,34 @@ impl Driver {
                         return Err("Unexpected initial work items".into());
                     }
                 } else {
-                    let expected_title = match self.phase.as_str() {
-                        "smart" => "Fixture form",
-                        "evidence" => "Fixture evidence",
-                        _ => "Fixture scroll",
-                    };
-                    if surface(windows, Surface::Page, &self.url).is_none()
-                        || b.data.tabs[b.data.active].title != expected_title
-                        || (self.phase == "checkpoint"
-                            && !b.pages.get(&b.active_id()).is_some_and(|p| {
-                                p.history
-                                    .try_borrow()
-                                    .is_ok_and(|r| r.verified_scroll_source(&self.url))
-                            }))
+                    let expected_title = pencil_title::expected_title(&self.phase)
+                        .ok_or("Invalid fixed fixture title contract")?;
+                    if surface(windows, Surface::Page, &self.url).is_none() {
+                        if self.phase == "pencil" {
+                            return self
+                                .pencil
+                                .wait(&mut self.log, "startup-page-controller-or-source");
+                        }
+                        return Ok(false);
+                    }
+                    if b.data.tabs[b.data.active].title != expected_title {
+                        if self.phase == "pencil" {
+                            return self.pencil.wait(&mut self.log, "startup-exact-title");
+                        }
+                        return Ok(false);
+                    }
+                    if self.phase == "checkpoint"
+                        && !b.pages.get(&b.active_id()).is_some_and(|p| {
+                            p.history
+                                .try_borrow()
+                                .is_ok_and(|r| r.verified_scroll_source(&self.url))
+                        })
                     {
                         return Ok(false);
+                    }
+                    if self.phase == "pencil" {
+                        self.pencil
+                            .wait(&mut self.log, "startup-owner-and-title-verified")?;
                     }
                     self.original = stamp(b);
                     if self.phase == "smart" {
@@ -923,6 +993,13 @@ impl Driver {
                             return Err("Wrong smart-close starting tabs".into());
                         }
                         self.sibling = Some(b.data.tabs[0].id);
+                    } else if self.phase == "context-copy" {
+                        if b.workspace_id() == 0
+                            || b.data.tabs.len() != 1
+                            || b.data.task_checkpoints.entries().len() != 1
+                        {
+                            return Err("Wrong named source fixture".into());
+                        }
                     } else if b.data.tabs.len() != 1
                         || !b.data.task_checkpoints.is_pristine()
                         || !b.data.page_evidence.is_pristine()
@@ -1024,6 +1101,66 @@ impl Driver {
                         || !d.additional_windows.is_empty()
                     {
                         return Err("Wrong surviving tab or window".into());
+                    }
+                }
+            }
+            Check::ContextCancelled | Check::ContextCopied => {
+                let expected = if matches!(check, Check::ContextCopied) {
+                    &[
+                        "copy preview",
+                        "copy cancel",
+                        "copy preview",
+                        "copy confirm",
+                    ][..]
+                } else {
+                    &["copy preview", "copy cancel"][..]
+                };
+                if self.seen.len() < expected.len() {
+                    return Ok(false);
+                }
+                self.require(expected)?;
+                let [row] = b.data.task_checkpoints.entries() else {
+                    return Err("Unexpected checkpoint mutation".into());
+                };
+                if row.id != 1
+                    || row.workspace != Some(b.workspace_id())
+                    || row.why != WHY
+                    || row.notes != NOTE
+                    || b.copied_context_payload().is_some()
+                {
+                    return Err("Source context was modified or copied into source".into());
+                }
+                let disk = primary(&self.path)?;
+                let [saved] = disk.task_checkpoints.entries() else {
+                    return Err("Copy altered persisted checkpoint store".into());
+                };
+                if serde_json::to_value(saved)? != serde_json::to_value(row)? {
+                    return Err("Original sealed checkpoint changed".into());
+                }
+                if matches!(check, Check::ContextCancelled) {
+                    if windows.len() != 1 {
+                        return Err("Cancel opened a window".into());
+                    }
+                } else {
+                    if windows.len() == 1 {
+                        return Ok(false);
+                    }
+                    if windows.len() != 2
+                        || windows[1].workspace_id() != 0
+                        || windows[1].private_mode
+                        || windows[1].print_window_instance == b.print_window_instance
+                    {
+                        return Err("Wrong destination owner".into());
+                    }
+                    let d = &windows[1];
+                    let Some(card) = d.copied_context_payload() else {
+                        return Ok(false);
+                    };
+                    if card["notes"] != NOTE
+                        || !card["why"].is_null()
+                        || d.checkpoint_return_card().is_some()
+                    {
+                        return Err("Unexpected copied selection or original card".into());
                     }
                 }
             }

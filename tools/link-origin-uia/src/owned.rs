@@ -1,6 +1,6 @@
 //! Scoped black-box UI Automation client. Only a disposable descendant job and
 //! its verified foreground root/owned popup are eligible for input.
-use super::{can_reacquire, source_click_point, source_hit_ok, ApiKind};
+use super::{can_reacquire, tab_body_id, ApiKind};
 use std::{
     env,
     error::Error,
@@ -17,7 +17,7 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{Com::*, JobObjects::*, Threading::*, Variant::VARIANT},
-        UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Accessibility::*, WindowsAndMessaging::*},
     },
 };
 type R<T> = Result<T, Box<dyn Error>>;
@@ -423,190 +423,26 @@ impl Scope {
         Ok(())
     }
     unsafe fn tab(&self, title: &str) -> R<El> {
-        let ru = format!("{title} Закрыть вкладку");
-        let en = format!("{title} Close tab");
-        self.wait(UIA_ButtonControlTypeId, &[title, &ru, &en], "", false)
-    }
-    // Only the L22 Source fixture tab uses a physical body click. C8s
-    // stopped before dispatch because GetCurrentPatternAs(Invoke) returned
-    // NULL. Do not keep trying alternative inputs after any dispatched action.
-    unsafe fn source_title(&self, tab: &El) -> R<El> {
-        self.guard(tab, false)?;
-        let mut found = self
-            .items(tab, UIA_TextControlTypeId)?
-            .into_iter()
-            .filter_map(|e| match e.CurrentName() {
-                Ok(name) if name == "L22 Source" => Some(Ok(e)),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            });
-        let title = found
-            .next()
-            .ok_or("literal source title is not exposed inside its button")??;
-        ok(found.next().is_none(), "ambiguous literal source title")?;
-        self.guard(&title, false)?;
-        Ok(title)
-    }
-    unsafe fn source_point(&self, tab: &El, title: &El) -> R<POINT> {
-        let rect = |e: &El| -> R<[i32; 4]> {
-            let r = api(
-                "CurrentBoundingRectangle(source)",
-                ApiKind::Strict,
-                e.CurrentBoundingRectangle(),
-            )?;
-            Ok([r.left, r.top, r.right, r.bottom])
-        };
-        let [x, y] = source_click_point(rect(tab)?, rect(title)?)
-            .ok_or("source title does not have a visible body inside its tab")?;
-        Ok(POINT { x, y })
-    }
-    unsafe fn source_hit(&self, tab: &El, title: &El, point: POINT) -> R<()> {
-        self.guard(tab, false)?;
-        self.guard(title, false)?;
-        ok(
-            GetForegroundWindow() == self.root,
-            "source click requires original foreground frame",
-        )?;
-        let h = WindowFromPhysicalPoint(point);
-        self.window(h)?;
-        let hit = api(
-            "ElementFromPoint(source title)",
+        let button = self.wait(UIA_ButtonControlTypeId, &[title], "", false)?;
+        let id = api(
+            "CurrentAutomationId(tab body)",
             ApiKind::Strict,
-            self.ui.ElementFromPoint(point),
-        )?;
-        self.guard(&hit, false)?;
-        let button = self.ui.CompareElements(&hit, tab)?.as_bool();
-        let text = self.ui.CompareElements(&hit, title)?.as_bool();
-        let now = self.source_point(tab, title)?;
+            button.CurrentAutomationId(),
+        )?
+        .to_string();
         ok(
-            source_hit_ok(
-                GetAncestor(h, GA_ROOT) == self.root
-                    && IsWindowVisible(h).as_bool()
-                    && IsWindowEnabled(h).as_bool(),
-                now == point,
-                button,
-                text,
-            ),
-            "source title point does not hit the exact owned tab/title",
-        )
-    }
-    unsafe fn source_input_ready(&self) -> R<()> {
-        self.foreground()?;
-        ok(
-            GetForegroundWindow() == self.root,
-            "lost original foreground before source click",
+            tab_body_id(&id),
+            "named tab is not an independent selection button",
         )?;
-        let mut gui = GUITHREADINFO {
-            cbSize: size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        api(
-            "GetGUIThreadInfo(source)",
-            ApiKind::Strict,
-            GetGUIThreadInfo(0, &mut gui),
-        )?;
-        ok(
-            gui.hwndActive == self.root
-                && gui.hwndCapture.is_invalid()
-                && gui.hwndMenuOwner.is_invalid()
-                && gui.hwndMoveSize.is_invalid()
-                && (gui.flags.0 & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE).0) == 0,
-            "active input capture/menu/move is incompatible with exact source click",
-        )?;
-        ok(
-            [
-                VK_LBUTTON,
-                VK_RBUTTON,
-                VK_MBUTTON,
-                VK_XBUTTON1,
-                VK_XBUTTON2,
-                VK_CONTROL,
-                VK_SHIFT,
-                VK_MENU,
-                VK_LWIN,
-                VK_RWIN,
-            ]
-            .iter()
-            .all(|k| GetAsyncKeyState(i32::from(k.0)) >= 0),
-            "mouse button or modifier already held",
-        )?;
-        Ok(())
-    }
-    unsafe fn source_input_idle(&self, point: POINT) -> R<()> {
-        self.source_input_ready()?;
-        let mut cursor = POINT::default();
-        api(
-            "GetPhysicalCursorPos(source)",
-            ApiKind::Strict,
-            GetPhysicalCursorPos(&mut cursor),
-        )?;
-        let h = WindowFromPhysicalPoint(cursor);
-        self.window(h)?;
-        ok(
-            cursor == point
-                && GetAncestor(h, GA_ROOT) == self.root
-                && GetForegroundWindow() == self.root,
-            "source cursor or owner changed before dispatch",
-        )
+        Ok(button)
     }
     unsafe fn select_source(&self) -> R<()> {
-        let tab = phase("source tab lookup", self.tab("L22 Source"))?;
-        let title = phase("source title lookup", self.source_title(&tab))?;
-        let point = self.source_point(&tab, &title)?;
-        phase("source pre-move hit", self.source_hit(&tab, &title, point))?;
-        // Do not move the cursor with a held button or an active native
-        // capture/menu (that would turn a mere move into a drag).
-        self.source_input_ready()?;
-        api(
-            "SetPhysicalCursorPos(source)",
-            ApiKind::Strict,
-            SetPhysicalCursorPos(point.x, point.y),
-        )?;
-        // Cursor movement may reveal hover content. Obtain the same unique
-        // target again and prove the physical point against the actual UIA hit.
-        let fresh = self
-            .find(
-                UIA_ButtonControlTypeId,
-                &[
-                    "L22 Source",
-                    "L22 Source Close tab",
-                    "L22 Source Закрыть вкладку",
-                ],
-                "",
-                false,
-            )?
-            .ok_or("source tab disappeared after cursor movement")?;
-        let fresh_title = self.source_title(&fresh)?;
-        ok(
-            self.ui.CompareElements(&tab, &fresh)?.as_bool()
-                && self.ui.CompareElements(&title, &fresh_title)?.as_bool(),
-            "source tab/title changed before physical click",
-        )?;
-        phase(
-            "source actual hit",
-            self.source_hit(&fresh, &fresh_title, point),
-        )?;
-        self.source_input_idle(point)?;
-        let mouse = |flags| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        // Exactly one down/up pair, in one native call. Any partial or failed
-        // dispatch fails the test; no second click or other input path.
-        ok(
-            SendInput(
-                &[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)],
-                size_of::<INPUT>() as i32,
-            ) == 2,
-            "source physical click dispatch did not complete exactly once",
-        )?;
-        eprintln!("Dispatched one exact owned source-title click; awaiting source document.");
-        Ok(())
+        // Real normal push button, separate from Close. Require the actual
+        // provider's Invoke pattern before dispatch. No alternate input path.
+        self.invoke(
+            &phase("source tab body lookup", self.tab("L22 Source"))?,
+            false,
+        )
     }
     unsafe fn related(&self, name: &str, title: &str) -> R<()> {
         let e = phase(
