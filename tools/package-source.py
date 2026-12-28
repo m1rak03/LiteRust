@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 from pathlib import Path, PurePosixPath
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,8 +56,20 @@ def pack(root, output):
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         staged_sum = Path(temp) / checksum.name
         staged_sum.write_bytes(f'{digest}  {archive.name}\n'.encode('ascii'))
-        staged.replace(archive)
+        # Keep the old archive untouched until its checksum can be installed.
+        # On an ordinary replace failure only the small sidecar needs rollback.
+        previous_sum = Path(temp) / 'previous.sha256'
+        if checksum.exists():
+            shutil.copy2(checksum, previous_sum)
         staged_sum.replace(checksum)
+        try:
+            staged.replace(archive)
+        except OSError:
+            if previous_sum.exists():
+                previous_sum.replace(checksum)
+            else:
+                checksum.unlink()
+            raise
     print(archive)
     print(f'{archive.stat().st_size} bytes; SHA-256 {digest}')
 

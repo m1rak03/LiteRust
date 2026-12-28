@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import zipfile
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from release_metadata import ROOT, metadata, plan, validate_notes
 
@@ -310,6 +312,62 @@ function gh {
         (out / (name + ".sha256")).mkdir()
         self.assertNotEqual(self.package(out).returncode, 0)
         self.assertEqual(archive.read_bytes(), b"previous archive")
+
+    def test_failed_output_replacement_preserves_previous_source_pair(self):
+        out = self.source_fixture()
+        archive = out / metadata(self.root)["source"]
+        checksum = archive.with_suffix(".zip.sha256")
+        self.assertEqual(self.package(out).returncode, 0)
+        prior = {archive: archive.read_bytes(), checksum: checksum.read_bytes()}
+        self.notes(self.version, "Updated description")
+        self.commit()  # same version, different content
+        pack = runpy.run_path(str(self.root / "tools/package-source.py"))["pack"]
+        replace = Path.replace
+
+        for failed in (checksum, archive):
+            for existing in (True, False):
+                with self.subTest(failed=failed.name, existing=existing):
+                    for path, content in prior.items():
+                        if existing:
+                            path.write_bytes(content)
+                        else:
+                            path.unlink(missing_ok=True)
+
+                    def replace_unless_locked(src, dest):
+                        if dest == failed:
+                            raise PermissionError("fixture output in use")
+                        return replace(src, dest)
+
+                    with mock.patch.object(Path, "replace", replace_unless_locked):
+                        with self.assertRaisesRegex(PermissionError, "fixture output in use"):
+                            pack(self.root.resolve(), out)
+                    self.assertEqual(set(out.iterdir()), set(prior) if existing else set())
+                    if existing:
+                        for path, content in prior.items():
+                            self.assertEqual(path.read_bytes(), content, path.name)
+
+    @unittest.skipUnless(os.name == "nt", "Windows file-sharing semantics required")
+    def test_source_cli_preserves_pair_while_windows_reader_holds_either_file(self):
+        out = self.source_fixture()
+        archive = out / metadata(self.root)["source"]
+        checksum = archive.with_suffix(".zip.sha256")
+        self.assertEqual(self.package(out).returncode, 0)
+        old_zip, old_sum = archive.read_bytes(), checksum.read_bytes()
+        self.notes(self.version, "Updated description")
+        self.commit()
+
+        for locked in (checksum, archive):
+            with self.subTest(locked=locked.name):
+                with locked.open("rb"):
+                    proc = self.package(out)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(archive.read_bytes(), old_zip)
+                self.assertEqual(checksum.read_bytes(), old_sum)
+        proc = self.package(out)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotEqual(archive.read_bytes(), old_zip)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(checksum.read_bytes(), f"{digest}  {archive.name}\n".encode("ascii"))
 
     def test_dirty_tracked_tree_never_replaces_previously_verified_archive(self):
         out = self.source_fixture()
