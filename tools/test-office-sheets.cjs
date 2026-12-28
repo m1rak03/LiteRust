@@ -137,6 +137,23 @@ async function browser(){
    await page.waitForFunction(()=>/Не удалось|Could not/.test(document.querySelector('[data-action="status"]').innerText));assert.deepEqual(await page.evaluate(()=>inst.getSheet()),known);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.deepEqual(errors,[]);assert.deepEqual(remote,[]);
    console.log('PASS actual offline Chromium',lang,width,'navigation/edit, inert CSV, formula opt-in, error recovery, local file save/reopen, no network/overflow');++passed;
+   // A keyboard user moving back up a scrolled sheet must see the focused value, not its sticky column header.
+   await page.evaluate(()=>inst.setSheet(LiteRustOfficeSheets.createSheet(40,4),{force:true}));
+   await cell('A1').click();
+   for(let i=0;i<27;i++)await page.keyboard.press('ArrowDown');
+   for(let row=27;row>=1;row--){
+     await page.keyboard.press('ArrowUp');
+     const visible=await page.evaluate(()=>{
+       const btn=document.activeElement,rect=btn.getBoundingClientRect();
+       const header=btn.closest('table').querySelector('thead th[scope=col]').getBoundingClientRect();
+       return {cell:btn.dataset.cell,visibleTop:rect.top-header.bottom,
+         hit:document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)===btn};
+     });
+     assert.equal(visible.cell,'A'+row);
+     assert.ok(visible.hit&&visible.visibleTop>=-1,'column header covers keyboard focus: '+JSON.stringify(visible));
+   }
+   assert.equal(await page.getByRole('textbox',{name:lang==='ru'?'Ячейка A1':'Cell A1',exact:true}).count(),1);
+   console.log('PASS',lang,width,'focused spreadsheet cell stays visible below sticky header on ArrowUp');++passed;
    await context.close();
   }
   {

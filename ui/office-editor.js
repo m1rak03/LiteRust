@@ -786,7 +786,10 @@
         // First/last cell releases focus to the ordinary tab order.
       }
       if(e.isComposing||e.altKey||!(e.ctrlKey||e.metaKey))return;
-      const key=e.key.toLowerCase();
+      // Non-Latin layouts report the printed letter (e.g. Ctrl+ы), not
+      // "s". Keep logical Latin shortcuts for layouts like QWERTZ/Dvorak.
+      const key=/^\p{L}$/u.test(e.key)&&!/\p{Script=Latin}/u.test(e.key)&&/^Key[A-Z]$/.test(e.code)
+        ?e.code.slice(3).toLowerCase():e.key.toLowerCase();
       if((key==='s'||key==='p')&&!e.shiftKey){e.preventDefault();e.stopPropagation();key==='s'?save():requestPreview();return;}
       if(key==='z'||(key==='y'&&!e.shiftKey)){
         e.preventDefault();e.stopPropagation();if(key==='y'||e.shiftKey)travel(redo,undo);else travel(undo,redo);

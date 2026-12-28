@@ -1685,7 +1685,12 @@ window.officePrepareClose=()=>officeHost?.prepareClose()===true;
 window.officeUnfreeze=()=>officeHost?.unfreeze();
 window.officeReaderUpdate=(open,status)=>{
   const controls=document.getElementById('office-reader-controls'),host=document.getElementById('office-host'),output=document.getElementById('office-reader-status');
+  const opener=document.getElementById('office-read-pdf'),back=document.getElementById('office-reader-close');
+  // Transfer keyboard focus only if this transition is hiding its current control.
+  const wasOpen=!controls.hidden;
+  const moveFocus=open!==wasOpen && (open?opener:back)?.matches(':focus-visible');
   controls.hidden=!open;host.hidden=open;
+  if(moveFocus)(open?back:opener)?.focus();
   const en=document.documentElement.lang==='en';
   output.textContent=status==='navigated'?(en?'Local PDF':'Локальный PDF'):status==='failed'?(en?'Unable to open PDF':'Не удалось открыть PDF'):(en?'Loading local PDF…':'Загрузка локального PDF…');
 };

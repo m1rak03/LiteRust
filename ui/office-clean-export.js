@@ -181,7 +181,7 @@
     const el=(tag,parent,content)=>{const n=d.createElement(tag);if(content!==undefined)n.textContent=content;parent.append(n);return n;};
     const controls=[],labelled=(parent,copy,key)=>{const label=el('label',parent);const input=el('input',label);input.type='checkbox';input.dataset.cleanExport=key;el('span',label,copy);controls.push(input);return input;};
     const button=(parent,key,copy,handler)=>{const b=el('button',parent,copy);b.type='button';b.dataset.cleanExport=key;b.onclick=handler;controls.push(b);return b;};
-    el('h2',panel,t('Чистый экспорт','Clean export'));
+    const heading=el('h2',panel,t('Чистый экспорт','Clean export'));heading.tabIndex=-1;
     el('p',panel,t('Автоматические подсказки могут ошибаться и пропускать данные. Проверьте весь текст. Изменяется только эта копия.','Heuristic suggestions can miss sensitive data or be wrong. Review all text. Only this copy changes.'));
     const alt=plusAlt===null?null:labelled(panel,t('Включить подписи изображений (заменит текущий черновик копией исходного текста)','Include image descriptions (replaces this draft with a copy of the original text)'),'include-alt');
     const bar=el('div',panel);bar.className='lr-clean-export__actions';
@@ -296,7 +296,7 @@
       output.value=alt.checked?plusAlt:base;refresh();
     };
     host.append(panel);refresh();
-    return {getText:()=>live?output.value:'',isDirty:()=>live&&output.value!==(lastSaved??(alt?.checked?plusAlt:base)),
+    return {focusHeading(){if(live)heading.focus();},getText:()=>live?output.value:'',isDirty:()=>live&&output.value!==(lastSaved??(alt?.checked?plusAlt:base)),
       isPending:()=>live&&pending,destroy(){if(!live)return;live=false;output.value='';hintArea.replaceChildren();base='';plusAlt=null;lastSaved=reviewedText=null;suggestedText='';hints=[];unchecked=[];selectors=[];panel.remove();}};
   }
   window.LiteRustOfficeCleanExport=Object.freeze({flattenDocument,suggest,redact,mount});

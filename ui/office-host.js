@@ -67,7 +67,7 @@
     const cleanHost=el('section',docHost,null,'office-clean-host');cleanHost.hidden=true;
     function openCleanExport(){
       if(!revision||pending||importing||dialogOpen||!isActive()||!w.LiteRustOfficeCleanExport)return;
-      if(cleanView){cleanHost.scrollIntoView({block:'nearest'});return;}
+      if(cleanView){cleanView.focusHeading();return;}
       try{
         cleanHost.hidden=false;
         const cleanBase=structuredClone(revision);
@@ -80,9 +80,14 @@
             if(new w.TextEncoder().encode(wire).length>2100000){resolve(false);return;}
             if(!sendRequest('office_clean_export',{expected:cleanBase,text},{cleanAck:resolve}))resolve(false);
           });},
-          onCancel(){cleanView?.destroy();cleanView=null;cleanHost.replaceChildren();cleanHost.hidden=true;if(revision)send('office_clean_preview',{session:revision.session,open:false});busy();}
+          onCancel(){
+            const restoreFocus=cleanHost.contains(d.activeElement);
+            cleanView?.destroy();cleanView=null;cleanHost.replaceChildren();cleanHost.hidden=true;
+            if(revision)send('office_clean_preview',{session:revision.session,open:false});
+            busy();if(restoreFocus)cleanButton.focus();
+          }
         });
-        send('office_clean_preview',{session:revision.session,open:true});busy();
+        send('office_clean_preview',{session:revision.session,open:true});busy();cleanView.focusHeading();
       }catch{cleanHost.hidden=true;cleanHost.replaceChildren();cleanView=null;message('Не удалось подготовить копию.','Unable to prepare a clean copy.');}
     }
     btn(docHost,'office-export-docx',t('Экспорт DOCX','Export DOCX'),async()=>{

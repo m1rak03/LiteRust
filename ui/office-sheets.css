@@ -8,7 +8,8 @@
 .lr-office-sheet :focus-visible { outline:2px solid var(--accent,Highlight); outline-offset:1px; }
 .lr-office-sheet .sheet-edit label { flex:1 1 14rem; min-width:0; }
 .lr-office-sheet label textarea { display:block; width:100%; min-width:0; margin:.2rem 0; padding:.4rem; resize:vertical; }
-.lr-office-sheet .sheet-scroll { overflow:auto; max-height:52vh; max-width:100%; overscroll-behavior:contain; border:1px solid var(--line,GrayText); }
+/* Reserve the sticky header line, its vertical padding and border during focus scrolling. */
+.lr-office-sheet .sheet-scroll { overflow:auto; max-height:52vh; max-width:100%; overscroll-behavior:contain; scroll-padding-block-start:calc(1lh + .6rem + 1px); border:1px solid var(--line,GrayText); }
 .lr-office-sheet table { border-spacing:0; width:max-content; min-width:100%; table-layout:fixed; }
 .lr-office-sheet th, .lr-office-sheet td { border-inline-end:1px solid var(--line,GrayText); border-bottom:1px solid var(--line,GrayText); padding:0; }
 .lr-office-sheet th { padding:.3rem; text-align:center; background:var(--bg,Canvas); color:var(--muted,CanvasText); }
