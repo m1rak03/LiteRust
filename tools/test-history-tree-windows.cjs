@@ -66,7 +66,7 @@ async function run() {
       const nonce = randomBytes(16).toString('hex');
       const host = await fixtureServer(root, nonce);
       try {
-        const env = { ...process.env, LOCALAPPDATA:root, LITERUST_SESSION_TEST_ROOT:root,
+        const env = { ...process.env, RUST_BACKTRACE:"1", LOCALAPPDATA:root, LITERUST_SESSION_TEST_ROOT:root,
           LITERUST_HISTORY_TREE_PHASE:phase, LITERUST_HISTORY_TREE_NONCE:nonce,
           LITERUST_HISTORY_TREE_PORT:String(host.port), LITERUST_HISTORY_TREE_PARENT:parent };
         for (const key of Object.keys(env)) if (/^WEBVIEW2_/i.test(key)) delete env[key];

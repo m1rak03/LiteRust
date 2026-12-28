@@ -39,6 +39,7 @@ enum Stage {
     Forward,
     BackAgain,
     C,
+    OpenHistory,
     Tree,
     Press,
     Release,
@@ -340,6 +341,20 @@ impl Harness<'_> {
         }
         Ok(())
     }
+    fn original_c_is_preserved(&self, browser: &Browser) -> bool {
+        browser.data.tabs.len() == 2
+            && self.selected_tab != self.original_tab
+            && browser
+                .data
+                .tabs
+                .iter()
+                .any(|tab| tab.id == self.original_tab && tab.url == self.fixture.url("c"))
+            && browser
+                .data
+                .tabs
+                .iter()
+                .any(|tab| tab.id == self.selected_tab)
+    }
     fn title_is(&self, browser: &Browser, id: u64, label: &str, title: &str) -> bool {
         let url = self.fixture.url(label);
         browser
@@ -533,8 +548,38 @@ impl Harness<'_> {
                     ],
                 )?;
                 writeln!(self.log,"Back/Forward retained original IDs; final redirected C and B are siblings under A")?;
-                browser.handle(UiCommand::ShowHistory);
-                self.selected_tab = browser.active_id();
+                if tab != self.original_tab || browser.data.tabs.len() != 1 {
+                    return Err("C left the original tab before opening History".into());
+                }
+                // Controller creation waits in the native Win32 message pump.
+                // Leave Tao's MainEventsCleared/redraw transition first, and
+                // deliver the same normal owner-window UI event as the toolbar.
+                if !browser
+                    .proxy
+                    .send_event(AppEvent::Ui(UiCommand::ShowHistory))
+                {
+                    return Err("Could not queue the real ShowHistory command".into());
+                }
+                writeln!(self.log, "History command queued for normal UI dispatch")?;
+                self.stage = Stage::OpenHistory;
+            }
+            Stage::OpenHistory if browser.current_url() == HISTORY => {
+                self.selected_tab = tab;
+                if !self.original_c_is_preserved(browser) {
+                    return Err("History did not open alongside the original C tab".into());
+                }
+                self.fixture.graph(
+                    browser,
+                    &[
+                        ("a", self.a, None),
+                        ("b", self.b, Some(self.a)),
+                        ("c", self.c, Some(self.a)),
+                    ],
+                )?;
+                writeln!(
+                    self.log,
+                    "History opened in a distinct tab; original C preserved"
+                )?;
                 self.stage = Stage::Tree;
             }
             Stage::Tree if browser.current_url() == HISTORY && !page.loading => {
@@ -569,8 +614,10 @@ impl Harness<'_> {
                 }
             }
             Stage::Selected if id_at(browser, &self.fixture.url("b")) == Some(self.b) => {
-                if self.selected_tab != tab {
-                    return Err("Selected visit opened in an unrelated tab".into());
+                if self.selected_tab != tab || !self.original_c_is_preserved(browser) {
+                    return Err(
+                        "Selected visit opened in an unrelated tab or changed original C".into(),
+                    );
                 }
                 self.fixture.graph(
                     browser,
@@ -587,6 +634,9 @@ impl Harness<'_> {
                 let Some(d) = id_at(browser, &self.fixture.url("d")) else {
                     return Ok(false);
                 };
+                if self.selected_tab != tab || !self.original_c_is_preserved(browser) {
+                    return Err("Navigation from selected B changed the original C tab".into());
+                }
                 self.fixture.graph(
                     browser,
                     &[
@@ -838,10 +888,22 @@ pub(super) fn run() -> Result<()> {
                 Event::UserEvent(WindowMessage::Browser { window, event })
                     if window == browser.window.id() =>
                 {
-                    runner.observe_event(&event).map(|()| {
+                    (|| -> Result<bool> {
+                        runner.observe_event(&event)?;
+                        let opening_history =
+                            matches!(&event, AppEvent::Ui(UiCommand::ShowHistory));
+                        if opening_history {
+                            writeln!(
+                                runner.log,
+                                "Dispatching queued ShowHistory via owner-window UserEvent"
+                            )?;
+                        }
                         dispatch_browser_event(&mut browser, event);
-                        false
-                    })
+                        if opening_history {
+                            writeln!(runner.log, "ShowHistory dispatch returned")?;
+                        }
+                        Ok(false)
+                    })()
                 }
                 Event::UserEvent(_) => Err("Foreign window event in fixture".into()),
                 // Let the native UI thread drain its event batch before each action.
