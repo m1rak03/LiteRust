@@ -6,7 +6,7 @@ use literust_browser::{
 };
 use std::{collections::HashSet, fmt};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     New,
     BackForward,
@@ -86,6 +86,12 @@ pub(super) struct Runtime {
     unknown_pending: bool,
     rebind_notice: bool,
     document: Option<Document>,
+    // Categorical state only, for the disposable native acceptance fixture.
+    // Never retain raw URLs, titles, or markup in this diagnostic state.
+    last_start_kind: Option<Kind>,
+    metadata_failures: u32,
+    last_finish_graph: Option<bool>,
+    last_event: &'static str,
 }
 
 fn canonical(url: &str) -> Option<String> {
@@ -120,7 +126,27 @@ impl Runtime {
             unknown_pending: false,
             rebind_notice: false,
             document: None,
+            last_start_kind: None,
+            metadata_failures: 0,
+            last_finish_graph: None,
+            last_event: "new",
         }
+    }
+
+    pub(super) fn fixture_state(&self) -> String {
+        let expected = match &self.expected {
+            None => "none",
+            Some(Expected::Html) => "html",
+            Some(Expected::Web(..)) => "web",
+        };
+        format!(
+            "runtime seq={} epoch={} expected={} active={} active_html={} active_graph={} ready={} unresolved={} unknown={} outstanding={} recording={} document={} last_kind={:?} missing={} last_graph={:?} last_event={}",
+            self.sequence, self.scope.epoch, expected, self.active.is_some(),
+            self.active.as_ref().is_some_and(|f| f.html), self.active.as_ref().is_some_and(|f| f.graph),
+            self.ready.is_some(), self.unresolved, self.unknown_pending, self.outstanding.len(),
+            self.recording, self.document.is_some(), self.last_start_kind, self.metadata_failures,
+            self.last_finish_graph, self.last_event,
+        )
     }
 
     #[allow(dead_code)] // Native acceptance fixture reads this identity.
@@ -133,6 +159,7 @@ impl Runtime {
     }
 
     pub(super) fn boundary(&mut self, recording: bool) {
+        self.last_event = "boundary";
         self.document = None;
         self.recording = recording;
         self.scope.epoch = self.scope.epoch.saturating_add(1);
@@ -160,6 +187,7 @@ impl Runtime {
     }
 
     pub(super) fn same_document(&mut self, source: Option<&str>) {
+        self.last_event = "same-document";
         if let (Some(Expected::Web(_, wanted)), Some(source)) =
             (&self.expected, source.and_then(canonical))
         {
@@ -194,6 +222,8 @@ impl Runtime {
     }
 
     pub(super) fn missing_metadata(&mut self) {
+        self.last_event = "missing-metadata";
+        self.metadata_failures = self.metadata_failures.saturating_add(1);
         self.unresolved = true;
         self.unknown_pending = true;
         self.active = None;
@@ -217,6 +247,7 @@ impl Runtime {
     }
 
     pub(super) fn issue(&mut self, intent: Intent, target: &str) {
+        self.last_event = "issue";
         self.document = None;
         self.settle();
         if self.expected.is_some() {
@@ -248,6 +279,8 @@ impl Runtime {
     /// Returns whether the accepted callback was a new top-level navigation,
     /// not a redirect or a blocked internal pseudo-scheme.
     pub(super) fn start(&mut self, id: u64, requested: &str, redirected: bool, kind: Kind) -> bool {
+        self.last_event = "start";
+        self.last_start_kind = Some(kind);
         let html = html_url(requested);
         let Some(url) = canonical(requested).or_else(|| html.then(String::new)) else {
             // Normal Wry rejects external/custom schemes. They must not steal
@@ -346,6 +379,7 @@ impl Runtime {
         source: String,
         title: String,
     ) -> Option<Finished> {
+        self.last_event = "finish";
         self.outstanding.remove(&id);
         if self.active.as_ref().is_none_or(|f| f.id != id) {
             self.settle();
@@ -360,6 +394,7 @@ impl Runtime {
         let html = flight.html && html_url(&source);
         let valid = success && (html || !flight.html && url.as_ref() == Some(&flight.url));
         self.ready = Some(flight.sequence);
+        self.last_finish_graph = Some(flight.graph);
         Some(Finished {
             sequence: flight.sequence,
             scope: self.scope,
@@ -398,6 +433,7 @@ impl Runtime {
         if event.scope != self.scope || self.ready != Some(event.sequence) {
             return false;
         }
+        self.last_event = "consume";
         self.ready = None;
         if event.graph {
             let outcome = self.cursor.completed(

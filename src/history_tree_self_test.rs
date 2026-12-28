@@ -1,7 +1,8 @@
 //! Disposable, native Browser acceptance test. No renderer-supplied history
 //! data, artificial load callbacks, OS-wide input or existing profile.
 use super::{
-    create_browser, dispatch_browser_event, Browser, UiCommand, WindowMessage, WindowOptions,
+    create_browser, dispatch_browser_event, AppEvent, Browser, UiCommand, WindowMessage,
+    WindowOptions,
 };
 use literust_browser::{
     local_profiles::Catalog,
@@ -114,6 +115,25 @@ impl Fixture {
             base: format!("http://127.0.0.1:{port}/{nonce}/"),
             nonce,
         })
+    }
+    // Log only static labels. Never print an unrecognized address, HTML, title or nonce.
+    fn source_class(&self, source: &str) -> &'static str {
+        if source == NEW_TAB {
+            "home"
+        } else if source == HISTORY {
+            "history"
+        } else if source == "about:blank" {
+            "blank"
+        } else if source.starts_with("data:text/html") {
+            "inline-html"
+        } else if source.is_empty() {
+            "empty"
+        } else {
+            ["a", "b", "c", "d", "slow", "redirect", "a#section"]
+                .into_iter()
+                .find(|p| source.strip_prefix(&self.base) == Some(*p))
+                .unwrap_or("other")
+        }
     }
     fn url(&self, page: &str) -> String {
         format!("{}{page}", self.base)
@@ -286,6 +306,40 @@ struct Harness<'a> {
     original_generation: u64,
 }
 impl Harness<'_> {
+    // Categorical state of the exact owned page only, at a phase boundary/failure.
+    fn snapshot(&mut self, browser: &Browser) -> Result<()> {
+        let tab = browser.active_id();
+        let Some(page) = browser.pages.get(&tab) else {
+            writeln!(self.log, "state {:?}: active page absent", self.stage)?;
+            return Ok(());
+        };
+        let runtime = page.history.borrow();
+        let source = page.view.url().ok();
+        writeln!(self.log,
+            "state {:?}: tab={tab} generation={} shell={} native={} loading={} observer={} source_guard={} enabled={} list={} tree={} current_id={:?} idle={} rebind={} {}",
+            self.stage, page.generation, self.fixture.source_class(browser.current_url()),
+            source.as_deref().map(|s| self.fixture.source_class(s)).unwrap_or("unreadable"),
+            page.loading, page._history_observer.is_some(), page._history_source.is_some(),
+            browser.data.browser_settings.history_enabled, browser.data.history.len(),
+            browser.data.history_tree.nodes().len(), runtime.current_id(),
+            runtime.can_end_loading_hint(), runtime.needs_rebind(), runtime.fixture_state())?;
+        Ok(())
+    }
+    fn observe_event(&mut self, event: &AppEvent) -> Result<()> {
+        match event {
+            AppEvent::NativeHistoryStarted { tab_id, generation, serial } =>
+                writeln!(self.log, "native start stage={:?} tab={tab_id} gen={generation} serial={serial}", self.stage)?,
+            AppEvent::NativeHistoryGap { tab_id, generation, serial } =>
+                writeln!(self.log, "native gap stage={:?} tab={tab_id} gen={generation} serial={serial}", self.stage)?,
+            AppEvent::NativeHistoryFinished { tab_id, generation, event } =>
+                writeln!(self.log, "native finish stage={:?} tab={tab_id} gen={generation} seq={} success={} html={} html_ready={} host={} recordable={} barrier={} source={}",
+                    self.stage, event.sequence, event.success, event.html, event.html_ready, event.host, event.recordable, event.barrier_invalidated, self.fixture.source_class(&event.url))?,
+            AppEvent::Page { tab_id, generation, loading, url } =>
+                writeln!(self.log, "wry page stage={:?} tab={tab_id} gen={generation} loading={loading} source={}",self.stage,self.fixture.source_class(url))?,
+            _ => (),
+        }
+        Ok(())
+    }
     fn title_is(&self, browser: &Browser, id: u64, label: &str, title: &str) -> bool {
         let url = self.fixture.url(label);
         browser
@@ -367,6 +421,7 @@ impl Harness<'_> {
                     return Ok(false);
                 }
                 self.fixture.graph(browser, &[])?;
+                self.snapshot(browser)?;
                 self.original_tab = tab;
                 self.fixture.go(browser, "a");
                 self.stage = Stage::A;
@@ -769,7 +824,12 @@ pub(super) fn run() -> Result<()> {
         original_generation: 0,
     };
     let mut result: Result<()> = Err("Native fixture ended before all assertions".into());
+    let mut ended = false;
     events.run_return(|event, _, flow| {
+        if ended {
+            *flow = ControlFlow::Exit;
+            return;
+        }
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30));
         let step = if start.elapsed() > Duration::from_secs(85) {
             Err(format!("Timeout at {:?}", runner.stage).into())
@@ -778,8 +838,10 @@ pub(super) fn run() -> Result<()> {
                 Event::UserEvent(WindowMessage::Browser { window, event })
                     if window == browser.window.id() =>
                 {
-                    dispatch_browser_event(&mut browser, event);
-                    Ok(false)
+                    runner.observe_event(&event).map(|()| {
+                        dispatch_browser_event(&mut browser, event);
+                        false
+                    })
                 }
                 Event::UserEvent(_) => Err("Foreign window event in fixture".into()),
                 // Let the native UI thread drain its event batch before each action.
@@ -790,11 +852,14 @@ pub(super) fn run() -> Result<()> {
         match step {
             Ok(false) => {}
             Ok(true) => {
+                ended = true;
                 result = Ok(());
                 *flow = ControlFlow::Exit;
             }
             Err(e) => {
+                let _ = runner.snapshot(&browser);
                 let _ = writeln!(runner.log, "FAIL {:?}: {e}", runner.stage);
+                ended = true;
                 result = Err(e);
                 *flow = ControlFlow::Exit;
             }

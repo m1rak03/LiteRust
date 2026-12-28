@@ -79,7 +79,7 @@ async function run() {
         try { [exit] = await once(child, 'close'); } finally { clearTimeout(timer); }
         const file = path.join(root, 'results.log');
         const log = fs.existsSync(file) ? fs.readFileSync(file,'utf8') : 'No native report';
-        assert.equal(exit, 0, log + '\n' + stderr);
+        assert.equal(exit, 0, 'Phase: ' + phase + '; owned HTTP routes: ' + JSON.stringify(host.hits) + '\n' + log + '\n' + stderr);
         assert.ok(log.includes('PASS: ' + phase + ' verified'), log);
         const expected = {branch:['a','b','redirect','c','d'], clear:['a','slow','d'], off:['a','slow','d'],
           overlap:['a','slow','c','d'], hash:['a','b','c']}[phase];
