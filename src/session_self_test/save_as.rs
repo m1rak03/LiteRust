@@ -1,6 +1,8 @@
 //! Readiness probe for the Windows native Save As fixture. No browser writes or retries.
 use std::io;
 
+const BODY_END: &str = "LiteRust-split-body-end-01";
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Probe {
     Ready,
@@ -22,8 +24,13 @@ pub(super) fn probe(
     }
     // A successful ShowSaveAsUI with the dialog suppressed starts the download.
     // It does not promise a readable, complete file when the callback runs.
+    // "First" occurs in the title before any body bytes. Require the last
+    // synthetic body marker too, independent of WebView2's HTML serialization.
     match read() {
-        Ok(html) if html.contains("First") => Probe::Ready,
+        Ok(html) if html.contains("First") && html.contains(BODY_END) => Probe::Ready,
+        Ok(html) if html.contains("First") => {
+            Probe::Waiting("Save As HTML body marker not received")
+        }
         Ok(html) if html.is_empty() => Probe::Waiting("Save As HTML file is empty"),
         Ok(_) => Probe::Waiting("Save As HTML does not contain the expected fixture text"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -44,6 +51,26 @@ pub(super) fn probe(
 mod tests {
     use super::*;
 
+    const FIRST_PAGE: &str = include_str!("../../tools/split-first.fixture.html");
+
+    #[test]
+    fn save_as_does_not_advance_on_title_or_partial_body() {
+        let check = |html: &str| probe(Some((true, false)), false, || Ok(html.into()));
+        let marker_end = FIRST_PAGE.find(BODY_END).unwrap() + BODY_END.len();
+        for prefix in 0..marker_end {
+            assert!(
+                matches!(check(&FIRST_PAGE[..prefix]), Probe::Waiting(_)),
+                "read {prefix} bytes"
+            );
+        }
+        assert_eq!(
+            check("<title>First</title>"),
+            Probe::Waiting("Save As HTML body marker not received")
+        );
+        assert_eq!(check(FIRST_PAGE), Probe::Ready);
+        assert!(matches!(check(BODY_END), Probe::Waiting(_)));
+    }
+
     #[test]
     fn save_as_waits_for_actual_fixture_html_after_ui_success() {
         let check = |read| probe(Some((true, false)), false, || read);
@@ -59,7 +86,7 @@ mod tests {
             check(Ok("<title>Second</title>".into())),
             Probe::Waiting("Save As HTML does not contain the expected fixture text")
         );
-        assert_eq!(check(Ok("<main>First</main>".into())), Probe::Ready);
+        assert_eq!(check(Ok(FIRST_PAGE.into())), Probe::Ready);
     }
 
     #[test]

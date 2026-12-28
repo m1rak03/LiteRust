@@ -345,7 +345,8 @@
       const ack=success=>finishSave(request,success);
       try{
         const result=onSave(snapshot,ack);
-        if(result&&typeof result.then==='function')Promise.resolve(result).catch(()=>ack(false));
+        if(result===false)ack(false); // Host declined dispatch; no native reply will follow.
+        else if(result&&typeof result.then==='function')Promise.resolve(result).catch(()=>ack(false));
       }catch{ack(false)}
     }
     function download(name,mime,data){

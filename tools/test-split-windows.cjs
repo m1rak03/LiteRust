@@ -9,13 +9,14 @@ const { once } = require('node:events');
 async function run() {
   const executable = fs.realpathSync(process.argv[2]);
   const temp = fs.realpathSync(process.env.LITERUST_TEST_TEMP || os.tmpdir());
+  const firstPage = fs.readFileSync(path.join(__dirname, 'split-first.fixture.html'));
   const root = fs.mkdtempSync(path.join(temp, 'literust-split-'));
   const server = http.createServer((request, response) => {
     const pages = { '/one': 'First', '/two': 'Second', '/three': 'Changed' };
     const title = pages[request.url];
     if (!title) { response.writeHead(404).end(); return; }
     response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
-    response.end('<!doctype html><title>'+title+'</title><main style="height:5000px">'+title+'</main>');
+    response.end(request.url === '/one' ? firstPage : '<!doctype html><title>'+title+'</title><main style="height:5000px">'+title+'</main>');
   });
   try {
     server.listen(0, '127.0.0.1');

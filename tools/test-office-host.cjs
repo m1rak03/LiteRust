@@ -67,6 +67,25 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict'),fs=
  await p.locator('#office-pdf').click();const latest=await last();
  assert.equal(latest.action,'office_output');assert.equal(latest.preview_request,current.request);assert.deepEqual(latest.expected,nextRevision);
  console.log('PASS: 6 superseded preview replies, 0 stale insertions / visible previews / enabled outputs; current draft still prepares and outputs');
+ // A document PDF request is still outstanding. The sheet remains editable,
+ // but the shared host cannot accept another native save until the reply arrives.
+ await p.locator('#office-sheets').click();
+ const sheetSave=p.locator('#office-sheet-host [data-action=save-file]');
+ const sheetSaves=()=>p.evaluate(()=>sent.filter(x=>x.action==='office_sheet_save'));
+ await p.locator('#office-sheet-host [data-action=edit]').fill('Строка для сохранения');
+ await sheetSave.click();
+ assert.equal((await sheetSaves()).length,0,'busy host must not dispatch a second operation');
+ await p.evaluate(({latest,nextRevision})=>host.reply({request:latest.request,ok:false,revision:nextRevision}),{latest,nextRevision});
+ assert.equal((await last()).sheet_dirty,true);
+ assert(await sheetSave.isEnabled(),'sheet save must be retryable after an undispatched request');
+ assert.equal(await p.locator('#office-sheet-host [data-cell=A1]').innerText(),'Строка для сохранения');
+ await sheetSave.click();
+ const [retry]=await sheetSaves();assert.equal((await sheetSaves()).length,1);assert.deepEqual(retry.expected,nextRevision);
+ assert.deepEqual(retry.sheet.rows[0][0],{kind:'text',value:'Строка для сохранения'});
+ assert(await sheetSave.isDisabled(),'a dispatched save still requires a native reply');
+ await p.evaluate(({retry,nextRevision})=>host.reply({request:retry.request,ok:true,revision:nextRevision}),{retry,nextRevision});
+ assert.equal((await last()).sheet_dirty,false);assert(await sheetSave.isEnabled());
+ console.log('PASS sheet save refused while PDF pending: no IPC, draft retained, retry dispatched once and acknowledged');
  assert.deepEqual(errors,[]);
  console.log('PASS: bound load, save acknowledgement, preview revision and stale output guard');
  }finally{await b.close()}
