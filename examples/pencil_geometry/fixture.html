@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>LiteRust owned geometry probe (not a browser feature)</title>
+<body>
+<script>
+'use strict';
+document.body.style.cssText='margin:0;height:1100px';
+const box=(parent,tag,css)=>{const e=document.createElement(tag);e.style.cssText=css;parent.append(e);return e};
+const host=box(document.body,'div','position:absolute;left:120px;top:180px;width:300px;height:150px');
+const root=host.attachShadow({mode:'closed'});
+const outer=box(root,'div','position:relative;overflow:auto;scrollbar-width:none;width:300px;height:150px');
+const track=box(outer,'div','position:relative;width:300px;height:500px');
+const ih=box(track,'div','position:absolute;left:40px;top:60px;width:220px;height:100px');
+const ir=ih.attachShadow({mode:'closed'});
+const inner=box(ir,'div','position:relative;overflow:auto;scrollbar-width:none;width:220px;height:100px');
+const it=box(inner,'div','position:relative;width:220px;height:400px');
+box(it,'div','position:absolute;left:20px;top:35px;width:100px;height:40px;background:#d44');
+let cover=null;
+globalThis.ownedGeometryStep=async action=>{
+  switch(action){
+    case 'initial':break;
+    case 'top':window.scrollTo(0,50);break;
+    case 'outer':outer.scrollTop=35;break;
+    case 'inner':inner.scrollTop=45;break;
+    case 'hidden':inner.scrollTop=80;break;
+    case 'reset':window.scrollTo(0,0);outer.scrollTop=0;inner.scrollTop=0;break;
+    case 'covered':cover=box(document.body,'div','position:absolute;left:180px;top:275px;width:100px;height:40px;background:#fff;pointer-events:none;z-index:99');break;
+    default:throw new Error('Unexpected owned fixture action');
+  }
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  return {scroll:[window.scrollY,outer.scrollTop,inner.scrollTop],closed:[host.shadowRoot===null,ih.shadowRoot===null],
+          viewport:[innerWidth,innerHeight],dpr:devicePixelRatio,cover:cover!==null};
+};
+requestAnimationFrame(()=>requestAnimationFrame(()=>window.ipc.postMessage('geometry-ready-v1')));
+</script>
+</body>

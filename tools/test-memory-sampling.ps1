@@ -16,6 +16,8 @@ function Get-Process {
     [CmdletBinding()]param([int]$Id)
     $born = @{100=10; 101=15; 104=5; 105=12; 200=3}[$Id]
     $bytes = @{100=1MB; 101=2MB; 104=16MB; 105=32MB; 200=4MB}[$Id]
+    if ($case -eq 'wide' -and $Id -eq 101) { $bytes=1431.75MB }
+    if ($case -eq 'zero') { $bytes=0 }
     if ($Id -eq 101) {
         if ($case -eq 'exited' -and $ErrorActionPreference -eq 'SilentlyContinue') { return }
         if ($case -eq 'exited') { throw 'Synthetic renderer exited between inventory and read' }
@@ -186,17 +188,46 @@ public static class LiteRustBenchmarkWindow {
         $env:LOCALAPPDATA = $local
         New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
         [IO.File]::WriteAllText($fixture.oldLog,'do not read or remove existing profile')
-        foreach ($case in @('complete','exited','reused')) {
-            & (Join-Path $PSScriptRoot 'benchmark-release-windows.ps1') -OldExe old-fixture -NewExe new-fixture -OutputPath $csv | Out-Null
+        foreach ($case in @('complete','exited','reused','wide','zero')) {
+            $previousCulture=[Globalization.CultureInfo]::CurrentCulture
+            try {
+                if ($case -eq 'wide') { [Globalization.CultureInfo]::CurrentCulture='ru-RU' }
+                $requestedCulture=[Globalization.CultureInfo]::CurrentCulture.Name
+                $output=@(& (Join-Path $PSScriptRoot 'benchmark-release-windows.ps1') -OldExe old-fixture -NewExe new-fixture -OutputPath $csv)
+                if ([Globalization.CultureInfo]::CurrentCulture.Name -ne $requestedCulture) { $failures += "$case : caller culture changed" }
+            } finally { [Globalization.CultureInfo]::CurrentCulture=$previousCulture }
             $rows = @(Import-Csv -LiteralPath $csv)
             if ($rows.Count -ne 18) { $failures += "$case : release benchmark missing rows" }
-            foreach ($row in $rows) {
-                if ($case -eq 'complete') {
-                    if ($row.PrivateMiB -ne '3' -or $row.SumWorkingSetMiB -ne '6') {
+            $schema='Version,Scenario,Repeat,Sample,StartupReadyMs,FourTabCommandsMs,PrivateMiB,SumWorkingSetMiB,Processes'
+            if ($rows.Count -gt 0 -and ($rows[0].PSObject.Properties.Name -join ',') -cne $schema) {
+                $failures += "$case : release CSV column contract changed"
+            }
+            # No terminal-width-sensitive formatting or fabricated zero for incomplete reads.
+            $logRows=@($output | Where-Object { $_ -is [string] -and $_.StartsWith('Benchmark row: ') } |
+                ForEach-Object { ConvertFrom-Json -InputObject $_.Substring('Benchmark row: '.Length) })
+            if ($logRows.Count -ne 18) { $failures += "$case : missing 18 full console rows" }
+            $expected=@{complete=@(3,6); wide=@(1432.75,2865.5); zero=@(0,0)}[$case]
+            for ($i=0;$i -lt $rows.Count;$i++) {
+                $row=$rows[$i]
+                if ($null -ne $expected) {
+                    if ($row.PrivateMiB -eq '' -or $row.SumWorkingSetMiB -eq '' -or
+                        [double]$row.PrivateMiB -ne $expected[0] -or [double]$row.SumWorkingSetMiB -ne $expected[1]) {
                         $failures += "$case : wrong release totals"; break
                     }
                 } elseif ($row.PrivateMiB -ne '' -or $row.SumWorkingSetMiB -ne '') {
-                    $failures += "$case : release CSV reported partial totals: $($row.PrivateMiB)/$($row.SumWorkingSetMiB)"; break
+                    $failures += "$case : release CSV reported partial totals"; break
+                }
+                if ($i -ge $logRows.Count) { continue }
+                $line=$logRows[$i]
+                if (($line.PSObject.Properties.Name -join ',') -cne ($row.PSObject.Properties.Name -join ',')) {
+                    $failures += "$case : console row schema diverged from CSV"; break
+                }
+                foreach ($field in $row.PSObject.Properties.Name) {
+                    if ($row.$field -ceq '') {
+                        if ($null -ne $line.$field) { $failures += "$case : missing $field should be JSON null" }
+                    } elseif ($null -eq $line.$field -or [string]$line.$field -cne $row.$field) {
+                        $failures += "$case : console row $i field $field differs from CSV"
+                    }
                 }
             }
         }
@@ -277,7 +308,7 @@ public static class LiteRustBenchmarkWindow {
     }
     if ($failures) { throw ($failures -join " | ") }
     Write-Output 'PASS: isolated profiles, stable unique owned native window, transient .NET mismatch, bounded foreground and child focus, native input count, per-command dispatch and document readiness'
-    Write-Output 'PASS: 3 synthetic process inventories in both manual and release CSV paths; ancestry, PID identity, missing vs measured zero and independent controls'
+    Write-Output 'PASS: 3 manual and 5 release synthetic process inventories; console/CSV parity for all 18 rows, full multi-digit totals, null vs measured zero, ancestry and PID identity'
 } finally {
     if (Test-Path -LiteralPath $csv) { Remove-Item -LiteralPath $csv }
 }

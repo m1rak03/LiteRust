@@ -137,6 +137,16 @@ class Desktop:
     def under(self, hwnd):
         return hwnd and (hwnd == self.parent or self.u.IsChild(self.parent,hwnd))
 
+    def capture_scope(self, state):
+        # Failed sample only. These relation checks never admit input.
+        if state.capture == state.focus:
+            return 'bound-focus' if state.capture == self.focus else 'sampled-focus'
+        if state.capture == self.parent:
+            return 'page-parent'
+        if self.u.IsChild(self.parent, state.capture):
+            return 'page-descendant'
+        return 'outside-page'
+
     def guard(self):
         u, root, parent = self.u,self.root,self.parent
         check(self.proc.poll() is None and self.owned(root) and self.owned(parent)
@@ -149,7 +159,8 @@ class Desktop:
         check(state.active == root, 'Page guard refused: active-window-mismatch')
         check(self.under(state.focus), 'Page guard refused: focus-outside' if state.focus
               else 'Page guard refused: focus-missing')
-        check(not state.capture, 'Page guard refused: capture-active')
+        if state.capture:
+            raise RuntimeError('Page guard refused: capture-active/' + self.capture_scope(state))
         check(not state.menu, 'Page guard refused: menu-active')
         check(not state.move, 'Page guard refused: move-active')
         check(not (state.flags & 0x1e), 'Page guard refused: gui-mode-active')

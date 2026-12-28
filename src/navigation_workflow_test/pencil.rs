@@ -305,15 +305,33 @@ impl State {
                     return Err("Done did not destroy child before Review".into());
                 }
                 blank(path)?;
-                if self.announced == 3 {
-                    self.announced = 4;
-                    writeln!(log, "PENCIL_REVIEW")?;
+                let p = b.pages.get(&b.active_id()).ok_or("missing fixture page")?;
+                if self.announced < 5 {
+                    // A fresh trusted click is required BEFORE any page key.
+                    // The exact owner and destroyed child are checked above on
+                    // every evaluation tick; no input originates in this read.
+                    let script="(()=>{const b=document.querySelector('#target');if(!b||b.dataset.digits!==undefined)return 'invalid';if(b.dataset.click===undefined)return 'empty';return b.dataset.click==='yes'?'clicked':'invalid'})()";
+                    let Some(witness) = io.evaluate(&p.view, script)? else {
+                        return Ok(false);
+                    };
+                    match (self.announced, witness.as_str()) {
+                        (3, Some("empty")) => {
+                            self.announced = 4;
+                            writeln!(log, "PENCIL_REVIEW")?;
+                        }
+                        (4, Some("empty")) => return Ok(false),
+                        (4, Some("clicked")) => {
+                            self.announced = 5;
+                            writeln!(log, "PENCIL_CLICK")?;
+                        }
+                        _ => return Err("unexpected review click witness".into()),
+                    }
                     log.flush()?;
+                    return Ok(false);
                 }
                 if !received(path, "pencil-review.receipt")? {
                     return Ok(false);
                 }
-                let p = b.pages.get(&b.active_id()).ok_or("missing fixture page")?;
                 // Read only an exact, trusted-input witness in the synthetic HTML.
                 let script="document.querySelector('#target')?.dataset.click==='yes' && document.querySelector('#target')?.dataset.digits==='8264'";
                 Ok(io.evaluate(&p.view, script)? == Some(Value::Bool(true)))

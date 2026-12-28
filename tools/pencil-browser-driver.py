@@ -60,6 +60,13 @@ class BrowserDesktop(draw.PencilDesktop):
         self.guard()
     def under(self,hwnd):
         return super().under(hwnd) or bool(hwnd and (hwnd==self.toolbar or self.u.IsChild(self.toolbar,hwnd)))
+    def capture_scope(self,state):
+        scope=super().capture_scope(state)
+        if scope=='outside-page':
+            if state.capture==self.toolbar:return 'toolbar-parent'
+            if self.u.IsChild(self.toolbar,state.capture):return 'toolbar-descendant'
+            return 'outside-page-toolbar'
+        return scope
     def guard(self):
         focus=super().guard()
         u=self.u
@@ -129,9 +136,21 @@ def wait_page_baseline(desktop,deadline):
 class Reports:
     def __init__(self,root,proc):
         self.path=Path(root)/'workflow.log';self.proc=proc;self.index=0;self.readiness='not-reported'
-    def step(self,pattern,timeout=30):
+    def quiet(self):
+        # Review awaits an owned input; a premature/repeated phase is a
+        # protocol failure. Nothing is consumed by this read-only check.
+        try:
+            lines=self.path.read_text(encoding='utf-8').splitlines(keepends=True)
+        except FileNotFoundError:
+            check(self.index==0,'Review protocol log missing')
+            return
+        check(len(lines)>=self.index and not any(
+            line.startswith(('PENCIL_', 'PASS ', 'FAIL ', 'pencil-fail:'))
+            for line in lines[self.index:]),'Unexpected native pencil phase during review')
+    def step(self,pattern,timeout=30,guard=None):
         end=time.monotonic()+timeout
         while time.monotonic()<end:
+            if guard is not None:guard()
             if self.path.exists():
                 # The native log can be observed mid-write: process complete
                 # newline-terminated records only, without replaying any input.
@@ -160,10 +179,14 @@ class Reports:
                         continue
                     if line.startswith('FAIL '):raise RuntimeError('Native browser fixture failed; readiness='+self.readiness+' (raw record omitted)')
                     m=re.fullmatch(pattern,line,re.ASCII)
-                    if m:return m.groups()
+                    if m:
+                        if guard is not None:
+                            guard()
+                            check(time.monotonic()<end,'Guarded review acknowledgement deadline')
+                        return m.groups()
                     if line.startswith('PENCIL_') or line.startswith('PASS '):raise RuntimeError('Unexpected native pencil phase; readiness='+self.readiness)
             check(self.proc.poll() is None,'Native browser terminated before expected phase; readiness='+self.readiness)
-            time.sleep(.025)
+            time.sleep(.025 if guard is None else min(.025,max(0,end-time.monotonic())))
         raise RuntimeError('Native browser fixture deadline: '+pattern+'; readiness='+self.readiness)
 
 
@@ -219,6 +242,31 @@ def server_for(nonce):
     return s,t,hits
 
 
+def review_input(d,report,point):
+    # The original click is balanced, but SendInput's success does NOT mean
+    # the page has consumed its button-up/click. Wait for the trusted owned
+    # document witness BEFORE the first key, under the unchanged strict gate.
+    stage='before-click'
+    try:
+        report.quiet()
+        stage='click'
+        d.click_at(point,'page')
+        stage='bind-focus'
+        d.focus=d.guard()
+        check(d.focus==d.parent or d.u.IsChild(d.parent,d.focus),'Page focus not restored after native click')
+        stage='click-ack'
+        report.step(r'PENCIL_CLICK',3,guard=d.guard)
+        report.quiet()
+        for ordinal,vk in enumerate(base.digits('8264'),1):
+            stage=f'digit-{ordinal}'
+            report.quiet()
+            d.number(vk)
+        report.quiet()
+    except Exception:
+        print('Pencil review input stopped: '+stage,file=sys.stderr)
+        raise
+
+
 def drive(exe,action):
     check(base.hosted(os.environ,sys.platform),'Requires disposable GitHub-hosted Windows')
     check(exe==Path('target/release/literust-browser.exe').resolve(strict=True),'Only built checkout browser may run')
@@ -272,10 +320,7 @@ def drive(exe,action):
                         d.canvas=None;d.focus=None
                         for p in (a1,a2):d.settle('original page restored',p,'page',lambda v:v==draw.BLUE)
                         # Real page input at previous ink pixel, not CDP coordinates.
-                        d.click_at(a1,'page')
-                        d.focus=d.guard()
-                        check(d.focus==d.parent or d.u.IsChild(d.parent,d.focus),'Page focus not restored after native click')
-                        for vk in base.digits('8264'):d.number(vk)
+                        review_input(d,report,a1)
                         receipt(root,'review')
                     report.step(r'PASS pencil',40)
                     check(proc.wait(timeout=5)==0,'Native browser fixture failed after report')

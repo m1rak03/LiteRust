@@ -114,6 +114,91 @@ class Transport(unittest.TestCase):
             self.assertEqual(elapsed[0],expected)
         desktop.send.assert_not_called()
 
+    def test_review_click_ack_precedes_any_digit_and_surplus_ack_fails(self):
+        for records in ('PENCIL_CLICK\n', 'PENCIL_CLICK\nPENCIL_CLICK\n'):
+            with self.subTest(records=records), tempfile.TemporaryDirectory() as root:
+                p=Path(root)/'workflow.log';p.write_text('')
+                report=driver.Reports(root,Live())
+                d=Mock();d.parent=12;d.guard.return_value=12
+                elapsed=[0.]
+                def pause(s):
+                    d.number.assert_not_called()
+                    p.write_text(records);elapsed[0]+=s
+                with (patch.object(driver.time,'monotonic',side_effect=lambda:elapsed[0]),
+                      patch.object(driver.time,'sleep',side_effect=pause),
+                      redirect_stderr(StringIO())):
+                    if records.count('PENCIL_CLICK')==1:
+                        driver.review_input(d,report,(92,112))
+                        self.assertEqual([c.args[0] for c in d.number.call_args_list],list(b'8264'))
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,'Unexpected.*phase'):driver.review_input(d,report,(92,112))
+                        d.number.assert_not_called()
+                d.click_at.assert_called_once_with((92,112),'page')
+
+    def test_review_refuses_stale_ack_and_guard_loss_without_further_input(self):
+        for scenario in ('stale','capture','focus','owner','wrong-page','final-guard','timeout','digit','duplicate','log-lost'):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
+                p=Path(root)/'workflow.log'
+                p.write_text('PENCIL_CLICK\n' if scenario=='stale' else '')
+                report=driver.Reports(root,Live());d=Mock();d.parent=12;d.guard.return_value=12
+                if scenario=='capture':
+                    d.guard.side_effect=[12,RuntimeError('capture-active/bound-focus')]
+                if scenario=='focus':
+                    d.guard.side_effect=[12,RuntimeError('Native keyboard focus changed')]
+                if scenario=='owner':
+                    d.guard.side_effect=[12,RuntimeError('Lost exact visible foreground owner')]
+                if scenario=='wrong-page':
+                    d.guard.return_value=13;d.u.IsChild.return_value=False
+                if scenario=='final-guard':
+                    d.guard.side_effect=[12,12,12,RuntimeError('capture-active/bound-focus')]
+                if scenario=='digit':
+                    d.number.side_effect=[None,RuntimeError('capture-active/bound-focus')]
+                if scenario=='duplicate':
+                    d.number.side_effect=lambda vk:p.write_text('PENCIL_CLICK\nPENCIL_CLICK\n')
+                if scenario=='log-lost':d.number.side_effect=lambda vk:p.unlink(missing_ok=True)
+                elapsed=[0.]
+                def pause(s):
+                    if scenario in ('digit','duplicate','log-lost','final-guard'):p.write_text('PENCIL_CLICK\n')
+                    elapsed[0]+=s
+                stderr=StringIO()
+                with (patch.object(driver.time,'monotonic',side_effect=lambda:elapsed[0]),
+                      patch.object(driver.time,'sleep',side_effect=pause),redirect_stderr(stderr)):
+                    with self.assertRaises(RuntimeError):driver.review_input(d,report,(92,112))
+                if scenario=='stale':d.click_at.assert_not_called()
+                else:d.click_at.assert_called_once()
+                if scenario=='digit':
+                    self.assertEqual([c.args[0] for c in d.number.call_args_list],list(b'82'))
+                    self.assertIn('digit-2',stderr.getvalue())
+                elif scenario in ('duplicate','log-lost'):self.assertEqual([c.args[0] for c in d.number.call_args_list],list(b'8'))
+                else:d.number.assert_not_called()
+                if scenario=='timeout':self.assertGreaterEqual(elapsed[0],3.)
+                elif scenario in ('stale','capture','focus','owner','wrong-page'):self.assertEqual(elapsed[0],0.)
+
+    def test_native_review_click_witness_requires_pristine_then_trusted_click(self):
+        root=Path(__file__).resolve().parents[1]
+        src=(root/'src/navigation_workflow_test/pencil.rs').read_text(encoding='utf-8')
+        review=src.split('            Step::Review => {',1)[1].split('            Step::Revoked => {',1)[0]
+        self.assertIn('dataset.digits!==undefined',review)
+        self.assertIn('dataset.click===undefined',review)
+        self.assertIn("dataset.click==='yes'",review)
+        self.assertIn('(3, Some("empty"))',review)
+        self.assertIn('(4, Some("clicked"))',review)
+        self.assertLess(review.index('"PENCIL_REVIEW"'),review.index('"PENCIL_CLICK"'))
+        self.assertLess(review.index('"PENCIL_CLICK"'),review.index('"pencil-review.receipt"'))
+        self.assertIn("dataset.digits==='8264'",review)
+        self.assertIn(b'e.isTrusted&&e.button===0&&e.detail>=1',driver.HTML)
+        self.assertIn(b"?'yes':'multiple'",driver.HTML)
+
+    def test_capture_scope_categories_do_not_include_window_ids(self):
+        d=object.__new__(driver.BrowserDesktop)
+        d.parent,d.toolbar,d.focus=200,300,201
+        d.u=Mock()
+        d.u.IsChild.side_effect=lambda parent,hwnd:(parent,hwnd) in ((200,201),(200,202),(300,301))
+        for hwnd,scope in ((201,'bound-focus'),(200,'page-parent'),(202,'page-descendant'),
+                           (300,'toolbar-parent'),(301,'toolbar-descendant'),(4567,'outside-page-toolbar')):
+            state=driver.base.Gui(focus=201,capture=hwnd)
+            self.assertEqual(d.capture_scope(state),scope)
+
     def test_actual_title_contract_is_shared_with_native_begin(self):
         import re
         here=Path(__file__).resolve().parent

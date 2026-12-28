@@ -144,7 +144,10 @@ class DriverContract(unittest.TestCase):
             ({'active': 999, 'capture': 11}, 'active-window-mismatch'),
             ({'focus': 0}, 'focus-missing'),
             ({'focus': 999}, 'focus-outside'),
-            ({'capture': 11, 'menu': 12}, 'capture-active'),
+            ({'capture': 11, 'menu': 12}, 'capture-active/outside-page'),
+            ({'capture': 201}, 'capture-active/bound-focus'),
+            ({'capture': 200}, 'capture-active/page-parent'),
+            ({'capture': 202}, 'capture-active/page-descendant'),
             ({'menu': 12, 'move': 13}, 'menu-active'),
             ({'move': 13}, 'move-active'),
         ] + [({'flags': bit}, 'gui-mode-active') for bit in (2, 4, 8, 16)]
@@ -164,7 +167,7 @@ class DriverContract(unittest.TestCase):
                     d.u.GetForegroundWindow.return_value = d.root
                     d.u.IsWindowVisible.return_value = True
                     d.u.IsIconic.return_value = False
-                    d.u.IsChild.side_effect = lambda parent, h: (parent, h) == (200, 201)
+                    d.u.IsChild.side_effect = lambda parent, h: parent == 200 and h in (201, 202)
                     d.u.GetAsyncKeyState.return_value = 0
                     d.u.SendInput.return_value = 2
                     def read_gui(thread, out):

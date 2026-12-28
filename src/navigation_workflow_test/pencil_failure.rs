@@ -22,7 +22,8 @@ pub(super) fn cause(message: &str) -> Option<&'static str> {
         "unexpected stroke count" => "path-count-unexpected",
         "Unexpected trusted command before native Draw"
         | "unexpected trusted pencil command order" => "command-order",
-        "missing reload ack witness"
+        "unexpected review click witness"
+        | "missing reload ack witness"
         | "unexpected reload pencil acknowledgments"
         | "missing fixture ack witness"
         | "missing successful actual Begin/Undo/Done/final toolbar acknowledgments" => "wrong-ack",
