@@ -45,8 +45,21 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   await p.setViewportSize({width:720,height:800});
   await p.locator('#office-clean-export').click();assert.equal((await last()).action,'office_clean_preview');assert.equal((await last()).open,true);
   assert(await p.locator('.lr-clean-export').isVisible());assert(await p.locator('[data-clean-export=export]').isDisabled());
-  await p.locator('[data-clean-kind~=email] input[type=checkbox]').first().check();await p.locator('[data-clean-export=apply]').click();
-  const cleaned=await p.locator('[data-clean-export=text]').inputValue();assert(!cleaned.includes('person@example.invalid'));assert(cleaned.includes('keep this sentence'));
+  const emailHint=clean.locator('[data-clean-kind~=email] input').first(), review=clean.locator('[data-clean-export=review]'),
+   save=clean.locator('[data-clean-export=export]'),status=clean.locator('[data-clean-export=status]'),text=clean.locator('textarea');
+  const initial='Synthetic sample\n\nContact person@example.invalid, keep this sentence.';
+  assert.equal(await text.inputValue(),initial);
+  await review.check();assert(await save.isEnabled());
+  // Marking a suggestion requests a change, but does not yet alter the visible copy.
+  await emailHint.check();
+  assert.equal(await review.isChecked(),false,'A newly marked suggestion must clear the previous review');
+  assert(await review.isDisabled());assert(await save.isDisabled());assert.equal(await text.inputValue(),initial);
+  assert.match(await status.innerText(),/redact checked/i);
+  await emailHint.uncheck();assert(await review.isEnabled());assert(!(await review.isChecked()));assert(await save.isDisabled());
+  await emailHint.check();await clean.locator('[data-clean-export=apply]').click();
+  const cleaned=await text.inputValue();assert.equal(cleaned,'Synthetic sample\n\nContact [REDACTED], keep this sentence.');
+  assert(await review.isEnabled());assert(!(await review.isChecked()));assert(await save.isDisabled());
+  assert.equal(await p.evaluate(()=>sent.filter(req=>req.action==='office_clean_export').length),0);
   assert((await p.locator('.office-editor__body').innerText()).includes('person@example.invalid'));
   await p.locator('[data-clean-export=review]').check();await p.locator('[data-clean-export=export]').click();
   const req=await last();assert.equal(req.action,'office_clean_export');assert.equal(req.text,cleaned);assert.deepEqual(req.expected,revision);

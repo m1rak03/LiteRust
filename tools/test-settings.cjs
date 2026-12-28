@@ -16,6 +16,11 @@ for (const locale of ['ru', 'en']) {
   const ui=await browser.newPage();
   try {
     await ui.setContent(fixture('security_controls', locale));
+    await ui.evaluate(() => window.browserUpdate({...state, settings_tab:true, private_mode:true}));
+    assert.equal(await ui.locator('[data-menu=google-passwords-menu] small').innerText(),locale==='en'?'Official site in a LiteRust tab':'Официальный сайт во вкладке LiteRust');
+    assert.equal(await ui.locator('[data-menu=import-bookmarks] small').innerText(),locale==='en'?'Bookmark import is unavailable in private windows.':'Импорт закладок недоступен в приватном окне.');
+    assert.equal(await ui.locator('[data-menu=export-bookmarks] small').innerText(),locale==='en'?'Bookmark export is unavailable in private windows.':'Экспорт закладок недоступен в приватном окне.');
+    await ui.evaluate(() => window.browserUpdate({...state, private_mode:false}));
     for (const zoom of [120, 133, 125]) {
       await ui.evaluate(zoom=>{
         window.sent=[];window.ipc={postMessage:m=>sent.push(JSON.parse(m))};

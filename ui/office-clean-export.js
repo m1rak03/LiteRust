@@ -216,15 +216,17 @@
     const marker=t('[СКРЫТО]','[REDACTED]');
     function setStatus(s){if(live)status.textContent=s;}
     function confirmReset(){return d.defaultView.confirm(t('Вернуть исходный текст и отменить текущие правки копии?','Replace the edited copy with the original text?'));}
+    const hasChecked=()=>unchecked.some(box=>box.checked);
     function state(){
       if(!live)return;
       for(const c of controls)c.disabled=pending;
       for(const c of [...unchecked,...selectors])c.disabled=pending||stale;
       refreshButton.disabled=pending||!valid;
-      apply.disabled=pending||stale||!valid||!unchecked.some(c=>c.checked);
+      const marked=hasChecked();
+      apply.disabled=pending||stale||!valid||!marked;
       manual.disabled=pending||!valid;
-      review.disabled=pending||stale||!valid;
-      exportBtn.disabled=pending||stale||!valid||!review.checked||reviewedText!==output.value;
+      review.disabled=pending||stale||!valid||marked;
+      exportBtn.disabled=review.disabled||!review.checked||reviewedText!==output.value;
       reset.disabled=pending;cancel.disabled=pending;
     }
     function updateCount(){
@@ -245,7 +247,12 @@
           // local text preview. No raw sensitive value in status/labels.
           const label=el('label',row),box=el('input',label);box.type='checkbox';unchecked.push(box);
           el('span',label,range.kinds.map(k=>categories[k]).join(' / ')+' · '+t('стр. ','line ')+rowNumber+' · '+(range.end-range.start)+' '+t('симв.','chars'));
-          box.onchange=state;
+          box.onchange=()=>{
+            review.checked=false;reviewedText=null;
+            setStatus(hasChecked()?t('Отмеченный текст пока виден. Нажмите «Скрыть отмеченные» или снимите отметки.','Marked text is still visible. Choose “Redact checked” or uncheck the suggestions.'):
+              t('Проверьте текущий текст перед сохранением.','Review the current text before saving.'));
+            state();
+          };
           const select=el('button',row,t('Выделить','Select'));select.type='button';selectors.push(select);select.onclick=()=>{
             if(!live||pending||stale)return;output.focus();output.setSelectionRange(range.start,range.end);
           };
@@ -272,7 +279,7 @@
       updateCount();state();
     }
     async function save(){
-      if(!live||pending||!valid||stale||!review.checked)return;
+      if(!live||pending||!valid||stale||hasChecked()||!review.checked)return;
       if(output.value!==suggestedText||output.value!==reviewedText){changed();return;}
       let snapshot;try{snapshot=validText(output.value);}catch{changed();return;}
       pending=true;state();setStatus(t('Ожидание сохранения локальной копии…','Waiting for local copy to save…'));

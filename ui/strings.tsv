@@ -64,7 +64,7 @@
 Внешний браузер	External browser
 Если Google запрещает вход во встроенном движке, используйте внешний браузер. Его сессия не переносится в LiteRust и не использует VPN LiteRust.	If Google blocks sign-in in WebView2, open the page in your external browser. That browser keeps its own session and connection.
 Пароли и закладки	Passwords and bookmarks
-Официальный сайт во внешнем браузере	Official site in your external browser
+Официальный сайт во вкладке LiteRust	Official site in a LiteRust tab
 Импорт закладок	Import bookmarks
 Из HTML-файла другого браузера	From an HTML file exported by another browser
 Экспорт закладок	Export bookmarks
