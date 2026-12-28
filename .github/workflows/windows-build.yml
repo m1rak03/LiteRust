@@ -80,7 +80,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Queue fixture trusted Chromium input preflight failed' }
           $exe = (Resolve-Path target/release/literust-browser.exe).Path
           $failed = @()
-          foreach ($phase in @('work','goal','smart','checkpoint','evidence','decision','live')) {
+          foreach ($phase in @('work','goal','smart','checkpoint','checkpoint-copy','evidence','decision','live')) {
             node tools/test-nav-workflows-windows.cjs $exe $phase
             if ($LASTEXITCODE -ne 0) { $failed += $phase }
           }

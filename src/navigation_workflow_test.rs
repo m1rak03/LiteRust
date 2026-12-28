@@ -285,7 +285,7 @@ pub(super) fn run() -> Result<()> {
         .open(root.join("workflow.log"))?;
     let plan = plan(&phase, &title, &url);
     if phase == "context-copy" {
-        super::checkpoint_copy_host::enable_owned_fixture();
+        super::checkpoint_copy_host::enable_owned_fixture_diagnostics();
     }
     super::run_browser(Some(Driver {
         phase,

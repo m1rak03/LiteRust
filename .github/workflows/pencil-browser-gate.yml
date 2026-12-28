@@ -10,6 +10,8 @@ on:
       - 'src/navigation_workflow_test/pencil.rs'
       - 'src/navigation_workflow_test/pencil_failure.rs'
       - 'tests/pencil_fixture_failure.rs'
+      - 'tests/pencil_adapter_state.rs'
+      - 'tests/pencil_merged_regression.rs'
       - 'src/navigation_workflow_test/pencil_title.rs'
       - 'tools/pencil-browser-fixture.html'
       - 'tools/pencil-readiness-categories.txt'
@@ -62,6 +64,12 @@ jobs:
           $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]' })
           if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }
           Copy-Item $loader[0].FullName target/release/WebView2Loader.dll
+          Copy-Item $loader[0].FullName target/release/deps/WebView2Loader.dll
+      - name: Release-mode negative authority and cleanup (no hosted permit)
+        shell: pwsh
+        run: |
+          cargo test --locked --release --test pencil_adapter_state --test pencil_merged_regression
+          if ($LASTEXITCODE -ne 0) { throw 'Release-mode pencil authority or cleanup gate failed' }
       - name: Exact native Browser drawing and explicit Save and Dismiss
         shell: pwsh
         run: |

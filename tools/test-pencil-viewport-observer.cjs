@@ -5,7 +5,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http');
 const {once}=require('node:events'),{chromium}=require('playwright');
 const script=fs.readFileSync('ui/pencil-viewport-observer.js','utf8');
-const body='<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><style>body{margin:0;height:2200px} #nested{width:200px;height:85px;overflow:auto}</style><div id="nested"><div style="height:400px">Synthetic fixture</div></div><div id="shadow"></div>';
+const body='<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><style>body{margin:0;height:2200px} #nested{width:200px;height:85px;overflow:auto}</style><div id="nested"><div style="height:400px">Synthetic fixture</div></div><div id="shadow"></div><div id="later-shadow"></div>';
 (async()=>{
  const route='/owned-viewport',hits=[],server=http.createServer((req,res)=>{
   if(req.method!=='GET'||req.url!==route||req.headers.host!=='127.0.0.1:'+server.address().port){hits.push('foreign');res.writeHead(404).end();return;}
@@ -62,6 +62,29 @@ const body='<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
    assert.deepEqual(own[0],{name:a.name,payload:'1',executionContextId:a.executionContextId});
    return s;
  };
+ // The stored page model is text/viewport-relative, not a semantic anchor.
+ // If a visible synthetic point moves while the exact sampled tuple stays
+ // unchanged and there is no revocation event, native positive tests may NOT
+ // justify enabling the live product gate.
+ const shadowWitness=async (a,which,offset)=>{
+   const before=await a.sample();
+   const moved=await p.evaluate(([key,n])=>{
+     const el=window[key],child=el.firstElementChild;
+     const old=child.getBoundingClientRect().top;
+     el.scrollTop=n;
+     return {old,now:child.getBoundingClientRect().top,scroll:el.scrollTop};
+   },[which,offset]);
+   assert.equal(moved.scroll,offset);assert.equal(moved.old-moved.now,offset);
+   const after=await a.sample();
+   const gap=after.epoch===0&&events.filter(e=>e.name===a.name).length===0;
+   if(gap){
+     assert.deepEqual(after,before,'Exact viewport proof remains unchanged while closed-shadow content moves');
+     const gate=fs.readFileSync('src/pencil_host.rs','utf8');
+     assert.match(gate,/pub const PRODUCT_ADMISSION_READY:\s*bool\s*=\s*false\s*;/,
+       'Observed live viewport authority gap: release admission must stay closed');
+   }
+   return gap;
+ };
  const markup=await p.evaluate(()=>document.documentElement.outerHTML);
  let a=await arm();
  await p.evaluate(()=>{window.scrollTo(0,120);window.scrollTo(0,0);}); // equal final position, one task
@@ -75,15 +98,25 @@ const body='<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
  a=await arm();
  // Exact controlled disclosure of a non-composed closed-shadow scroll. The
  // isolated document listener does not gain access to the closed subtree.
- await p.evaluate(()=>{const x=window.fixtureScroller;x.scrollTop=45;});
- assert.equal(await p.evaluate(()=>window.fixtureScroller.scrollTop),45);
- const shadow=await a.sample();
- shadowGap=shadow.epoch===0&&events.filter(e=>e.name===a.name).length===0;
- if(shadowGap)console.log('OBSERVED LIMITATION: closed shadow-root nested scroll absent from document observer; runtime must remain disabled');
+ shadowGap=await shadowWitness(a,'fixtureScroller',45);
+ if(shadowGap)console.log('OBSERVED LIMITATION: existing closed-shadow content moved; exact proof unchanged; runtime remains disabled');
  else console.log('Closed shadow-root fixture did revoke in this Chromium build; native general-case proof still required');
  await a.dispose();
+ // A one-time pre-admission subtree census would not cover a root created
+ // after admission. Same normal local fixture; no page observer modification.
+ a=await arm();
+ await p.evaluate(()=>{
+   const closed=document.getElementById('later-shadow').attachShadow({mode:'closed'});
+   const scroller=document.createElement('div');scroller.style.cssText='height:80px;width:140px;overflow:auto';
+   const inner=document.createElement('div');inner.style.height='400px';scroller.append(inner);closed.append(scroller);
+   window.fixtureLaterScroller=scroller;
+ });
+ const laterGap=await shadowWitness(a,'fixtureLaterScroller',35);
+ if(laterGap)console.log('OBSERVED LIMITATION: post-admission closed-shadow content moved; exact proof unchanged; runtime remains disabled');
+ else console.log('Post-admission closed shadow fixture revoked; native general-case proof still required');
+ await a.dispose();
  const before=events.length;
- await p.evaluate(()=>{window.scrollTo(0,160);document.getElementById('nested').scrollTop=50;window.fixtureScroller.scrollTop=60;});
+ await p.evaluate(()=>{window.scrollTo(0,160);document.getElementById('nested').scrollTop=50;window.fixtureScroller.scrollTop=60;window.fixtureLaterScroller.scrollTop=60;});
  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  assert.equal(events.length,before,'removed own listeners must not send late notices');
  assert.equal(await p.evaluate(()=>document.documentElement.outerHTML),markup);

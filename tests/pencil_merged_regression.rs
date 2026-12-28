@@ -2,7 +2,7 @@
 // native foreground sampling and product adapter are separate Windows gates.
 use literust_browser::{
     pencil_drawing::{Color, Point, Width},
-    pencil_host::{Call, Gate, Host, NativeSnapshot, Progress},
+    pencil_host::{Call, Error as HostError, Gate, Host, NativeSnapshot, Progress},
     pencil_profile::{PencilSlot, Scope},
     pencil_surface_ink::{Ink, Phase, Style},
     profile::ProfileLock,
@@ -165,7 +165,17 @@ fn done_hides_transient_child_model_then_only_fresh_explicit_save_persists() {
     assert!(f.0.join(MEMBER).exists());
     assert!(host.take_save_authorization(Some(&n), t).is_none());
     host.revoke();
-    let _cleanup = host.take_cleanup().unwrap();
+    let cleanup = host.take_cleanup().unwrap();
+    assert!(host.owner(Some(&n), t).is_none());
+    assert!(cleanup.native == n);
+    assert_eq!(cleanup.frame.as_deref(), Some("top"));
+    assert_eq!(cleanup.loader.as_deref(), Some("doc"));
+    assert_eq!(cleanup.context, Some(17));
+    // A successful Save only verifies committed bytes. It is NOT positive
+    // evidence for the actual original execution-world cleanup or new lease.
+    assert!(matches!(host.begin(&n, t), Err(HostError::Cleanup)));
+    assert!(host.acknowledge_cleanup(cleanup.epoch, false).is_err());
+    assert!(matches!(host.begin(&n, t), Err(HostError::Cleanup)));
     // Explicit future Open with a new document identity but exact reviewed
     // source/viewport. Never automatically reopen data on lease admission.
     let mut next = n.clone();

@@ -5,7 +5,7 @@ const { fixtureServer, phasesFor }=require('./test-nav-workflows-windows.cjs');
 (async()=>{
   assert.deepEqual(phasesFor('work'),['work','reopen']);
   assert.deepEqual(phasesFor('checkpoint-copy'),['context-copy']);
-  assert(!phasesFor('all').includes('context-copy'),'unverified dedicated phase must not alter existing release gate');
+  assert.equal(phasesFor('all').filter(p=>p==='context-copy').length,1,'verified release phase must run once on packaged executable');
   assert.throws(()=>phasesFor('reopen')); assert.throws(()=>phasesFor('other'));
   assert.deepEqual(phasesFor('decision'),['decision','decision-reopen']);
   assert.throws(()=>phasesFor('decision-reopen'));

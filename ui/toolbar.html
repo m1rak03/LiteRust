@@ -980,7 +980,7 @@ body.split-active{--page-start:172px}
   </div>
 </section>
 <dialog id="smart-close-dialog" aria-labelledby="smart-close-title" aria-describedby="smart-close-text">
-  <h3 id="smart-close-title"></h3><p id="smart-close-text"></p>
+  <h3 id="smart-close-title"></h3><div id="smart-close-text" role="group" aria-labelledby="smart-close-inventory-value"><span id="smart-close-inventory-value"></span></div>
   <div id="smart-close-actions"><button type="button" id="smart-close-keep" autofocus></button><button type="button" id="smart-close-confirm"></button></div>
 </dialog>
 <script>
@@ -1016,18 +1016,22 @@ const pencilToolbar=window.LiteRustPencilToolbar?.mount(document.getElementById(
 window.pencilToolbarAck=value=>pencilToolbar?.ack(value);
 
 const smartCloseDialog=document.getElementById('smart-close-dialog');
+const smartCloseInventory=document.getElementById('smart-close-inventory-value');
 const smartCloseKeep=document.getElementById('smart-close-keep');
 const smartCloseConfirm=document.getElementById('smart-close-confirm');
 let smartCloseTicket=null;
 window.smartCloseDismiss=()=>{
   smartCloseTicket=null;
   if(smartCloseDialog.open)smartCloseDialog.close();
+  smartCloseInventory.textContent='';
 };
 window.smartClosePrompt=prompt=>{
   window.smartCloseDismiss();
   if(!prompt||typeof prompt.window!=='string'||typeof prompt.serial!=='string')return;
   document.getElementById('smart-close-title').textContent=String(prompt.title||'');
-  document.getElementById('smart-close-text').textContent=String(prompt.text||'');
+  // Name the visible group from its own sole text source. Older Windows
+  // accessibility clients can miss an unnamed paragraph or dialog description.
+  smartCloseInventory.textContent=String(prompt.text||'');
   smartCloseKeep.textContent=String(prompt.keep||'');
   smartCloseConfirm.textContent=String(prompt.close||'');
   smartCloseDialog.toggleAttribute('data-window-review',prompt.scope==='window');

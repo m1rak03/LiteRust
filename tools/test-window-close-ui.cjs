@@ -27,6 +27,93 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
   {action:'window_close_decision',window:'41',serial:'9007199254740993',close:false},
   {action:'window_close_decision',window:'41',serial:'9007199254740993',close:true}
  ]);
+ // Test the actual Chromium accessibility tree, not merely the DOM's
+ // aria attribute: unnamed paragraph inventory used to vanish from UIA.
+ const c=await p.context().newCDPSession(p);
+ await c.send('Accessibility.enable');
+ const axFor=async selector=>{
+   const {root}=await c.send('DOM.getDocument');
+   const {nodeId}=await c.send('DOM.querySelector',{nodeId:root.nodeId,selector});
+   assert.ok(nodeId,selector);
+   const {node}=await c.send('DOM.describeNode',{nodeId});
+   const {nodes}=await c.send('Accessibility.getFullAXTree');
+   return nodes.find(n=>n.backendDOMNodeId===node.backendNodeId);
+ };
+ const expected='Tab 2: unknown',extra='Tab 1: unknown · Tab 2: unknown';
+ const prompt=(text,serial,windowId='41',blocked=false,lang='en')=>{
+   const payload={scope:'window',window:windowId,serial,
+     title:lang==='en'?'Before closing this window':'Перед закрытием окна',text,
+     keep:lang==='en'?'Keep':'Оставить',close:lang==='en'?'Close window':'Закрыть окно',blocked};
+   return p.evaluate(prompt=>window.smartClosePrompt(prompt),payload);
+ };
+ const assertNamedInventory=async (text,title='Before closing this window')=>{
+   const group=await axFor('#smart-close-text');
+   assert.ok(group&&!group.ignored,'inventory must be exposed');
+   assert.equal(group.role.value,'group','visible inventory needs a named UIA-mappable role');
+   assert.equal(group.name.value,text,'complete accessible name must equal all visible rows, without a prefix fallback');
+   const dialog=await axFor('#smart-close-dialog');
+   assert.equal(dialog.name.value,title);
+   assert.equal(dialog.description.value,text);
+   assert.equal(await inventory.textContent(),text);
+   assert.equal(await inventory.isVisible(),true);
+   const visibleSource=inventory.locator('#smart-close-inventory-value');
+   assert.equal(await visibleSource.count(),1);
+   assert.equal(await visibleSource.isVisible(),true);
+   assert.equal(await inventory.getAttribute('aria-labelledby'),'smart-close-inventory-value');
+   assert.equal(await inventory.getAttribute('aria-label'),null,'no separate cached label');
+   assert.equal(await visibleSource.textContent(),text);
+   assert.equal(await p.evaluate(()=>document.activeElement.id),'smart-close-keep');
+ };
+ const decisions=()=>p.evaluate(()=>window.sent.filter(x=>x.action.includes('close_decision')));
+ const prior=await decisions();
+ await prompt(expected,'9007199254740994');await assertNamedInventory(expected);
+ // A replacement review must expose every row. An earlier matching name
+ // cannot survive a new revision or conceal a second unknown/busy row.
+ await prompt(extra,'9007199254740995','41',true);await assertNamedInventory(extra);
+ assert.equal(await p.locator('#smart-close-confirm').isDisabled(),true);
+ await p.evaluate(()=>document.getElementById('smart-close-confirm').click());
+ assert.deepEqual(await decisions(),prior);
+ await prompt('Tab 2: unknown · Saving notes','9007199254740996','41',true);
+ await assertNamedInventory('Tab 2: unknown · Saving notes');
+ const longInventory=Array.from({length:24},(_,i)=>'Tab '+(i+1)+': unknown').join(' · ');
+ await prompt(longInventory,'9007199254741010','41',true);await assertNamedInventory(longInventory);
+ assert.ok(await inventory.evaluate(el=>el.scrollHeight>el.clientHeight),'named group preserves separate inventory scrolling');
+ const ruInventory='Вкладка 2: не проверено · Сохранение заметок';
+ await prompt(ruInventory,'9007199254741011','41',true,'ru');await assertNamedInventory(ruInventory,'Перед закрытием окна');
+
+ // Keep visible text literal, including hostile-looking strings; there is
+ // no second offscreen or separately maintained copy of the inventory.
+ const literal='Tab 2: unknown <img src=x onerror=alert(5)>';
+ await prompt(literal,'9007199254740997');await assertNamedInventory(literal);
+ assert.equal(await inventory.locator('img').count(),0);
+ const rejectAndClear=async (serial,owner)=>{
+   await prompt(expected,serial,owner);
+   assert.equal(await p.locator('#smart-close-dialog').isVisible(),false);
+   assert.equal(await inventory.textContent(),'');
+   const ax=await axFor('#smart-close-text');
+   assert.ok(!ax||ax.ignored,'closed review must not remain an accessible named inventory');
+   await p.evaluate(()=>document.getElementById('smart-close-confirm').click());
+   assert.deepEqual(await decisions(),prior);
+ };
+ await rejectAndClear('9007199254740998',41); // malformed owner
+ await prompt(expected,'9007199254740999');await assertNamedInventory(expected);
+ await rejectAndClear(17,'41'); // malformed revision
+ await prompt(expected,'9007199254741020');await assertNamedInventory(expected);
+ await rejectAndClear(null,'41'); // missing revision
+ await prompt(expected,'9007199254741021');await assertNamedInventory(expected);
+ await rejectAndClear('9007199254741022',null); // missing owner
+ await prompt(expected,'9007199254741000','42');await assertNamedInventory(expected);
+ await p.evaluate(()=>window.smartCloseDismiss());
+ assert.equal(await inventory.textContent(),'');
+ assert.equal(await p.locator('#smart-close-dialog').isVisible(),false);
+ await p.evaluate(()=>document.getElementById('smart-close-confirm').click());
+ assert.deepEqual(await decisions(),prior);
+ await prompt(expected,'9007199254741001','42');await assertNamedInventory(expected);
+ await p.locator('#smart-close-confirm').click();
+ assert.deepEqual(await decisions(),[...prior,{action:'window_close_decision',window:'42',serial:'9007199254741001',close:true}]);
+ await p.evaluate(()=>window.smartCloseDismiss());
+ await c.detach();
+ console.log('PASS: exact visible named inventory in real Chromium AX; complete revisions, extra rows, literal text, invalid owner/revision and dismissed review');
  assert.equal(await p.evaluate(()=>window.windowCloseDrafts()),0);
  await p.evaluate(()=>{
    const el=document.querySelector('#browser-home_url'); el.value='https://secret.invalid/private';el.dispatchEvent(new Event('input'));

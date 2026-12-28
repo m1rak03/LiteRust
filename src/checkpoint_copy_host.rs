@@ -1,6 +1,6 @@
-//! Browser-only bridge for the opt-in #5 context copy. The production gate is
-//! deliberately closed until a disposable real Windows fixture proves the full
-//! create/load/approve/identity lifecycle. No public flag enables this route.
+//! Browser-only bridge for the opt-in #5 context copy. C91's owned Windows
+//! fixture verified the full create/load/approve/identity lifecycle. The
+//! release gate is Windows-only; fixture admission enables diagnostics only.
 use super::{Browser, NavigationIntent};
 use literust_browser::{checkpoint_context_transfer as copy, checkpoint_copy_protocol as protocol};
 use serde_json::{json, Value};
@@ -10,16 +10,18 @@ use std::time::{Duration, Instant};
 mod stages;
 use stages::{Probe, Stage};
 
-const RELEASE_ACTIVATION_VERIFIED: bool = false;
+// Exact C91 051900c, Windows job 161898745863 passed native conformance.
+// The activated candidate must repeat the same checks on its own binary.
+const RELEASE_ACTIVATION_VERIFIED: bool = true;
 static OWNED_FIXTURE: Probe = Probe::new();
 /// Called only by the native workflow launcher after verifying its exact
 /// empty disposable LOCALAPPDATA and fixed loopback fixture phase.
 #[cfg(windows)]
-pub(super) fn enable_owned_fixture() {
+pub(super) fn enable_owned_fixture_diagnostics() {
     OWNED_FIXTURE.enable();
 }
-/// A future release gate can enable the authorization monitor, but never the
-/// extra ancestry sampling or categorical journal on a normal profile.
+/// The release gate enables the authorization monitor, but never the extra
+/// ancestry sampling or categorical journal on a normal profile.
 #[cfg(windows)]
 pub(super) fn focus_monitor() -> super::checkpoint_copy_focus_windows::Monitor {
     if OWNED_FIXTURE.enabled() {
@@ -29,8 +31,9 @@ pub(super) fn focus_monitor() -> super::checkpoint_copy_focus_windows::Monitor {
     }
 }
 pub(super) fn enabled() -> bool {
-    cfg!(windows) && (RELEASE_ACTIVATION_VERIFIED || OWNED_FIXTURE.enabled())
+    cfg!(windows) && RELEASE_ACTIVATION_VERIFIED
 }
+
 /// Only called by the selected disposable acceptance fixture on failure.
 #[cfg(windows)]
 pub(super) fn fixture_report(windows: &[Browser]) -> String {
@@ -729,5 +732,16 @@ pub(super) fn process(windows: &[Browser]) {
         if result.is_ok() {
             b.sync_toolbar();
         }
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+
+    #[test]
+    fn normal_release_gate_does_not_require_disposable_fixture() {
+        assert!(!OWNED_FIXTURE.enabled());
+        assert_eq!(enabled(), cfg!(windows));
     }
 }

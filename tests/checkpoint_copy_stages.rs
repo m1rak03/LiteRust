@@ -156,3 +156,29 @@ mod initial_focus {
         assert!(MONITOR.contains("GetForegroundWindow() != frame"));
     }
 }
+
+#[test]
+fn verified_release_gate_is_windows_only_without_fixture_authority() {
+    let host = include_str!("../src/checkpoint_copy_host.rs").replace("\r\n", "\n");
+    assert!(host.contains("const RELEASE_ACTIVATION_VERIFIED: bool = true;"));
+    let gate = host
+        .split_once("pub(super) fn enabled() -> bool {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0
+        .trim();
+    assert_eq!(gate, "cfg!(windows) && RELEASE_ACTIVATION_VERIFIED");
+    let native = include_str!("../src/navigation_workflow_test.rs");
+    assert!(native.contains("super::checkpoint_copy_host::enable_owned_fixture_diagnostics();"));
+    let standard_job = include_str!("../.github/workflows/windows-build.yml");
+    let phases = standard_job
+        .split_once("foreach ($phase in @(")
+        .unwrap()
+        .1
+        .split_once("))")
+        .unwrap()
+        .0;
+    assert_eq!(phases.matches("'checkpoint-copy'").count(), 1);
+}

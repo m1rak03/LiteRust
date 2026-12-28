@@ -86,7 +86,11 @@ fn run_crossing(entry:u64, native_returns:u64, seed_deadline:u64)->(bool,bool,bo
 #[test] fn real_process_seed_expires_during_native_read(){assert_eq!(run_crossing(29990,29999,29999),(false,false,false));}
 '''
 src=(root/'src/checkpoint_copy_host.rs').read_text(encoding='utf-8')
-body=src[src.index('fn reject(windows:'):]
+# The receipt harness supplies synthetic Windows facts (including enabled()).
+# Keep verbatim production reject/process, not the real-platform activation test.
+body_start=src.index('fn reject(windows:')
+body_end=src.index('\n#[cfg(test)]\nmod activation_tests {',body_start)
+body=src[body_start:body_end]
 mock=stub.replace('"@STAGES@"',json.dumps(str(root/'src/checkpoint_copy_stages.rs'),ensure_ascii=False))
 harness=(root/'tests/checkpoint_copy_protocol.rs').read_text(encoding='utf-8')+'\n'+mock+body+checks
 with tempfile.TemporaryDirectory(prefix='literust-receipt-qa-') as tmp:

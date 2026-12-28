@@ -233,3 +233,73 @@ fn cancel_boundary_revision_and_wrong_restore_window_fail_closed() {
         Outcome::None
     ));
 }
+
+#[test]
+fn ordinary_eligible_named_owner_gets_only_opt_in_offer_without_fixture_permit() {
+    let s = fixture();
+    let c = context(&s);
+    let mut h = Host::default();
+    let mut out = json!({});
+    // No probe or fixture permit is an input to the production protocol.
+    // An eligible owner gets only availability, never data or a queued copy.
+    assert_eq!(h.enrich(&mut out, &s, Some(c), 0), None);
+    assert_eq!(out["checkpoint_copy_scope"]["workspace"], 4);
+    assert_eq!(out["checkpoint_copy_offers"].as_array().unwrap().len(), 1);
+    assert!(out.get("checkpoint_copy_preview").is_none());
+    let rendered = out.to_string();
+    assert!(!rendered.contains("Why <literal>"));
+    assert!(!rendered.contains("Notes private"));
+    let o = &out["checkpoint_copy_offers"][0];
+    let confirm_without_review = command(o, "checkpoint_copy_confirm", 1, Some(1));
+    assert!(matches!(
+        call(&mut h, &s, c, &confirm_without_review, 1),
+        Outcome::None
+    ));
+    assert!(h.take_plan(&s, Some(c), 1, 2).is_err());
+}
+
+#[test]
+fn ordinary_activated_gate_still_refuses_ineligible_sources_and_foreign_consent() {
+    let s = fixture();
+    let good = context(&s);
+    let mut invalid = Vec::new();
+    for i in 0..9 {
+        let mut c = good;
+        match i {
+            0 => c.source.owner.private = true,
+            1 => c.source.owner.workspace = 0,
+            2 => c.source.owner.workspace = 8,
+            3 => c.source.foreground = false,
+            4 => c.source.owner.eligible = false,
+            5 => c.source.owner.profile = 0,
+            6 => c.source.owner.url = "https://paper.invalid/read?secret=private",
+            7 => c.source.owner.navigation = 0,
+            _ => c.profile_id = "",
+        }
+        invalid.push(c);
+    }
+    for c in invalid {
+        let mut h = Host::default();
+        let mut out = json!({});
+        assert_eq!(h.enrich(&mut out, &s, Some(c), 0), None);
+        assert_eq!(out, json!({}));
+        assert!(h.take_plan(&s, Some(c), 1, 1).is_err());
+    }
+    let mut h = Host::default();
+    let (o, nonce) = review(&mut h, &s, good);
+    h.published(nonce);
+    let mut foreign = good;
+    foreign.source.owner.profile = 9;
+    foreign.profile_id = "other-profile";
+    assert!(matches!(
+        call(
+            &mut h,
+            &s,
+            foreign,
+            &command(&o, "checkpoint_copy_confirm", 1, Some(nonce)),
+            3
+        ),
+        Outcome::None
+    ));
+    assert!(h.take_plan(&s, Some(foreign), 1, 4).is_err());
+}

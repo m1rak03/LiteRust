@@ -15,10 +15,9 @@ const documents={
   evidence:'<title>Fixture evidence</title><p>Unselected prefix</p><p><span id="quotation">Bluejayquartz</span></p><p>Unselected suffix</p>'
 };
 function phasesFor(name='all'){
-  const choices={decision:['decision','decision-reopen'],work:['work','reopen'],goal:['goal','goal-reopen'],smart:['smart'],checkpoint:['checkpoint','layout'],evidence:['evidence'],live:livePhases};
+  const choices={decision:['decision','decision-reopen'],work:['work','reopen'],goal:['goal','goal-reopen'],smart:['smart'],checkpoint:['checkpoint','layout'],'checkpoint-copy':['context-copy'],evidence:['evidence'],live:livePhases};
   if(name==='all')return Object.values(choices).flat();
   if(name==='layout')return ['layout'];
-  if(name==='checkpoint-copy')return ['context-copy'];
   if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, checkpoint-copy, layout, evidence, live or all');
   return choices[name];
 }

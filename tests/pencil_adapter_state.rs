@@ -146,5 +146,38 @@ fn product_activation_is_still_blocked() {
         literust_browser::pencil_host::PRODUCT_ADMISSION_READY
     ));
     #[cfg(all(windows, feature = "desktop"))]
-    assert!(!literust_browser::pencil_adapter::product_ready());
+    {
+        // Independent blockers: proving just one cannot accidentally publish
+        // drawing on arbitrary pages; this test also compiles in release mode.
+        assert!(!std::hint::black_box(
+            literust_browser::pencil_adapter::ADAPTER_CONFORMANCE_READY
+        ));
+        assert!(!literust_browser::pencil_adapter::product_ready());
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+#[test]
+fn normal_test_process_has_no_hosted_fixture_authority_even_with_owned_lock() {
+    use literust_browser::{pencil_adapter::FixturePermit, profile::ProfileLock};
+    use std::{fs, path::PathBuf};
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let mut nonce = [0u8; 16];
+    getrandom::getrandom(&mut nonce).unwrap();
+    let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let root = Temp(std::env::temp_dir().join(format!("literust-no-pencil-authority-{nonce}")));
+    fs::create_dir(&root.0).unwrap();
+    let lock = ProfileLock::acquire(&root.0).unwrap();
+    let source = format!("http://127.0.0.1:34567/{nonce}/pencil");
+    // Valid-looking loopback source and a real local lock are not authority
+    // in a normal executable or test process. Do not spoof hosted variables.
+    assert!(FixturePermit::admit(&lock, &source).is_none());
+    assert!(FixturePermit::admit(&lock, "https://fixture.invalid/pencil").is_none());
+    assert!(!root.0.join("pencil-drawings.json").exists());
+    drop(lock);
 }
