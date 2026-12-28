@@ -31,7 +31,10 @@ DRAW_STAGES=frozenset(("begin-not-observed begin-not-dispatched accept-command c
                        "cdp-verify confirm-lease open-draft create-child recheck-child-owner child-ready").split())
 DRAW_CAUSES=frozenset(("awaiting host-unavailable host-busy host-changed host-invalid host-timeout "
                        "host-exhausted host-cleanup disabled owner-changed native-failed state-refused "
-                       "storage-unavailable retired").split())
+                       "storage-unavailable retired surface-geometry surface-viewport-changed surface-lease "
+                       "surface-toolbar-owner surface-focus surface-window-class surface-existing-child "
+                       "surface-create surface-marker surface-native-association surface-layered-attributes surface-show "
+                       "surface-owner-recheck").split())
 
 BASELINE_POINTS=((92,112),(140,116),(202,154),(242,170))
 

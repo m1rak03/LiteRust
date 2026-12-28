@@ -15,20 +15,75 @@ if (-not (Test-Path -LiteralPath $gate)) { throw 'Missing owner-bound visible re
 . (Import-FixtureFunction $gate 'Invoke-OneReviewedChoice')
 . (Import-FixtureFunction $gate 'Get-CandidateReviewRefusal')
 . (Import-FixtureFunction $upgrade 'Get-FixtureCloseOrdinal')
+. (Import-FixtureFunction $upgrade 'Test-FixtureToolbarReady')
+. (Import-FixtureFunction $gate 'Resolve-CandidateReviewInventory')
 # Lifecycle imports Read-Review as an isolated function. Keep the candidate
 # trace in the installer-only outer loop; no dependency on its top-level code.
 $reader = Import-FixtureFunction $gate 'Read-Review'
 if ($reader.Ast.Extent.Text -cmatch 'Trace-CandidateReview') { throw 'Shared lifecycle review reader depends on installer diagnostics' }
 
 $url='http://127.0.0.1:8081/'+('a'*32)+'/evidence'
-function Saved($urls,$index){ @{active=$index;tabs=@($urls|ForEach-Object { @{url=$_} })} }
+function Saved($urls,$index){ @{active=$index;tabs=@($urls|ForEach-Object { @{url=$_;title=if($_ -ceq $url){'Fixture evidence'}else{'New tab'}} })} }
 function Refuses([scriptblock]$f){ $fail=$false;try {& $f|Out-Null}catch{$fail=$true};if(-not $fail){throw 'Expected refusal'} }
 if ((Get-FixtureCloseOrdinal (Saved @('literust://newtab',$url) 1) $url) -ne 2) {throw 'Wrong ordinal'}
-if ((Get-FixtureCloseOrdinal (Saved @($url) 0) $url) -ne 1) {throw 'Wrong single ordinal'}
+Refuses {Get-FixtureCloseOrdinal (Saved @($url) 0) $url}
+Refuses {Get-FixtureCloseOrdinal (Saved @($url,'literust://newtab') 0) $url}
+$wrongTitle=Saved @('literust://newtab',$url) 1
+$wrongTitle.tabs[1].title='Unexpected title'
+Refuses {Get-FixtureCloseOrdinal $wrongTitle $url}
 Refuses {Get-FixtureCloseOrdinal (Saved @($url,$url) 1) $url}
 Refuses {Get-FixtureCloseOrdinal (Saved @($url,'https://example.invalid/') 0) $url}
 Refuses {Get-FixtureCloseOrdinal (Saved @('literust://newtab',$url) 0) $url}
 Refuses {Get-FixtureCloseOrdinal (Saved @($url) 0) 'https://example.invalid/'}
+if (-not (Test-FixtureToolbarReady @('LiteRust 0.22.0 startup','Toolbar JavaScript ready') $true) -or
+    (Test-FixtureToolbarReady @('New tab document ready') $true) -or
+    (Test-FixtureToolbarReady @('Toolbar JavaScript ready') $false) -or
+    (Test-FixtureToolbarReady @('wrong Toolbar JavaScript ready') $true)) {
+    throw 'Fresh launch must have its exact toolbar-ready stage and a native frame'
+}
+
+# Exercise the exact nested inventory resolver imported from the owned reader.
+# Genuine Chromium AX for the real toolbar shows an unnamed paragraph with
+# one static complete text child. These synthetic provider projections model
+# missing .NET FullDescription/HelpText/TextPattern, as well as every conflict.
+$expected='Tab 2: unknown'
+function Leaf($text=$expected) { @{Count=1;TextType=$true;Visible=$true;Descendants=0;Text=$text} }
+function Match-Inventory($result) {
+    if ($result.text -cne $expected -or $result.trace -cnotmatch '^status=match;') { throw 'Expected complete exact accessible inventory' }
+}
+function Refused-Inventory($result,[string]$reason) {
+    if ($null -ne $result.text -or $result.trace -cnotmatch "^status=$reason;") { throw 'Invalid inventory was admitted or misclassified' }
+}
+foreach ($sample in @(
+    (Resolve-CandidateReviewInventory $expected $expected $null $null $null $null $false),
+    (Resolve-CandidateReviewInventory $expected $null $expected $null $null $null $false),
+    (Resolve-CandidateReviewInventory $expected $null $null $expected $null $null $false),
+    (Resolve-CandidateReviewInventory $expected $null $null $null $expected $null $false),
+    (Resolve-CandidateReviewInventory $expected $null $null $null '' (Leaf) $false),
+    (Resolve-CandidateReviewInventory $expected $expected $expected $expected $expected $null $false),
+    (Resolve-CandidateReviewInventory $expected $expected $null $null '' @{Count=0} $false)
+)) { Match-Inventory $sample }
+$both="Tab 1: unknown $([char]0x00B7) Tab 2: unknown"
+foreach ($bad in @($both,'Tab 1: unknown','Tab 2: edits observed',"$expected $([char]0x00B7) Saving notes",'private-test.invalid')) {
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $null $null $null '' (Leaf $bad) $false) 'mismatch'
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $expected $bad $null $null $null $false) 'conflict'
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $bad $null $expected $null $null $false) 'conflict'
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $expected $null $null '' (Leaf $bad) $false) 'conflict'
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $expected $null $null $bad $null $false) 'conflict'
+}
+foreach ($field in @('Count','TextType','Visible','Descendants','Text')) {
+    $leaf=Leaf;$leaf[$field]=switch ($field) {'Count'{2};'TextType'{$false};'Visible'{$false};'Descendants'{1};'Text'{''}}
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $expected $null $null '' $leaf $false) 'ambiguous'
+    Refused-Inventory (Resolve-CandidateReviewInventory $expected $null $null $null '' $leaf $false) 'ambiguous'
+}
+Refused-Inventory (Resolve-CandidateReviewInventory $expected $null $null $null '' @{Count=0} $false) 'missing'
+Refused-Inventory (Resolve-CandidateReviewInventory $expected $expected $null $expected $null $null $true) 'oversize'
+$actual=Resolve-CandidateReviewInventory $expected $null $expected $null '' (Leaf $both) $false
+if ($actual.trace -cne 'status=conflict;help=none;full=match;pattern=none;name=none;leaf=both-tabs') {
+    throw 'Expected only fixed complete-channel status labels'
+}
+'PASS: exact full accessible inventory through unique visible Text leaf or existing full channels; extra row, contradiction, missing, oversized and ambiguous shapes all refuse'
+
 function State([string]$identity='first') { @{identity=$identity;title='Before closing this window';text='Tab 2: unknown';keep='Keep';close='Close window';focused=$true;enabled=$true;visible=$true} }
 $script:count=0
 Invoke-OneReviewedChoice (State) 2 {State} {param($s)$script:count++}
@@ -174,6 +229,18 @@ try {
         throw 'Helper mismatch diagnostics disclosed unknown content or lost the exact fixed category'
     }
     'PASS: exact allowlisted helper stages and nine refusal labels only; dynamic diagnostics remain private'
+    $inventoryNote='status=conflict;help=none;full=match;pattern=none;name=none;leaf=both-tabs'
+    $bad=Synthetic-ReviewSpec "[Console]::Error.WriteLine('candidate review: checking first review'); [Console]::Error.WriteLine('candidate review inventory: $inventoryNote'); [Console]::Error.WriteLine('candidate review inventory: status=private-test.invalid'); [Console]::Error.WriteLine('candidate review refusal: inventory'); exit 19"
+    $failure=$null
+    try { Invoke-OwnedReviewHelper $bad $trace } catch { $failure=$_.Exception.Message }
+    if ($failure -cne "Owned candidate review helper exit=19; stage=first-check; refusal=inventory; $inventoryNote; see navigation-reviewed-close-driver.txt") {
+        throw 'Complete-channel diagnostic did not retain only allowlisted categorical evidence'
+    }
+    if ((Get-OwnedReviewProgress ("candidate review: checking first review"+"`ncandidate review inventory: "+$inventoryNote+"`ncandidate review refusal: owner")) -cne 'first-check; refusal=owner') {
+        throw 'Stale inventory diagnostic was attached to a different refusal'
+    }
+    'PASS: categorical inventory-channel evidence through actual failing child; unrelated and unknown diagnostic labels remain private'
+
     $missing=Synthetic-ReviewSpec "[Console]::Error.WriteLine('synthetic no visible review'); exit 0"
     $failure=$null
     try { Invoke-OwnedReviewHelper $missing $trace } catch { $failure=$_.Exception.Message }

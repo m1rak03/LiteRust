@@ -96,6 +96,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
           cargo build --locked --release
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python -B tools/check-windows-manifest.py target/release/literust-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Browser compatibility manifest verification failed' }
           $loader = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0.39.1.*[\\/]x64[\\/]' } | Select-Object -First 1
           if (-not $loader) { throw 'Loader DLL missing' }
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile runtime-installer.exe

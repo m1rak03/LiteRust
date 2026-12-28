@@ -5862,6 +5862,7 @@ fn run_browser(
         data,
         options.clone(),
         None,
+        false,
         #[cfg(windows)]
         cross_test.as_mut(),
     )?];
@@ -6111,7 +6112,11 @@ fn run_browser(
                     let source=&windows[index];
                     let data=next_window_data(source.data.profile.clone(),session);
                     let lens=window_options(source,&options);
-                    match create_browser(target,&proxy,data,lens,Some(source)) {
+                    match create_browser_with_fixture_toolbar(
+                        target,&proxy,data,lens,Some(source),copy_plan.is_some(),
+                        #[cfg(windows)]
+                        None,
+                    ) {
                         Ok(mut browser)=> {
                             browser.bind_restored_layout(checkpoint_id);
                             if let Some(plan)=copy_plan{checkpoint_copy_host::attached(&windows[index],&browser,plan);}
@@ -6420,6 +6425,7 @@ fn create_browser(
         data,
         options,
         sibling,
+        false,
         #[cfg(windows)]
         None,
     )
@@ -6431,6 +6437,7 @@ fn create_browser_with_fixture_toolbar(
     data: BrowserData,
     options: WindowOptions,
     sibling: Option<&Browser>,
+    copy_restore: bool,
     #[cfg(windows)] fixture: Option<&mut history_cross_window_self_test::Fixture>,
 ) -> Result<Browser, Box<dyn std::error::Error>> {
     let private_mode = options.private_mode;
@@ -6504,8 +6511,12 @@ fn create_browser_with_fixture_toolbar(
     #[cfg(not(windows))]
     let _ = sibling;
     let toolbar_initial_document = std::cell::Cell::new(true);
+    // Wry defaults to requesting MoveFocus during controller creation even
+    // when invisible. A confirmed context-copy destination is not armed yet.
+    // Let the unchanged Ready path show the frame and focus its toolbar.
     let toolbar_builder = routed_builder(toolbar_builder, vpn_port)
         .with_visible(false)
+        .with_focused(!copy_restore)
         .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)
@@ -6690,6 +6701,7 @@ fn create_browser_with_fixture_toolbar(
     let dock_initial_document = std::cell::Cell::new(true);
     let dock = routed_builder(dock_builder, vpn_port)
         .with_visible(false)
+        .with_focused(!copy_restore)
         .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)

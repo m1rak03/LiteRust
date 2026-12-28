@@ -19,6 +19,9 @@ on:
       - 'tools/test-pencil-browser-driver.py'
       - 'tools/pencil-draw-driver.py'
       - 'tools/annotation-overlay-driver.py'
+      - 'build.rs'
+      - 'packaging/windows-compatibility.manifest'
+      - 'tools/check-windows-manifest.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
 permissions:
@@ -52,6 +55,8 @@ jobs:
         run: |
           cargo build --locked --release --bin literust-browser
           if ($LASTEXITCODE -ne 0) { throw 'Browser fixture did not build' }
+          python -B tools/check-windows-manifest.py target/release/literust-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Browser compatibility manifest verification failed' }
           $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]' })
           if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }
           Copy-Item $loader[0].FullName target/release/WebView2Loader.dll

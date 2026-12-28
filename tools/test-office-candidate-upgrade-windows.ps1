@@ -171,18 +171,20 @@ function Get-NavigationVisit($Saved, [string]$Url) {
 }
 
 function Get-FixtureCloseOrdinal($Saved, [string]$Url) {
+    # new_tab startup creates one virtual Home; --open-url appends the
+    # real active evidence page before deferred InitializePages. No other
+    # layout or unproved page title is admitted for this installed review.
     if ($Url -cnotmatch '^http://127\.0\.0\.1:[1-9][0-9]{0,4}/[a-f0-9]{32}/evidence$' -or
-        @($Saved.additional_windows | Where-Object { $null -ne $_ }).Count -or $Saved.tabs.Count -notin @(1,2)) {
-        throw 'Unexpected loopback fixture or window layout before review'
+        @($Saved.additional_windows | Where-Object { $null -ne $_ }).Count -or $Saved.tabs.Count -ne 2 -or
+        $Saved.tabs[0].url -cne 'literust://newtab' -or $Saved.tabs[1].url -cne $Url -or
+        $Saved.tabs[1].title -cne 'Fixture evidence' -or $Saved.active -ne 1) {
+        throw 'Unexpected exact two-tab loopback fixture layout before review'
     }
-    $seen = 0
-    for ($i = 0; $i -lt $Saved.tabs.Count; $i++) {
-        $address = $Saved.tabs[$i].url
-        if ($address -ceq $Url -and $seen -eq 0) { $seen = $i + 1 }
-        elseif ($address -cne 'literust://newtab') { throw 'Unexpected or duplicated fixture tab before review' }
-    }
-    if (-not $seen -or $Saved.active -ne ($seen - 1)) { throw 'Observed site is not the active review tab' }
-    return $seen
+    return 2
+}
+
+function Test-FixtureToolbarReady([string[]]$Lines,[bool]$HasFrame) {
+    return $HasFrame -and ($Lines -ccontains 'Toolbar JavaScript ready')
 }
 
 function Get-OwnedReviewProgress([string]$Diagnostic) {
@@ -190,6 +192,7 @@ function Get-OwnedReviewProgress([string]$Diagnostic) {
     # child output, exception text, URLs, window labels or executable paths.
     $stage = 'unreported'
     $refusal = $null
+    $inventory = $null
     foreach ($line in ($Diagnostic -split '\r?\n')) {
         switch -CaseSensitive -Exact ($line) {
             'candidate review: child started' { $stage = 'started' }
@@ -212,7 +215,11 @@ function Get-OwnedReviewProgress([string]$Diagnostic) {
         if ($line -cmatch '^candidate review refusal: (identity|title|inventory|buttons|focus|enabled|visible|identity-changed|owner)$') {
             $refusal = $Matches[1]
         }
+        if ($line -cmatch '^candidate review inventory: (status=(?:missing|mismatch|conflict|oversize|ambiguous);help=(?:none|match|other-tab|both-tabs|edited|other);full=(?:none|match|other-tab|both-tabs|edited|other);pattern=(?:none|match|other-tab|both-tabs|edited|other);name=(?:none|match|other-tab|both-tabs|edited|other);leaf=(?:none|match|other-tab|both-tabs|edited|other))$') {
+            $inventory = $Matches[1]
+        }
     }
+    if ($refusal -ceq 'inventory' -and $inventory) { return "$stage; refusal=$refusal; $inventory" }
     if ($refusal) { return "$stage; refusal=$refusal" }
     return $stage
 }
@@ -382,13 +389,21 @@ try {
             Start-Sleep -Milliseconds 100
         } while ($true)
         $visitUrl = "http://127.0.0.1:${portLine}/$nonce/evidence"
+        # The preceding candidate is already closed. Require only this
+        # fresh owned launch's startup readiness, never the prior Home log.
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -ErrorAction Stop }
+        if (Test-Path -LiteralPath $log) { throw 'Prior fixture startup log remains' }
         $newApp = Start-Process -FilePath (Join-Path $folder 'literust-browser.exe') `
             -ArgumentList @('--open-url',$visitUrl) -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
         do {
             if ($newApp.HasExited -or $pageServer.HasExited) { throw 'Owned navigation fixture exited prematurely' }
             $visit = Assert-FixtureProfile -PassThru
-            if ($visit -and (Get-Content -LiteralPath $records) -ccontains 'SERVED') { break }
+            $newApp.Refresh()
+            $startupLines=@()
+            if (Test-Path -LiteralPath $log -PathType Leaf) { $startupLines=@(Get-Content -LiteralPath $log) }
+            if ($visit -and (Get-Content -LiteralPath $records) -ccontains 'SERVED' -and
+                (Test-FixtureToolbarReady $startupLines ($newApp.MainWindowHandle -ne 0))) { break }
             if ([DateTime]::UtcNow -ge $deadline) { throw 'No verified native visit from the installed browser' }
             Start-Sleep -Milliseconds 250
         } while ($true)

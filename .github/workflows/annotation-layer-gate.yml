@@ -6,6 +6,9 @@ on:
       - '.github/workflows/annotation-layer-gate.yml'
       - 'examples/annotation_overlay_fixture.rs'
       - 'examples/annotation_layer/**'
+      - 'packaging/windows-compatibility.manifest'
+      - 'tools/check-windows-manifest.py'
+      - 'build.rs'
       - 'tests/annotation_layer_contract.rs'
       - 'tools/annotation-overlay-driver.py'
       - 'tools/test-annotation-*.py'
@@ -36,9 +39,11 @@ jobs:
       - name: Build only the standalone native fixture
         shell: pwsh
         run: |
-          $manifest = (Resolve-Path examples/annotation_layer/native-ci.manifest).Path
+          $manifest = (Resolve-Path packaging/windows-compatibility.manifest).Path
           cargo rustc --locked --release --example annotation_overlay_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
           if ($LASTEXITCODE -ne 0) { throw 'Standalone fixture build failed' }
+          python -B tools/check-windows-manifest.py target/release/examples/annotation_overlay_fixture.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture manifest verification failed' }
           $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]' })
           if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }
           Copy-Item $loader[0].FullName target/release/examples/WebView2Loader.dll

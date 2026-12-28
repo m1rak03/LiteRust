@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <!-- Scoped only to the standalone Windows test EXE. Child layered windows
-       require a Windows 8+ aware application; do not change the shipping EXE. -->
+  <!-- Child layered windows require a Windows 8+ aware application.
+       Shared compatibility fragment only: retain linker defaults for UAC,
+       DPI, privileges, dependencies and all other application metadata. -->
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>

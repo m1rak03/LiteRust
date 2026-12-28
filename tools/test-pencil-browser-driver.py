@@ -206,7 +206,7 @@ class Transport(unittest.TestCase):
                 self.assertNotIn('private.invalid',str(err.exception))
     def test_draw_trace_covers_native_stages_and_cannot_authorize_input(self):
         base=Path(__file__).resolve().parents[1]
-        sources=['src/navigation_workflow_test/pencil.rs','src/pencil_adapter.rs','src/pencil_host.rs']
+        sources=['src/navigation_workflow_test/pencil.rs','src/pencil_adapter.rs','src/pencil_host.rs','src/pencil_surface.rs']
         import re
         all_native=set(re.findall(r'"draw-([a-z][a-z-]+)"',''.join((base/f).read_text(encoding='utf-8') for f in sources)))
         # draw-model-pending uses the original single-category wait channel.
@@ -220,6 +220,69 @@ class Transport(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'draw-cdp-observer/draw-host-invalid') as err:
                 driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',1)
             self.assertNotIn('private detail',str(err.exception))
+    def test_browser_gate_declares_same_layered_child_compatibility_as_packaging(self):
+        # Windows 8+ compatibility is required by WS_EX_LAYERED with WS_CHILD.
+        # Check the common input, regular binary link hook, and actual manifest
+        # verification before test input or packaging. No special browser EXE.
+        import xml.etree.ElementTree as X
+        base=Path(__file__).resolve().parents[1]
+        rel='packaging/windows-compatibility.manifest'
+        self.assertTrue((base/rel).is_file(),'Missing shared manifest input')
+        assembly=X.parse(base/rel).getroot()
+        ns='urn:schemas-microsoft-com:compatibility.v1'
+        self.assertEqual([child.tag for child in assembly],['{'+ns+'}compatibility'])
+        ids={e.attrib['Id'].lower() for e in assembly.iter('{'+ns+'}supportedOS')}
+        self.assertEqual(ids,{'{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}','{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}'})
+        build=(base/'build.rs').read_text(encoding='utf-8')
+        self.assertIn(rel,build)
+        self.assertIn('rustc-link-arg-bin=literust-browser=/MANIFEST:EMBED',build)
+        self.assertIn('rustc-link-arg-bin=literust-browser=/MANIFESTINPUT:',build)
+        self.assertNotIn('/MANIFESTUAC',build)
+        for name in ('pencil-draw-gate','annotation-layer-gate'):
+            standalone=(base/f'.github/workflows/{name}.yml').read_text(encoding='utf-8')
+            self.assertIn('Resolve-Path '+rel,standalone)
+            self.assertIn('check-windows-manifest.py',standalone)
+        for name in ('pencil-browser-gate','windows-build','office-candidate-installer','literust-release'):
+            workflow=(base/f'.github/workflows/{name}.yml').read_text(encoding='utf-8')
+            self.assertNotIn('/MANIFESTINPUT:',workflow)
+            self.assertLess(workflow.index('cargo build --locked --release'),workflow.index('check-windows-manifest.py target/release/literust-browser.exe'))
+            self.assertIn('check-windows-manifest.py target/release/literust-browser.exe',workflow)
+        browser=(base/'.github/workflows/pencil-browser-gate.yml').read_text(encoding='utf-8')
+        self.assertLess(browser.index('check-windows-manifest.py target/release/literust-browser.exe'),browser.index('python -B tools/pencil-browser-driver.py (Resolve-Path'))
+
+    def test_manifest_verifier_requires_merged_guid_and_ordinary_uac(self):
+        import xml.etree.ElementTree as X
+        base=Path(__file__).resolve().parents[1]
+        spec=importlib.util.spec_from_file_location('check_compat',base/'tools/check-windows-manifest.py')
+        verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(verifier)
+        xml=(base/'packaging/windows-compatibility.manifest').read_bytes()
+        root=X.fromstring(xml)
+        ns='urn:schemas-microsoft-com:asm.v3'
+        trust=X.SubElement(root,'{'+ns+'}trustInfo')
+        privileges=X.SubElement(X.SubElement(trust,'{'+ns+'}security'),'{'+ns+'}requestedPrivileges')
+        uac=X.SubElement(privileges,'{'+ns+'}requestedExecutionLevel',level='asInvoker',uiAccess='false')
+        verifier.verify_manifest(X.tostring(root))
+        for level,ui in [('requireAdministrator','false'),('asInvoker','true'),('highestAvailable','false'),('asInvoker','')]:
+            uac.set('level',level);uac.set('uiAccess',ui)
+            with self.assertRaises(ValueError):verifier.verify_manifest(X.tostring(root))
+        uac.set('level','asInvoker');uac.set('uiAccess','false')
+        compat=next(iter(root))
+        app=next(iter(compat))
+        app.remove(next(iter(app)))
+        with self.assertRaises(ValueError):verifier.verify_manifest(X.tostring(root))
+        with self.assertRaises(ValueError):verifier.verify_manifest(xml) # compatibility-only input is not a merged EXE
+
+    def test_child_native_failures_are_exact_fixed_causes(self):
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            for cause in ('surface-create','surface-layered-attributes','surface-owner-recheck','surface-focus'):
+                log.write_text('pencil-draw-wait: draw-create-child draw-'+cause+'\n')
+                with self.assertRaisesRegex(RuntimeError,'deadline.*draw-create-child/draw-'+cause):
+                    driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',.06)
+            for cause in ('surface-http-private-invalid','surface-0x00000057'):
+                log.write_text('pencil-draw-wait: draw-create-child draw-'+cause+'\nPENCIL_DRAW 33\n')
+                with self.assertRaisesRegex(RuntimeError,'Invalid'):
+                    driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',.06)
     def test_receipts_exclusive_and_fixed_names(self):
         with tempfile.TemporaryDirectory() as root:
             driver.receipt(root,'baseline')

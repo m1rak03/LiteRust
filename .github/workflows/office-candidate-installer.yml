@@ -117,6 +117,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed' }
           cargo build --locked --release
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          python -B tools/check-windows-manifest.py target/release/literust-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Browser compatibility manifest verification failed' }
           $builtHash = (Get-FileHash target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "BUILT_BROWSER_SHA256=$builtHash" >> $env:GITHUB_ENV
           # Resolve the locked crate's exact member, independent of path separators.

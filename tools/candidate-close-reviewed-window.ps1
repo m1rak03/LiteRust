@@ -12,7 +12,14 @@ function Assert-MatchingReview($s,[int]$index) {
     # Fixed categories only: never log UIA text, titles or window contents.
     if (-not $s -or -not $s.identity) { throw 'No uniquely identified candidate window review' }
     if ($s.title -cne 'Before closing this window') { throw 'Unexpected candidate review title' }
-    if ($s.text -cne "Tab ${index}: unknown") { throw 'Unexpected candidate review inventory' }
+    if ($s.text -cne "Tab ${index}: unknown") {
+        # Only categorical diagnostics from the owned reader. Never emit UIA
+        # text or dynamically rendered exception content in the job log.
+        if ($s.inventoryTrace -cmatch '^status=(missing|mismatch|conflict|oversize|ambiguous);help=(none|match|other-tab|both-tabs|edited|other);full=(none|match|other-tab|both-tabs|edited|other);pattern=(none|match|other-tab|both-tabs|edited|other);name=(none|match|other-tab|both-tabs|edited|other);leaf=(none|match|other-tab|both-tabs|edited|other)$') {
+            [Console]::Error.WriteLine("candidate review inventory: $($s.inventoryTrace)")
+        }
+        throw 'Unexpected candidate review inventory'
+    }
     if ($s.keep -cne 'Keep' -or $s.close -cne 'Close window') { throw 'Unexpected candidate review buttons' }
     if ($s.focused -ne $true) { throw 'Candidate review Keep lacks focus' }
     if ($s.enabled -ne $true) { throw 'Candidate review buttons not enabled' }
@@ -110,29 +117,85 @@ function Read-Review {
     if (-not $keep -or -not $close) { return }
     if ($keep.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
         $close.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw 'Not the review buttons' }
-    # aria-describedby can be exposed on the dialog, or as a text descendant.
-    $expected="Tab ${Ordinal}: unknown"
-    $description=$dialog.Current.HelpText
-    if ($description -cne $expected) {
-        # UIA_FullDescriptionPropertyId (Windows SDK). Older .NET Framework
-        # clients may not register this property; inspect the named text node then.
-        $full=[Windows.Automation.AutomationProperty]::LookupById(30159)
-        if ($null -ne $full) { $description=$dialog.GetCurrentPropertyValue($full,$true) }
+    # All possible complete readings of the exact owned inventory. Chromium
+    # exposes <p> as unnamed with a single static text child. Only that
+    # unique, visible Text leaf is eligible if the paragraph has no complete
+    # name or TextPattern. Never look for matching text anywhere else.
+    function Resolve-CandidateReviewInventory([string]$Expected,$Help,$Full,$Pattern,$Name,$Leaf,[bool]$Oversize) {
+        function Category($Value) {
+            if ($Value -isnot [string] -or $Value.Length -eq 0) { return 'none' }
+            if ($Value -ceq $Expected) { return 'match' }
+            if ($Value -cin @('Tab 1: unknown','Tab 2: unknown')) { return 'other-tab' }
+            if ($Value -ceq ("Tab 1: unknown $([char]0x00B7) Tab 2: unknown")) { return 'both-tabs' }
+            if ($Value -cin @('Tab 1: edits observed','Tab 2: edits observed')) { return 'edited' }
+            return 'other'
+        }
+        $leafText=$null;$ambiguous=$false
+        if ($null -ne $Leaf) {
+            if ($Leaf.Count -eq 1 -and $Leaf.TextType -eq $true -and $Leaf.Visible -eq $true -and
+                $Leaf.Descendants -eq 0 -and $Leaf.Text -is [string] -and $Leaf.Text.Length -gt 0) {
+                $leafText=$Leaf.Text
+            } elseif ($Leaf.Count -ne 0) { $ambiguous=$true }
+        }
+        $channels=@($Help,$Full,$Pattern,$Name,$leafText)
+        $available=@($channels | Where-Object { $_ -is [string] -and $_.Length -gt 0 })
+        $status='missing';$text=$null
+        if ($Oversize) { $status='oversize' }
+        elseif ($ambiguous) { $status='ambiguous' }
+        elseif ($available.Count -gt 0) {
+            # No exact substring, preferred-channel override, or truncation:
+            # every nonempty complete reading must agree.
+            $first=$available[0]
+            if (@($available | Where-Object { $_ -cne $first }).Count) { $status='conflict' }
+            elseif ($first -cne $Expected) { $status='mismatch' }
+            else { $status='match';$text=$first }
+        }
+        return @{text=$text;trace=("status=$status;help=$(Category $Help);full=$(Category $Full);pattern=$(Category $Pattern);name=$(Category $Name);leaf=$(Category $leafText)")}
     }
-    if ($description -cne $expected) {
-        $p=Find-UniqueId $dialog 'smart-close-text'
-        if ($p) {
-            $textPattern=$null
-            if ($p.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$textPattern)) {
-                $description=$textPattern.DocumentRange.GetText(128).Trim()
-            } else { $description=$p.Current.Name }
+    $expected="Tab ${Ordinal}: unknown"
+    $help=$dialog.Current.HelpText
+    $fullText=$null;$patternText=$null;$paragraphName=$null;$leaf=$null;$oversize=$false
+    # UIA_FullDescriptionPropertyId (Windows SDK). Older .NET Framework
+    # clients may not register this property; only use it when supported.
+    $full=[Windows.Automation.AutomationProperty]::LookupById(30159)
+    if ($null -ne $full) { $fullText=$dialog.GetCurrentPropertyValue($full,$true) }
+    $p=Find-UniqueId $dialog 'smart-close-text'
+    if ($p) {
+        $paragraphName=$p.Current.Name
+        $textPattern=$null
+        if ($p.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$textPattern)) {
+            $raw=$textPattern.DocumentRange.GetText(129)
+            # If the bounded call reached its limit, it is not complete.
+            # Preserve only the existing TextPattern framing trim, never
+            # accept an expected prefix followed by arbitrary content.
+            if ($raw.Length -ge 129) { $oversize=$true }
+            else { $patternText=$raw.Trim() }
+        }
+        if (-not $oversize -and [string]::IsNullOrEmpty($paragraphName) -and [string]::IsNullOrEmpty($patternText)) {
+            $children=$p.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
+            $leaf=@{Count=$children.Count}
+            if ($children.Count -eq 1) {
+                $child=$children.Item(0)
+                $leaf.TextType=($child.Current.ControlType -eq [Windows.Automation.ControlType]::Text)
+                $leaf.Visible=Test-Visible $child
+                $leaf.Descendants=$child.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition).Count
+                $leaf.Text=$child.Current.Name
+            }
         }
     }
-    $ids=@($dialog,$keep,$close | ForEach-Object { $_.GetRuntimeId() -join '.' })
-    if ($ids.Count -ne 3 -or @($ids | Where-Object { $_ -notmatch '^-?\d+(?:\.-?\d+)+$' }).Count -or
-        @($ids | Select-Object -Unique).Count -ne 3) { throw 'Missing or duplicated run-time identities' }
+    $inventory=Resolve-CandidateReviewInventory $expected $help $fullText $patternText $paragraphName $leaf $oversize
+    $identified=@($dialog,$keep,$close)
+    if ($inventory.text -ceq $expected -and $p) {
+        # If the owned paragraph/leaf participated in a successful full
+        # reading, it too must survive unchanged between the two samples.
+        $identified+=@($p)
+        if ($leaf -and $leaf.Count -eq 1) { $identified+=@($child) }
+    }
+    $ids=@($identified | ForEach-Object { $_.GetRuntimeId() -join '.' })
+    if ($ids.Count -ne $identified.Count -or @($ids | Where-Object { $_ -notmatch '^-?\d+(?:\.-?\d+)+$' }).Count -or
+        @($ids | Select-Object -Unique).Count -ne $identified.Count) { throw 'Missing or duplicated run-time identities' }
     $identity=$ids -join '/'
-    return @{identity=$identity;title=$dialog.Current.Name;text=$description;keep=$keep.Current.Name;close=$close.Current.Name
+    return @{identity=$identity;title=$dialog.Current.Name;text=$inventory.text;inventoryTrace=$inventory.trace;keep=$keep.Current.Name;close=$close.Current.Name
         focused=$keep.Current.HasKeyboardFocus;enabled=($keep.Current.IsEnabled -and $close.Current.IsEnabled)
         visible=((Test-Visible $dialog) -and (Test-Visible $keep) -and (Test-Visible $close));target=$close}
 }

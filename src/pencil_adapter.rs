@@ -921,6 +921,11 @@ impl Adapter {
                                 _ => {}
                             }),
                         )
+                        .inspect_err(|e| {
+                            if let Some(f) = &self.fixture {
+                                f.failed(e.fixture_category());
+                            }
+                        })
                         .map_err(|_| Error::Native)?;
                         *r.surface.borrow_mut() = Some(s.revoker());
                         self.draft = Some(d);

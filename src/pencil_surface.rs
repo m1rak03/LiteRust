@@ -502,6 +502,49 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     }
 }
 
+/// Closed construction-failure vocabulary for the hosted browser fixture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    Geometry,
+    ViewportChanged,
+    Lease,
+    ToolbarOwner,
+    Focus,
+    WindowClass,
+    ExistingChild,
+    Create,
+    Marker,
+    NativeAssociation,
+    LayeredAttributes,
+    Show,
+    OwnerRecheck,
+}
+impl OpenError {
+    pub(crate) fn fixture_category(self) -> &'static str {
+        match self {
+            Self::Geometry => "draw-surface-geometry",
+            Self::ViewportChanged => "draw-surface-viewport-changed",
+            Self::Lease => "draw-surface-lease",
+            Self::ToolbarOwner => "draw-surface-toolbar-owner",
+            Self::Focus => "draw-surface-focus",
+            Self::WindowClass => "draw-surface-window-class",
+            Self::ExistingChild => "draw-surface-existing-child",
+            Self::Create => "draw-surface-create",
+            Self::Marker => "draw-surface-marker",
+            Self::NativeAssociation => "draw-surface-native-association",
+            Self::LayeredAttributes => "draw-surface-layered-attributes",
+            Self::Show => "draw-surface-show",
+            Self::OwnerRecheck => "draw-surface-owner-recheck",
+        }
+    }
+}
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.fixture_category())
+    }
+}
+impl std::error::Error for OpenError {}
+
 /// Guard owns this exact HWND; keep it before the owning LivePage WebView.
 pub struct Surface(Rc<Instance>);
 impl Surface {
@@ -515,7 +558,7 @@ impl Surface {
         style: Style,
         admitted: Rc<dyn Fn() -> bool>,
         notice: Rc<dyn Fn(Notice)>,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, OpenError> {
         unsafe {
             let controller = view.controller();
             let (parent_hwnd, parent_client, observed) = sample(
@@ -525,20 +568,22 @@ impl Surface {
                 viewport.scroll_x,
                 viewport.scroll_y,
             )
-            .ok_or("pencil native geometry unavailable")?;
-            if observed != viewport || !admitted() {
-                return Err("pencil lease changed".into());
+            .ok_or(OpenError::Geometry)?;
+            if observed != viewport {
+                return Err(OpenError::ViewportChanged);
+            }
+            if !admitted() {
+                return Err(OpenError::Lease);
             }
             let toolbar = match toolbar {
                 Some(t) => {
                     let c = t.controller();
-                    let h = parent(&c, root).ok_or("invalid toolbar owner")?;
+                    let h = parent(&c, root).ok_or(OpenError::ToolbarOwner)?;
                     Some((h, c))
                 }
                 None => None,
             };
-            focus(root, parent_hwnd, toolbar.as_ref().map(|t| t.0))
-                .ok_or("pencil owner lacks focus")?;
+            focus(root, parent_hwnd, toolbar.as_ref().map(|t| t.0)).ok_or(OpenError::Focus)?;
             let inst = HINSTANCE(GetWindowLongPtrW(root, GWLP_HINSTANCE) as _);
             let class = WNDCLASSW {
                 hInstance: inst,
@@ -551,11 +596,11 @@ impl Surface {
                 if GetClassInfoW(Some(inst), CLASS, &mut existing).is_err()
                     || existing.lpfnWndProc.map(|p| p as *const ()) != Some(wnd_proc as *const ())
                 {
-                    return Err("unexpected pencil window class".into());
+                    return Err(OpenError::WindowClass);
                 }
             }
             if FindWindowExW(Some(parent_hwnd), None, CLASS, PCWSTR::null()).is_ok() {
-                return Err("page already has a pencil child".into());
+                return Err(OpenError::ExistingChild);
             }
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
@@ -570,7 +615,8 @@ impl Surface {
                 None,
                 Some(inst),
                 None,
-            )?;
+            )
+            .map_err(|_| OpenError::Create)?;
             let i = Rc::new(Instance {
                 hwnd,
                 root,
@@ -586,9 +632,9 @@ impl Surface {
                 admitted,
                 notice,
             });
-            if let Err(e) = SetPropW(hwnd, MARKER, Some(HANDLE(Rc::as_ptr(&i).cast_mut().cast()))) {
+            if SetPropW(hwnd, MARKER, Some(HANDLE(Rc::as_ptr(&i).cast_mut().cast()))).is_err() {
                 let _ = DestroyWindow(hwnd);
-                return Err(e.into());
+                return Err(OpenError::Marker);
             }
             let ptr = Rc::into_raw(i.clone());
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
@@ -597,10 +643,11 @@ impl Surface {
                 drop(Rc::from_raw(ptr));
                 let _ = RemovePropW(hwnd, MARKER);
                 let _ = DestroyWindow(hwnd);
-                return Err("pencil native association failed".into());
+                return Err(OpenError::NativeAssociation);
             }
             let surface = Self(i);
-            SetLayeredWindowAttributes(hwnd, KEY, 170, LWA_ALPHA)?;
+            SetLayeredWindowAttributes(hwnd, KEY, 170, LWA_ALPHA)
+                .map_err(|_| OpenError::LayeredAttributes)?;
             SetWindowPos(
                 hwnd,
                 Some(HWND_TOP),
@@ -609,9 +656,10 @@ impl Surface {
                 0,
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
+            )
+            .map_err(|_| OpenError::Show)?;
             if !surface.current() {
-                return Err("pencil owner changed".into());
+                return Err(OpenError::OwnerRecheck);
             }
             Ok(surface)
         }

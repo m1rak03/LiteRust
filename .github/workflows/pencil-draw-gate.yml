@@ -7,6 +7,9 @@ on:
       - 'examples/pencil_draw_fixture.rs'
       - 'examples/pencil_draw/**'
       - 'examples/annotation_layer/**'
+      - 'packaging/windows-compatibility.manifest'
+      - 'tools/check-windows-manifest.py'
+      - 'build.rs'
       - 'tests/pencil_draw_fixture_contract.rs'
       - 'tests/pencil_surface_model.rs'
       - 'src/pencil_surface*.rs'
@@ -44,9 +47,11 @@ jobs:
       - name: Build isolated native drawing example
         shell: pwsh
         run: |
-          $manifest = (Resolve-Path examples/annotation_layer/native-ci.manifest).Path
+          $manifest = (Resolve-Path packaging/windows-compatibility.manifest).Path
           cargo rustc --locked --release --example pencil_draw_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
           if ($LASTEXITCODE -ne 0) { throw 'Standalone draw example did not build' }
+          python -B tools/check-windows-manifest.py target/release/examples/pencil_draw_fixture.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture manifest verification failed' }
           $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]' })
           if ($loader.Count -ne 1) { throw 'Expected one pinned x64 WebView2Loader' }
           Copy-Item $loader[0].FullName target/release/examples/WebView2Loader.dll
