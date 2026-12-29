@@ -173,10 +173,19 @@ impl Browser {
     }
 
     fn eligible(&self, id: u64, page: &LivePage) -> Option<bool> {
+        self.eligible_with_metadata(id, page, None)
+    }
+
+    fn eligible_with_metadata(
+        &self,
+        id: u64,
+        page: &LivePage,
+        known: Option<(bool, bool)>,
+    ) -> Option<bool> {
         if self.is_visible_tab(id) || page.foreground || page.busy() || page.loading {
             return None;
         }
-        let (pinned, external) = self.pinned_and_external(id, page)?;
+        let (pinned, external) = known.or_else(|| self.pinned_and_external(id, page))?;
         if pinned {
             return None;
         }
@@ -424,7 +433,12 @@ impl Browser {
                                     page.idle_hint_approved,
                                     self.resources.pending.is_some(),
                                 )
-                                && self.eligible(id, page) == Some(true) =>
+                                // The immediately preceding match already resolved the
+                                // tab/group metadata. No native call or mutation occurs
+                                // before this guard. Reuse it only for this decision;
+                                // later release/commit checks still read fresh metadata.
+                                && self.eligible_with_metadata(id, page, Some((false, true)))
+                                    == Some(true) =>
                         {
                             if let Some(approved) = page.idle_hint_approved {
                                 use_low = approved;
