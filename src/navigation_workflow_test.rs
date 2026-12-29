@@ -194,6 +194,7 @@ pub(super) fn run() -> Result<()> {
             || matches!(
                 phase.as_str(),
                 "work"
+                    | "performance-lab"
                     | "reopen"
                     | "smart"
                     | "checkpoint"
@@ -383,6 +384,23 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
         ]);
     }
     match phase{
+        "performance-lab"=>p.extend([
+            ("open Settings in the owned toolbar",click(T,"#settings-button")),
+            ("select Performance category",click(T,"[data-settings-category='performance']")),
+            ("open the separate lab tab",click(T,"#open-performance-lab")),
+            ("no unsolicited memory sampling",wait(T,"state.url==='literust://performance-lab' && document.getElementById('lab-history').children.length===0 && document.getElementById('lab-private').textContent==='—'")),
+            ("explicitly measure real Win32 resource inventory",click(T,"#lab-refresh")),
+            ("render complete observed private commit, working set and CPU",wait(T,r#"(() => {
+                const text=id=>document.getElementById('lab-'+id).textContent;
+                const processes=Number(text('process')), mem=text('mem-coverage'), cpu=text('cpu-coverage');
+                return document.querySelectorAll('#lab-history li').length===1 && Number.isSafeInteger(processes) && processes>=2
+                    && mem===processes+'/'+processes && cpu===mem && /^\d[\d,.]* MiB$/.test(text('private'))
+                    && /^\d[\d,.]* MiB$/.test(text('working')) && /^\d[\d,.]*%$/.test(text('cpu'))
+                    && /WebView2 \d+\.\d+/.test(text('environment')) && text('service')==='2'
+                    && text('status')==='Measurement complete.'; })()"#)),
+            ("sample frame intervals of this toolbar only",click(T,"#lab-frames")),
+            ("finish exactly 24 frame intervals",wait(T,"document.getElementById('lab-frame-result').textContent.endsWith('n=24') && document.querySelectorAll('#lab-history li').length===1"))
+        ]),
         "queue"|"queue-reopen"=>p.extend(queue::plan(phase,url)),
         "decision"|"decision-reopen"=>p.extend(decision::plan(phase,title,url)),
         "goal"|"goal-reopen"=>p.extend(goal::plan(phase,title)),
@@ -946,7 +964,7 @@ impl Driver {
                     if !self.goal_start(b)? {
                         return Ok(false);
                     }
-                } else if matches!(self.phase.as_str(), "work" | "reopen") {
+                } else if matches!(self.phase.as_str(), "work" | "reopen" | "performance-lab") {
                     if b.current_url() != NEW_TAB || b.data.tabs.len() != 1 {
                         return Err("Unexpected work startup tab".into());
                     }

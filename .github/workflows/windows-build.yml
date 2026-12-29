@@ -244,6 +244,8 @@ jobs:
       - run: node tools/test-settings-sidebar.cjs
       - run: node tools/test-shortcuts.cjs
       - run: node tools/test-tab-resources.cjs
+      - run: node tools/test-performance-lab.cjs
+      - run: node tools/test-performance-lab-launcher.cjs
       - run: node tools/test-themed-pages.cjs
       - run: node tools/test-ui.cjs
       - run: node tools/test-v013.cjs

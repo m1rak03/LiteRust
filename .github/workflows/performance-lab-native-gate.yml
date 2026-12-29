@@ -1,0 +1,122 @@
+name: Native Performance Lab preview (not a release)
+on:
+  push:
+    branches:
+      - 'dot/0.23-performance-preview'
+    paths:
+      - '.github/workflows/performance-lab-native-gate.yml'
+      - 'src/performance_lab*.rs'
+      - 'src/main.rs'
+      - 'src/storage.rs'
+      - 'src/navigation_workflow_test.rs'
+      - 'tests/performance_lab_*.rs'
+      - 'tools/test-performance-lab-launcher.cjs'
+      - 'tools/test-nav-workflows-windows.cjs'
+      - 'tools/nav-workflow-hit.js'
+      - 'ui/performance-lab.js'
+      - 'ui/toolbar.html'
+      - 'ui/strings.tsv'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-lab:
+    if: github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/dot/0.23-performance-preview'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      EXPECTED_HEAD: ${{ github.sha }}
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the exact isolated preview and disposable Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Disposable hosted x64 Windows required' }
+          if ($env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or $env:GITHUB_REF -cne 'refs/heads/dot/0.23-performance-preview') { throw 'Only the isolated preview branch is allowed' }
+          if ($env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch')) { throw 'Unexpected workflow trigger' }
+          $head = (git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $env:EXPECTED_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong preview source' }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing source tree' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview sources differ' }
+          New-Item -ItemType Directory -Path performance-lab-evidence | Out-Null
+          @("head=$head", "tree=$tree", "ref=$($env:GITHUB_REF)", "run=$($env:GITHUB_RUN_ID)", "attempt=$($env:GITHUB_RUN_ATTEMPT)") | Set-Content performance-lab-evidence/source.txt
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check explicit phase isolation and Lab model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustc --version | Set-Content performance-lab-evidence/tools.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain unavailable' }
+          node --version | Add-Content performance-lab-evidence/tools.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Node unavailable' }
+          node tools/test-performance-lab-launcher.cjs 2>&1 | Tee-Object performance-lab-evidence/launcher.log
+          if ($LASTEXITCODE -ne 0) { throw 'Explicit owned Lab phase unavailable' }
+          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service 2>&1 | Tee-Object performance-lab-evidence/model.log
+          if ($LASTEXITCODE -ne 0) { throw 'Lab model failed' }
+      - name: Build candidate and record pinned x64 loader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --release --bin literust-browser 2>&1 | Tee-Object performance-lab-evidence/build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Preview browser build failed' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview sources changed during build' }
+          $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1[\\/]x64[\\/]WebView2Loader\.dll$' })
+          if ($loader.Count -ne 1) { throw 'Expected exactly one pinned x64 WebView2 loader' }
+          Copy-Item $loader[0].FullName target/release/WebView2Loader.dll
+          Get-FileHash -Algorithm SHA256 target/release/literust-browser.exe,target/release/WebView2Loader.dll | Format-List | Out-File performance-lab-evidence/hashes.txt
+      - name: Native Windows WebView2 Lab through the real toolbar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The owned launcher creates its own empty temporary profile and local fixture,
+          # performs bounded WebView2-controller input, and requires zero served documents.
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          node tools/test-nav-workflows-windows.cjs $exe performance-lab 2>&1 | Tee-Object performance-lab-evidence/native.log
+          $code = $LASTEXITCODE
+          "native_exit=$code" | Add-Content performance-lab-evidence/source.txt
+          if ($code -ne 0) { throw 'Native Performance Lab proof NOT verified' }
+          $lines = @(Get-Content performance-lab-evidence/native.log)
+          $expected = @(
+            'ok: owned foreground and initial model',
+            'ok: open Settings in the owned toolbar',
+            'ok: select Performance category',
+            'ok: open the separate lab tab',
+            'ok: no unsolicited memory sampling',
+            'ok: explicitly measure real Win32 resource inventory',
+            'ok: render complete observed private commit, working set and CPU',
+            'ok: sample frame intervals of this toolbar only',
+            'ok: finish exactly 24 frame intervals'
+          )
+          $stages = @($lines | Where-Object { $_ -clike 'ok:*' })
+          if (($stages -join "`n") -cne ($expected -join "`n") -or $lines[-1] -cne 'PASS performance-lab; owned HTTP documents: 0' -or @($lines | Where-Object { $_ -clike 'PASS*' }).Count -ne 1) { throw 'Missing or ambiguous native Lab acceptance receipts' }
+          'Native Lab passed only on this isolated hosted fixture. Not a per-site or customer-PC measurement, memory saving, input latency or full benchmark result.' | Write-Output
+      - name: Retain only bounded verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-lab-native-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            performance-lab-evidence/source.txt
+            performance-lab-evidence/tools.txt
+            performance-lab-evidence/launcher.log
+            performance-lab-evidence/model.log
+            performance-lab-evidence/build.log
+            performance-lab-evidence/hashes.txt
+            performance-lab-evidence/native.log
+          if-no-files-found: error
+          retention-days: 7

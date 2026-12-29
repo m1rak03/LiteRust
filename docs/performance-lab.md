@@ -1,0 +1,60 @@
+# Performance Lab (0.23 candidate)
+
+Open **Settings → Performance → Performance Lab** in a normal window. This
+opens a service tab. Opening it does not measure anything. The original
+settings resource controls and normal page behavior remain unchanged.
+
+- **Measure now**: deduplicated process IDs from the toolbar, dock and loaded
+  content view environments for this window, plus the LiteRust process. It
+  does not inspect site content, attribute RAM to tabs, or include separate
+  VPN helpers or unrelated/private windows' environments. Shared environments
+  may include processes also used by another window.
+- **Private committed memory** is not the same as resident RAM. **Summed
+  working sets** can count shared resident pages more than once. CPU is
+  normalized to the sampler's processor count for a ~450 ms interval.
+  On request, the lab uses two bounded WebView2 process inventories. It
+  requires each reported environment's browser PID, retains the same live OS
+  handles across the second inventory, checks process creation before the
+  first capture and reads CPU from those same objects. The process handle
+  requests SYNCHRONIZE and checks `WaitForSingleObject(handle, 0) == WAIT_TIMEOUT`
+  before and after each metric read. A signalled, failed or unexpected wait
+  is rejected; the undefined live-process exit timestamp is not used. The denominator keeps
+  all observed positive IDs from both valid lists and the separately
+  identified host. Missing or unstable lists, unknown/equal/new births,
+  inaccessible or exited processes and anomalous clocks cannot establish
+  full coverage. The lab records only aggregate values; an OS process can
+  still be shared, and membership is only an observation of that time.
+  Coverage is reported per metric; ≥ indicates an incomplete observed sum;
+  a dash means unavailable, not zero. Tab counts are for the selected
+  workspace, captured when the native PID inventory is requested.
+- **Run 5 samples**: at most five, with a one-second pause after each
+  completed sample. Stop, hiding the panel, leaving its owner, or losing
+  focus cancels pending display work. One existing noninterruptible native
+  interval may finish; a stale reply cannot update the panel.
+- **Set comparison baseline**: a local arithmetic difference in private
+  commit. Only complete samples with matching build, runtime, platform,
+  tab counts and process count are compared. Counts are not identities;
+  this is not a controlled A/B experiment or evidence of savings.
+- **Measure panel frame intervals**: 24 actual requestAnimationFrame
+  intervals of this panel, median and nearest-rank p95, with a 3 s timeout.
+  These are not GPU timings, site responsiveness, browser startup or
+  end-to-end input latency. No synthetic click is issued to a site.
+- No automatic launch-time tests, metrics upload, site inputs or saved
+  history. The last 12 successful observations stay in the panel until
+  the owner/panel changes. There is no memory-saving toggle here.
+
+## Reproducible checks
+
+1. Chromium: `node tools/test-performance-lab.cjs` (Playwright, optionally
+   set `LITERUST_CHROMIUM`). Uses the real toolbar and actual rendered frame
+   intervals, with injected Win32-shaped resource values, never real Win32
+   memory/CPU. Checks Settings clicks, both languages, stop/caps, private and
+   stale scope boundaries, zero/unknown/partial and no network requests.
+2. Real Windows/WebView2 gate, explicitly opt in on a disposable test machine:
+   `node tools/test-nav-workflows-windows.cjs <path-to-literust-browser.exe> performance-lab`.
+   This uses the app's isolated owned-workflow harness, not a user profile,
+   not part of the default suite. Checks the normal toolbar click path,
+   complete native coverage, positive process inventory, CPU, private commit
+   and working-set display, the actual active runtime, visible frame timings,
+   and no owned fixture-page loads. The gate must actually be run before
+   claiming runtime verification. Playback or other user content is not tested.

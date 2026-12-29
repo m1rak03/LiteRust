@@ -89,6 +89,101 @@ async function checkDownloadFormatting(browser, html) {
   }
 }
 
+// The native manager publishes a full snapshot at each progress tick. Updating
+// one running item must not reassign all progress bars and hidden action buttons.
+async function checkDownloadMutationWork(browser,html){
+  for(const language of ['ru','en']){
+    const page=await browser.newPage({offline:true,viewport:{width:690,height:600}});
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    try{
+      await page.setContent(html);
+      const measured=await page.evaluate(language=>{
+        document.documentElement.lang=language;
+        window.sent=[];window.ipc={postMessage:m=>sent.push(JSON.parse(m))};
+        window.openPanel('downloads-manager');
+        // The host's real maximum history is 300 records and sends u64 sizes.
+        const entries=Array.from({length:300},(_,i)=>({
+          id:i+1,name:'Item '+(i+1)+'.zip',source:'https://fixture.example/'+i,
+          status:'completed',started_at:1700000000+i,has_folder:true,
+          progress:{received:i===5?0:i===6?18446744073709552000:4096,total:i===6?18446744073709552000:4096,
+            can_pause:false,can_resume:false,can_cancel:false}
+        }));
+        Object.assign(entries[0],{status:'running',progress:{received:50,total:1000,can_pause:true,can_cancel:true,can_resume:false}});
+        Object.assign(entries[1],{status:'paused',progress:{received:17,total:null,can_pause:false,can_cancel:true,can_resume:true}});
+        Object.assign(entries[2],{status:'interrupted',has_folder:false,progress:{received:0,total:0,can_pause:false,can_cancel:false,can_resume:false}});
+        const root=document.getElementById('download-list');
+        const get=id=>root.querySelector('[data-download-id="'+id+'"]');
+        const buttons=id=>Array.from(get(id).querySelectorAll('button'));
+        const bar=id=>get(id).querySelector('progress');
+        const publish=()=>window.downloadManagerUpdate(structuredClone(entries));
+        function verify(entry){
+          const el=get(entry.id),p=entry.progress,progress=bar(entry.id);
+          const known=Number.isFinite(p.total)&&p.total>=0,determinate=known&&p.total>0;
+          if(el.querySelector('strong').textContent!==entry.name)throw Error('stale title '+entry.id);
+          if(determinate){
+            if(Number(progress.getAttribute('max'))!==p.total||Number(progress.getAttribute('value'))!==p.received||
+               !progress.hasAttribute('value')||!progress.hasAttribute('max')||progress.value!==Math.min(p.total,p.received))
+              throw Error('stale determinate value '+entry.id);
+          }else if(progress.hasAttribute('max')||progress.hasAttribute('value'))throw Error('indeterminate attribute leak '+entry.id);
+          if(progress.hidden===Boolean(p.can_cancel&&(determinate||(!known&&entry.status==='running'))))throw Error('progress hidden '+entry.id);
+          if(JSON.stringify(buttons(entry.id).map(b=>b.hidden))!==JSON.stringify([!p.can_pause,!p.can_resume,!p.can_cancel,!entry.has_folder]))
+            throw Error('stale actions '+entry.id);
+        }
+        publish();entries.forEach(verify);
+        const pause=buttons(1)[0],row=get(1),oldRows=Array.from(root.children);pause.focus();sent.length=0;
+        const observer=new MutationObserver(()=>{});
+        observer.observe(root,{attributes:true,attributeFilter:['max','value','hidden'],subtree:true});
+        const counts={max:0,value:0,hidden:0},changedRows=new Set();
+        for(let j=0;j<16;j++){
+          entries[0].progress.received+=7;publish();
+          for(const change of observer.takeRecords()){
+            counts[change.attributeName]++;
+            changedRows.add(change.target.closest('[data-download-id]').dataset.downloadId);
+          }
+          if(bar(1).value!==entries[0].progress.received)throw Error('live bytes not applied');
+        }
+        observer.disconnect();
+        const metrics={...counts,changedRows:Array.from(changedRows).sort((a,b)=>Number(a)-Number(b)),
+          focus:document.activeElement===pause,retained:oldRows.every((r,i)=>root.children[i]===r),messages:sent.length};
+        entries.forEach(verify);
+        // Exact updates still happen on status, unknown size, clamp, folder, and filter changes;
+        // forcing focus restoration onto a live control sends no unrelated command.
+        entries[0].status='paused';entries[0].progress.can_pause=false;entries[0].progress.can_resume=true;
+        publish();verify(entries[0]);if(document.activeElement!==buttons(1)[1])throw Error('pause->resume did not preserve keyboard context');
+        entries[0].status='running';entries[0].progress.can_pause=true;entries[0].progress.can_resume=false;entries[0].progress.total=null;publish();verify(entries[0]);
+        entries[0].progress.total=2;publish();verify(entries[0]); // native progress clamps >total
+        entries[0].progress.total=1200;publish();verify(entries[0]); // changing total must expose raw prior value
+        entries[0].status='completed';entries[0].progress.can_pause=false;entries[0].progress.can_cancel=false;
+        publish();verify(entries[0]);if(document.activeElement!==buttons(1)[3])throw Error('completion did not focus folder');
+        const filter=document.getElementById('download-filter');
+        filter.value='live';filter.dispatchEvent(new Event('change'));
+        if(!get(1).hidden||get(2).hidden||document.activeElement.id!=='download-search')throw Error('live filter/focus regression');
+        filter.value='all';filter.dispatchEvent(new Event('change'));
+        const search=document.getElementById('download-search');search.value='Item 1.zip';search.dispatchEvent(new Event('input'));
+        if(Array.from(root.children).filter(el=>!el.hidden).length!==1||get(1).hidden)throw Error('search changed');
+        search.value='';search.dispatchEvent(new Event('input'));
+        // Hidden panel ignores snapshots already, while the fresh host snapshot when reopening
+        // must be rendered immediately. Updates aren't coalesced or retained across panels.
+        window.openPanel('bookmarks-manager');
+        const closedSnapshot=root.outerHTML;
+        entries[0].name='Changed while hidden.zip';entries[0].progress.received=1200;entries[0].has_folder=false;publish();
+        if(root.outerHTML!==closedSnapshot)throw Error('hidden panel rendered');
+        window.openPanel('downloads-manager');publish();verify(entries[0]);
+        if(get(1)!==row||get(1).querySelector('strong').textContent!==entries[0].name)throw Error('reopening lost current snapshot');
+        entries.shift();publish();if(get(1))throw Error('removed record still displayed');
+        return metrics;
+      },language);
+      console.log('download-dom-work '+language+' '+JSON.stringify(measured));
+      assert(measured.focus&&measured.retained&&measured.messages===0);
+      assert.equal(measured.max,0,'unchanged totals must not rewrite native progress attributes');
+      assert.equal(measured.value,16,'one changed received value per snapshot');
+      assert.equal(measured.hidden,0,'unchanged visibility must not rewrite hidden attributes');
+      assert.deepEqual(measured.changedRows,['1']);
+      assert.deepEqual(errors,[]);
+    }finally{await page.close();}
+  }
+}
+
 async function run() {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -99,6 +194,7 @@ async function run() {
     const html = fs.readFileSync('ui/toolbar.html', 'utf8')
       .replace('/* APPEARANCE_SCRIPT */', fs.readFileSync('ui/appearance.js', 'utf8'));
     await checkDownloadFormatting(browser,html);
+    await checkDownloadMutationWork(browser,html);
     // The native bookmark commands are unavailable in private windows. Both
     // settings categories must say so before offering a pointless file picker.
     const findings = [];

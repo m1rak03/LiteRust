@@ -14,6 +14,11 @@ mod browser_suggestions;
 mod history_observer;
 #[cfg(windows)]
 mod history_runtime;
+mod performance_lab;
+#[cfg(windows)]
+mod performance_lab_native;
+#[cfg(windows)]
+mod performance_lab_policy;
 use literust_browser::{history_cursor::Intent as NavigationIntent, history_page};
 #[cfg(windows)]
 mod checkpoint_copy_focus;
@@ -291,6 +296,8 @@ enum UiCommand {
         context_key: String,
     },
     ShowOffice,
+    ShowPerformanceLab,
+    PerformanceLabSample(performance_lab::Ticket),
     OfficeCaptureSelection,
     OfficeLoad {
         request: u32,
@@ -737,6 +744,8 @@ enum AppEvent {
     #[cfg(windows)]
     ResourcesMeasured(webview_resources::Sample),
     #[cfg(windows)]
+    PerformanceLabMeasured(performance_lab::Ticket, webview_resources::Sample),
+    #[cfg(windows)]
     SavePageFinished {
         saved: bool,
         cancelled: bool,
@@ -1056,6 +1065,8 @@ struct Browser {
     shortcut_catalog: Vec<(&'static str, String, &'static str)>,
     dirty: std::cell::Cell<bool>,
     resources: browser_resources::Controller,
+    #[cfg(windows)]
+    performance_lab: performance_lab::State,
     note_cache: std::cell::RefCell<Option<notes::Notebook>>,
     note_save_at: Option<std::time::Instant>,
     translation_request: u64,
@@ -1174,6 +1185,8 @@ impl Browser {
             data,
             dirty: std::cell::Cell::new(false),
             resources: Default::default(),
+            #[cfg(windows)]
+            performance_lab: Default::default(),
             note_cache: Default::default(),
             note_save_at: None,
             translation_request: 0,
@@ -1845,6 +1858,11 @@ impl Browser {
                 .map(|t| {
                     let (icon, title) = match t.url.as_str() {
                         NEW_TAB => ("home", self.ui_language.pick("Новая вкладка", "New tab")),
+                        storage::PERFORMANCE_LAB => (
+                            "settings",
+                            self.ui_language
+                                .pick("Лаборатория производительности", "Performance Lab"),
+                        ),
                         storage::OFFICE => (
                             "print",
                             self.ui_language.pick("Офисный центр", "Office Center"),
@@ -3715,6 +3733,12 @@ impl Browser {
                 }
             }
             UiCommand::ShowSettings => self.open_service(storage::SETTINGS),
+            UiCommand::ShowPerformanceLab => {
+                if !self.private_mode {
+                    self.open_service(storage::PERFORMANCE_LAB);
+                }
+            }
+            UiCommand::PerformanceLabSample(t) => self.lab_measure(t),
             UiCommand::ShowOffice => {
                 if !self.private_mode {
                     self.open_service(storage::OFFICE);
@@ -6673,6 +6697,10 @@ fn create_browser_with_fixture_toolbar(
                 "/* OFFICE_HOST_SCRIPT */",
                 include_str!("../ui/office-host.js"),
             )
+            .replace(
+                "/* PERFORMANCE_LAB_SCRIPT */",
+                include_str!("../ui/performance-lab.js"),
+            )
             .replace("{{LITERUST_VERSION}}", env!("CARGO_PKG_VERSION")),
         language,
     ))?;
@@ -6962,6 +6990,8 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
         }
         #[cfg(windows)]
         AppEvent::ResourcesMeasured(sample) => browser.display_resources(&sample),
+        #[cfg(windows)]
+        AppEvent::PerformanceLabMeasured(t, s) => browser.lab_complete(t, s),
         #[cfg(windows)]
         AppEvent::SavePageFinished { saved, cancelled } => {
             if saved {

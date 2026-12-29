@@ -1032,3 +1032,27 @@ VPN-сервер изменён без перезапуска. Доступно�
 Снимки задач	Task checkpoints
 Сгруппировать вкладки с одной страницы…	Group tabs from the same page…
 Вкладки в новой группе	Tabs in the new group
+Лаборатория производительности	Performance Lab
+Измерения запускаются вручную. Ничего не отправляется: история хранится только в этой вкладке до выхода.	Measurements run on demand. Nothing is sent: observations stay in this tab until you leave.
+Область: процесс LiteRust и среды WebView2 панелей и загруженных страниц этого окна. Замер не включает отдельные процессы VPN и отдельные среды предпросмотра печати/PDF. Общие процессы могут обслуживать другие окна. Память отдельных вкладок не вычисляется.	Scope: the LiteRust host and WebView2 environments of this window’s toolbar, dock and loaded pages. This does not include separate VPN processes or separate print-preview/PDF environments. Shared processes may serve other windows. Per-tab memory is not measured.
+Измерить сейчас	Measure now
+Серия из 5 замеров	Run 5 samples
+До пяти коротких выборок CPU с паузой в секунду. Настройки, вкладки и сайты не изменяются.	Up to five short CPU samples with a one-second pause. No settings, tabs or sites are changed.
+Выделенная частная память	Private committed memory
+Сумма рабочих наборов	Sum of working sets
+Загрузка CPU	CPU use
+Процессов в перечне	Inventoried processes
+Память: измерено процессов	Memory: measured processes
+CPU: измерено процессов	CPU: measured processes
+Вкладки с движком в пространстве	Loaded content tabs in this workspace
+Вкладки без движка в пространстве	Unloaded content tabs in this workspace
+Служебные вкладки без отдельного движка	Service tabs without a dedicated view
+Рабочий набор включает общие физические страницы: сумма может считать их повторно. Прочерк означает «нет данных», а не ноль.	Working sets include shared physical pages: their sum may count them twice. A dash means unavailable, not zero.
+Сравнить со следующим замером	Set comparison baseline
+Отклик панели	Panel responsiveness
+24 интервала отрисовки только этой панели. Не тест скорости запуска браузера или загрузки сайтов.	24 rendering intervals on this panel only. Not a browser startup or page-load benchmark.
+Проверить кадры панели	Measure panel frame intervals
+История наблюдений	Recent observations
+Другие проверки	Other tests
+Запуск браузера, переключение настоящих вкладок, загрузка страниц и сравнение настроек требуют изолированного Windows-теста. Здесь они пока недоступны.	Browser startup, switching real tabs, page loads and configuration comparisons require an isolated Windows benchmark. They are not available here yet.
+Остановить замер	Stop measurement

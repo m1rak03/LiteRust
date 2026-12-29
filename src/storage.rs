@@ -7,6 +7,7 @@ use std::{
 };
 use url::Url;
 
+pub const PERFORMANCE_LAB: &str = "literust://performance-lab";
 pub const OFFICE: &str = "literust://office";
 pub const SETTINGS: &str = "literust://settings";
 pub const APPEARANCE: &str = "literust://appearance";
@@ -15,6 +16,7 @@ pub const ABOUT: &str = "literust://about";
 pub const ACCOUNTS: &str = "literust://accounts";
 pub fn service_panel(url: &str) -> Option<&'static str> {
     match url {
+        PERFORMANCE_LAB => Some("performance-lab"),
         OFFICE => Some("office"),
         SETTINGS => Some("settings"),
         BOOKMARKS => Some("bookmarks-manager"),
@@ -67,6 +69,7 @@ pub fn valid_tab_url(input: &str) -> bool {
             | PASSWORDS
             | ABOUT
             | ACCOUNTS
+            | PERFORMANCE_LAB
             | OFFICE
     ) || valid_web_url(input)
 }
@@ -187,7 +190,7 @@ impl Tab {
         self.scroll_position = None;
         self.title = match next {
             NEW_TAB | BOOKMARKS | HISTORY | DOWNLOADS | SETTINGS | APPEARANCE | PASSWORDS
-            | ABOUT | ACCOUNTS | OFFICE => Self::internal(next).title,
+            | ABOUT | ACCOUNTS | OFFICE | PERFORMANCE_LAB => Self::internal(next).title,
             _ => Self::title_for(next),
         };
     }
@@ -216,7 +219,7 @@ impl Tab {
     fn title_for(url: &str) -> String {
         match url {
             NEW_TAB | BOOKMARKS | HISTORY | DOWNLOADS | SETTINGS | APPEARANCE | PASSWORDS
-            | ABOUT | ACCOUNTS | OFFICE => Self::internal(url).title,
+            | ABOUT | ACCOUNTS | OFFICE | PERFORMANCE_LAB => Self::internal(url).title,
             _ => Url::parse(url)
                 .ok()
                 .and_then(|value| value.host_str().map(str::to_owned))
@@ -225,6 +228,7 @@ impl Tab {
     }
     pub fn internal(url: &str) -> Self {
         let title = match url {
+            PERFORMANCE_LAB => "Лаборатория производительности",
             OFFICE => "Офисный центр",
             SETTINGS => "Настройки",
             APPEARANCE => "Оформление",
