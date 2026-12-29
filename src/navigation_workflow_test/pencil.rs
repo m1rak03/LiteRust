@@ -394,20 +394,19 @@ impl State {
                 if model.is_some() {
                     return Ok(false);
                 } // current lease quarantined/retired
-                let ack = b
-                    .pencil_fixture_acks()
-                    .ok_or("missing fixture ack witness")?;
-                if ack.len() != 4
-                    || !ack
-                        .iter()
-                        .zip([Mode::Drawing, Mode::Drawing, Mode::Review, Mode::Idle])
-                        .all(|((_, ok, actual), expected)| *ok && *actual == expected)
-                    || ack.windows(2).any(|a| a[0].0 >= a[1].0)
-                {
-                    return Err(
-                        "missing successful actual Begin/Undo/Done/final toolbar acknowledgments"
-                            .into(),
-                    );
+                let ack = b.pencil_fixture_acks();
+                if let Some(error) = super::pencil_failure::final_ack_issue(
+                    ack.as_deref(),
+                    [Mode::Drawing, Mode::Drawing, Mode::Review, Mode::Idle],
+                ) {
+                    // The exact fixture permit already keeps this bounded
+                    // trace across teardown. No additional native probe; a
+                    // diagnostic write failure cannot soften the rejection.
+                    if let Some((stage, cause)) = b.pencil_fixture_begin_trace() {
+                        let _ = writeln!(log, "pencil-draw-wait: {stage} {cause}");
+                        let _ = log.flush();
+                    }
+                    return Err(error.into());
                 }
                 if save() {
                     let f = sidecar(path)?;

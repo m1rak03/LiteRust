@@ -1,10 +1,68 @@
 //! Categorical read-only diagnostics for the owned hosted pencil fixture.
 //! Never render a raw error/URL/path or native input coordinates; unknown
 //! errors fall back to an opaque type or "unclassified" in the caller.
+/// Exact Finished oracle, with fixed failure categories. Never retain or log
+/// request IDs, actual modes, the owner or an adapter error.
+pub(super) fn final_ack_issue<M: Copy + Eq>(
+    acks: Option<&[(u64, bool, M)]>,
+    expected: [M; 4],
+) -> Option<&'static str> {
+    let Some(ack) = acks else {
+        return Some("final ack witness missing");
+    };
+    match ack.len() {
+        0 => return Some("final ack count zero"),
+        1 => return Some("final ack count one"),
+        2 => return Some("final ack count two"),
+        3 => return Some("final ack count three"),
+        4 => {}
+        _ => return Some("final ack count surplus"),
+    }
+    let refused = [
+        "final ack begin refused",
+        "final ack undo refused",
+        "final ack done refused",
+        "final ack action refused",
+    ];
+    let wrong_mode = [
+        "final ack begin mode",
+        "final ack undo mode",
+        "final ack done mode",
+        "final ack action mode",
+    ];
+    for (i, ((_, ok, actual), wanted)) in ack.iter().zip(expected).enumerate() {
+        if !*ok {
+            return Some(refused[i]);
+        }
+        if *actual != wanted {
+            return Some(wrong_mode[i]);
+        }
+    }
+    if ack.windows(2).any(|a| a[0].0 >= a[1].0) {
+        return Some("final ack order");
+    }
+    None
+}
+
 pub(super) fn cause(message: &str) -> Option<&'static str> {
     Some(match message {
         "fixture root missing" | "no profile root" => "receipt-scope",
         "invalid synthetic driver receipt" => "receipt-invalid",
+        "final ack witness missing" => "final-ack-witness-missing",
+        "final ack count zero" => "final-ack-count-zero",
+        "final ack count one" => "final-ack-count-one",
+        "final ack count two" => "final-ack-count-two",
+        "final ack count three" => "final-ack-count-three",
+        "final ack count surplus" => "final-ack-count-surplus",
+        "final ack begin refused" => "final-ack-begin-refused",
+        "final ack undo refused" => "final-ack-undo-refused",
+        "final ack done refused" => "final-ack-done-refused",
+        "final ack action refused" => "final-ack-action-refused",
+        "final ack begin mode" => "final-ack-begin-mode",
+        "final ack undo mode" => "final-ack-undo-mode",
+        "final ack done mode" => "final-ack-done-mode",
+        "final ack action mode" => "final-ack-action-mode",
+        "final ack order" => "final-ack-order",
         "drawing sidecar appeared before explicit Save" => "prior-sidecar",
         "native pencil owner changed"
         | "reload changed intended owner"

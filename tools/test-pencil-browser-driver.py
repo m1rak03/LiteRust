@@ -439,6 +439,25 @@ class Transport(unittest.TestCase):
                     driver.Reports(root,Live()).step(r'PENCIL_UNDO',.08)
                 self.assertNotIn('secret',str(err.exception))
                 self.assertNotIn('private.invalid',str(err.exception))
+    def test_finished_ack_failure_reports_exact_bounded_category_and_existing_trace(self):
+        labels=('final-ack-witness-missing','final-ack-count-zero','final-ack-count-one',
+                'final-ack-count-two','final-ack-count-three','final-ack-count-surplus',
+                'final-ack-begin-refused','final-ack-undo-refused','final-ack-done-refused',
+                'final-ack-action-refused','final-ack-begin-mode','final-ack-undo-mode',
+                'final-ack-done-mode','final-ack-action-mode','final-ack-order')
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            for label in labels:
+                with self.subTest(label=label):
+                    log.write_text('pencil-draw-wait: draw-child-ready draw-retired\n'
+                                   'pencil-fail: finished '+label+'\n')
+                    with self.assertRaisesRegex(RuntimeError,'phase=finished; cause='+label+'; readiness=draw-child-ready/draw-retired'):
+                        driver.Reports(root,Live()).step(r'PASS pencil',.05)
+            log.write_text('pencil-fail: finished final-ack-private-key\n')
+            with self.assertRaisesRegex(RuntimeError,'Invalid') as caught:
+                driver.Reports(root,Live()).step(r'PASS pencil',.05)
+            self.assertNotIn('private-key',str(caught.exception))
+
     def test_fatal_vocabulary_matches_rust_and_stage_is_not_raw(self):
         import re
         root=Path(__file__).resolve().parents[1]

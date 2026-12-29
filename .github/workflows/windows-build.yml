@@ -140,6 +140,11 @@ jobs:
           components: clippy
       - run: cargo test --locked --no-default-features
       - run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
+      - name: Test isolated link-owner transaction model (not native admission)
+        shell: bash
+        run: |
+          rustc --edition=2021 --test -D warnings tools/link-owner-stage/harness.rs -o "$RUNNER_TEMP/literust-link-owner-stage-tests"
+          "$RUNNER_TEMP/literust-link-owner-stage-tests"
       - run: python3 -B tools/test-tab-benchmark.py
       - run: pwsh -NoLogo -NoProfile -File tools/test-memory-sampling.ps1
   ui:
