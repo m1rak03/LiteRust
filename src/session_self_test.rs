@@ -646,9 +646,8 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     original_generations = ids.map(|id| browser.pages[&id].generation);
                     let id = browser
                         .data
-                        .workspaces
-                        .create("Workspace fixture")
-                        .ok_or("Could not create workspace")?;
+                        .create_workspace("Workspace fixture")
+                        .map_err(|_| "Could not create workspace")?;
                     browser.select_workspace(id);
                     if browser.data.workspace.current != Some(id)
                         || browser.data.tabs.len() != 1

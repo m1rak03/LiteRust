@@ -8,6 +8,11 @@ use std::{
 
 pub struct ProfileLock {
     _file: File,
+    // Only used by explicit sidecar operations. Failure to canonicalize does
+    // not change existing profile activation; the optional sidecar is disabled.
+    owned_root: Option<std::path::PathBuf>,
+    pencil_transaction: std::sync::Mutex<()>,
+    pencil_token: std::sync::Arc<()>,
 }
 impl ProfileLock {
     /// Takes ownership of an existing profile directory for maintenance.
@@ -25,7 +30,29 @@ impl ProfileLock {
             ),
             fs::TryLockError::Error(error) => error,
         })?;
-        Ok(Self { _file: file })
+        Ok(Self {
+            _file: file,
+            owned_root: root.canonicalize().ok(),
+            pencil_transaction: std::sync::Mutex::new(()),
+            pencil_token: std::sync::Arc::new(()),
+        })
+    }
+
+    pub(crate) fn owned_root(&self) -> Option<&Path> {
+        self.owned_root.as_deref()
+    }
+
+    /// Identity of this lock instance only. A released/reacquired lock must
+    /// reject old pending drafts, even when the path and file bytes match.
+    pub(crate) fn pencil_token(&self) -> &std::sync::Arc<()> {
+        &self.pencil_token
+    }
+
+    /// Serialize independent pencil slot callers even within one profile lock.
+    pub(crate) fn pencil_transaction(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
+        self.pencil_transaction
+            .lock()
+            .map_err(|_| io::Error::other("pencil transaction unavailable"))
     }
 
     pub fn acquire(root: &Path) -> io::Result<Self> {
@@ -124,6 +151,17 @@ pub(crate) fn preserve_damaged(path: &Path) -> io::Result<()> {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_guarded(path, bytes, || Ok(()))
+}
+
+/// Same as the regular profile writer, with a fallible local guard after
+/// the newly created staging file has been fully written and synced, and
+/// immediately before replacement. Nothing is published if that guard fails.
+pub(crate) fn atomic_write_guarded<E: From<io::Error>>(
+    path: &Path,
+    bytes: &[u8],
+    before_replace: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
     // Reports can be exported beside arbitrary user documents. Never open
     // or unlink a pre-existing neighbor as our staging file.
     let temp = path.with_file_name(format!(".literust-{}.pending", unique_id()?));
@@ -137,7 +175,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(&temp)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(error) = result.and_then(|()| fs::rename(&temp, path)) {
+    if let Err(error) = result
+        .map_err(E::from)
+        .and_then(|()| before_replace())
+        .and_then(|()| fs::rename(&temp, path).map_err(E::from))
+    {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }

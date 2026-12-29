@@ -1,7 +1,6 @@
-name: LiteRust Office installer candidate (artifact only)
+name: LiteRust installer candidate (artifact only)
 on:
-  workflow_dispatch:
-  # A new dispatch workflow is not registered until on default. The existing
+  # Reusable only: no direct dispatch can bypass the three required jobs. The existing
   # Windows Build calls this local workflow after the exact draft's
   # push or manual-run windows/core/ui jobs pass, without changing Main.
   workflow_call:
@@ -9,13 +8,13 @@ permissions:
   contents: read
 jobs:
   candidate-installer:
-    if: github.repository == 'm1rak03/LiteRust' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/dot/0.21.0-office-center'
+    if: github.repository == 'm1rak03/LiteRust' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/dot/0.21.0-office-center' || github.ref == 'refs/heads/dot/0.22.0-navigation')
     runs-on: windows-latest
     timeout-minutes: 55
     permissions:
       contents: read
     concurrency:
-      group: office-candidate-${{ github.sha }}
+      group: installer-candidate-${{ github.ref_name }}-${{ github.sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -33,7 +32,8 @@ jobs:
         run: |
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or
-              $env:GITHUB_REF -cne 'refs/heads/dot/0.21.0-office-center' -or
+              $env:GITHUB_REF -cnotin @('refs/heads/dot/0.21.0-office-center','refs/heads/dot/0.22.0-navigation') -or
+              $env:GITHUB_WORKFLOW_REF -cne "m1rak03/LiteRust/.github/workflows/windows-build.yml@$env:GITHUB_REF" -or
               $env:GITHUB_EVENT_NAME -cnotin @('workflow_dispatch', 'push') -or
               $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or
               $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Unexpected candidate checkout or runner' }
@@ -41,7 +41,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Staged changes differ from exact source' }
           git diff --quiet --
           if ($LASTEXITCODE -ne 0) { throw 'Tracked files differ from exact source' }
-          $qa = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-office-candidate-evidence"
+          $kind = if ($env:GITHUB_REF -ceq 'refs/heads/dot/0.22.0-navigation') { 'navigation' } else { 'office' }
+          "CANDIDATE_KIND=$kind" >> $env:GITHUB_ENV
+          $qa = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-installer-candidate-evidence"
           foreach ($pair in @(
             @('LITERUST_OFFICE_TEST_ARTIFACT_DIR','office-native'),
             @('LITERUST_OFFICE_BROWSER_TEST_ARTIFACT_DIR','office-browser'),
@@ -83,11 +85,15 @@ jobs:
       - id: meta
         name: Resolve version and filenames from exact package
         run: |
-          python -B tools/release_metadata.py --github-output "$env:GITHUB_OUTPUT"
+          if ($env:CANDIDATE_KIND -ceq 'navigation') {
+            python -B tools/navigation_candidate_metadata.py --github-output "$env:GITHUB_OUTPUT"
+          } else {
+            python -B tools/release_metadata.py --github-output "$env:GITHUB_OUTPUT"
+          }
           if ($LASTEXITCODE -ne 0) { throw 'Candidate metadata invalid' }
       - name: Archive clean source from Git objects
         run: |
-          python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-office-source"
+          python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-candidate-source"
           if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
       - name: Build candidate and verify pinned dependencies/runtime
         shell: pwsh
@@ -111,6 +117,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed' }
           cargo build --locked --release
           if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          python -B tools/check-windows-manifest.py target/release/literust-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Browser compatibility manifest verification failed' }
           $builtHash = (Get-FileHash target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "BUILT_BROWSER_SHA256=$builtHash" >> $env:GITHUB_ENV
           # Resolve the locked crate's exact member, independent of path separators.
@@ -155,6 +163,16 @@ jobs:
             node "tools/$test" $exe
             if ($LASTEXITCODE -ne 0) { throw "Native candidate test failed: $test" }
           }
+          if ($env:CANDIDATE_KIND -ceq 'navigation') {
+            python -B tools/test_navigation_candidate.py
+            if ($LASTEXITCODE -ne 0) { throw 'Navigation candidate contract failed' }
+            pwsh -NoLogo -NoProfile -File tools/test-navigation-candidate-visit.ps1
+            if ($LASTEXITCODE -ne 0) { throw 'Navigation candidate visit proof fixture failed' }
+            foreach ($test in @('test-history-tree-windows.cjs','test-history-cross-window-windows.cjs','test-nav-workflows-windows.cjs','test-snapshot-windows.cjs','test-queues-windows.cjs')) {
+              node "tools/$test" $exe
+              if ($LASTEXITCODE -ne 0) { throw "Packaged native navigation gate failed: $test" }
+            }
+          }
           node tools/test-office-dialog-cancel-windows.cjs $exe files
           if ($LASTEXITCODE -ne 0) { throw 'Actual file dialog cancellation not verified' }
           node tools/test-office-dialog-cancel-windows.cjs $exe print
@@ -189,7 +207,7 @@ jobs:
           "TESTED_INSTALLER_SHA256=$installerHash" >> $env:GITHUB_ENV
           "TESTED_BROWSER_SHA256=$browserHash" >> $env:GITHUB_ENV
           @("installer=$installerHash","browser=$browserHash") | Set-Content -LiteralPath "$env:CANDIDATE_EVIDENCE/pre-upgrade-hashes.txt"
-      - name: Test pinned stable 0.20.0 live upgrade/reinstall/uninstall
+      - name: Test branch-pinned stable live upgrade/reinstall/uninstall
         env:
           LITERUST_VERSION: ${{ steps.meta.outputs.version }}
           INSTALLER_NAME: ${{ steps.meta.outputs.installer }}
@@ -201,10 +219,9 @@ jobs:
         if: always() && env.CANDIDATE_EVIDENCE != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: LiteRust-office-qa-${{ github.sha }}-${{ github.run_attempt }}
+          name: LiteRust-${{ env.CANDIDATE_KIND }}-qa-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ env.CANDIDATE_EVIDENCE }}/**
-            target/release/*.log
           if-no-files-found: warn
           retention-days: 14
       - name: Seal exact successful candidate (no tag or release)
@@ -216,10 +233,10 @@ jobs:
         run: |
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Candidate checkout changed' }
-          python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-office-source-recheck"
+          python -B tools/package-source.py --output-dir "$env:RUNNER_TEMP/literust-candidate-source-recheck"
           if ($LASTEXITCODE -ne 0) { throw 'Source recomputation failed' }
-          $zip = Join-Path "$env:RUNNER_TEMP/literust-office-source" $env:SOURCE_ARCHIVE
-          $fresh = Join-Path "$env:RUNNER_TEMP/literust-office-source-recheck" $env:SOURCE_ARCHIVE
+          $zip = Join-Path "$env:RUNNER_TEMP/literust-candidate-source" $env:SOURCE_ARCHIVE
+          $fresh = Join-Path "$env:RUNNER_TEMP/literust-candidate-source-recheck" $env:SOURCE_ARCHIVE
           $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           $expectedHash = (Get-FileHash -LiteralPath $fresh -Algorithm SHA256).Hash.ToLowerInvariant()
           $recorded = (Get-Content -LiteralPath "${zip}.sha256" -Raw).TrimEnd([char]10,[char]13)
@@ -231,7 +248,7 @@ jobs:
               (Get-FileHash -LiteralPath target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256) { throw 'Verified installer or executable changed' }
           python -B tools/release_checksums.py $exe $zip
           if ($LASTEXITCODE -ne 0) { throw 'Candidate SHA256 manifest generation failed' }
-          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-office-candidate"
+          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-installer-candidate"
           Copy-Item -LiteralPath $exe,$zip,'packaging/SHA256SUMS.txt' -Destination $stage.FullName
           $rows = Get-Content -LiteralPath (Join-Path $stage.FullName 'SHA256SUMS.txt')
           if ($rows.Count -ne 2) { throw 'Expected exactly two payload checksums' }
@@ -250,8 +267,8 @@ jobs:
       - name: Upload verified draft artifact only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: LiteRust-office-candidate-${{ steps.meta.outputs.version }}-${{ github.sha }}-attempt${{ github.run_attempt }}
-          path: ${{ runner.temp }}/literust-office-candidate/*
+          name: LiteRust-${{ env.CANDIDATE_KIND }}-candidate-${{ steps.meta.outputs.version }}-${{ github.sha }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/literust-installer-candidate/*
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

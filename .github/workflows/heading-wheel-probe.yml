@@ -1,0 +1,87 @@
+name: "Standalone native wheel feasibility (#24; not a browser feature)"
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/heading-wheel-probe.yml'
+      - 'examples/heading_wheel_probe.rs'
+      - 'examples/heading_wheel/**'
+      - 'tests/heading_wheel_probe.rs'
+      - 'tools/*heading-wheel*'
+      - 'docs/heading-wheel-attended.ru.md'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  native-feasibility-only:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Gate contract and exact locked Tao/Wry build
+        shell: pwsh
+        run: |
+          python -B tools/test-heading-wheel-driver.py
+          if ($LASTEXITCODE -ne 0) { throw 'Unsafe standalone driver contract' }
+          cargo test --locked --no-default-features --test heading_wheel_probe
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone admission oracle failed' }
+          cargo build --locked --release --example heading_wheel_probe
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture did not build' }
+          $loader = @(Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0\.39\.1.*[\\/]x64[\\/]WebView2Loader.dll$' })
+          if ($loader.Count -ne 1) { throw 'Expected one pinned x64 loader' }
+          Copy-Item $loader[0].FullName target/release/examples/WebView2Loader.dll
+      - name: Package attended fixture only (not a passing test or browser release)
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$' -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong source commit' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked sources differ from the checked-out commit' }
+          $out = Join-Path $env:RUNNER_TEMP 'heading-wheel-attended-kit'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $files = [ordered]@{
+            'heading_wheel_probe.exe' = 'target/release/examples/heading_wheel_probe.exe'
+            'WebView2Loader.dll'      = 'target/release/examples/WebView2Loader.dll'
+            'run-attended.cmd'        = 'tools/heading-wheel-attended.cmd'
+            'README.ru.md'            = 'docs/heading-wheel-attended.ru.md'
+          }
+          $lines = foreach ($name in $files.Keys) {
+            $dst = Join-Path $out $name
+            Copy-Item -LiteralPath $files[$name] -Destination $dst
+            $digest = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            # Compare the staged copy with the file that was built or checked out.
+            if ($digest -ne (Get-FileHash -LiteralPath $files[$name] -Algorithm SHA256).Hash) { throw "Copy mismatch: $name" }
+            "$digest  $name"
+          }
+          $source = Join-Path $out 'SOURCE-COMMIT.txt'
+          Set-Content -LiteralPath $source -Value $head -Encoding ascii
+          $lines += (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() + '  SOURCE-COMMIT.txt'
+          $manifest = Join-Path $out 'SHA256SUMS'
+          Set-Content -LiteralPath $manifest -Value $lines -Encoding ascii
+          $sha = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          "Attended fixture only (not gate evidence). Source: $head. SHA256SUMS digest: $sha" >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload attended diagnostic kit before the independent raw gate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: heading-wheel-attended-win-x64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/heading-wheel-attended-kit/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Require actual OS route, Tao raw wheel and isolated WebView movement
+        shell: pwsh
+        run: |
+          python -B tools/heading-wheel-driver.py
+          if ($LASTEXITCODE -ne 0) { throw 'Unproven wheel source; do not replace it with DOM events or mark live sync accepted' }

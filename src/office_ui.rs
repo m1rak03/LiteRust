@@ -24,7 +24,7 @@ pub(super) struct State {
     clean_preview: bool,
     pending: Option<u32>,
     dialog_open: bool,
-    close_probe: Option<Option<u64>>,
+    close_probe: Option<(Option<u64>, Option<u64>)>,
     capture_request: Option<u64>,
     close_allow: Option<Option<u64>>,
     export: Option<literust_browser::office_export::ExportTransfer>,
@@ -87,7 +87,18 @@ impl State {
             false
         }
     }
-    fn revision(&self) -> Option<OfficeRevision> {
+    pub(super) fn cancel_window_close_probe(&mut self) -> bool {
+        if self.close_probe.is_some_and(|(tab, _)| tab.is_none()) {
+            self.close_probe = None;
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn draft_count(&self) -> u8 {
+        u8::from(self.dirty) + u8::from(self.sheet_dirty)
+    }
+    pub(super) fn revision(&self) -> Option<OfficeRevision> {
         self.session.as_ref().map(OfficeSession::revision)
     }
     fn current(&self, expected: &OfficeRevision) -> bool {
@@ -146,7 +157,11 @@ impl Browser {
         if self.office.close_probe.is_some() {
             return;
         }
-        self.office.close_probe = Some(tab);
+        let window_review = tab
+            .is_none()
+            .then(|| self.window_close_admitted())
+            .flatten();
+        self.office.close_probe = Some((tab, window_review));
         let proxy = self.proxy.clone();
         let session = revision.session;
         if self
@@ -155,6 +170,7 @@ impl Browser {
                 proxy.send_event(super::AppEvent::OfficeCloseChecked {
                     session: session.clone(),
                     tab,
+                    window_review,
                     allowed: serde_json::from_str::<bool>(&value).unwrap_or(false),
                 });
             })
@@ -167,15 +183,25 @@ impl Browser {
         &mut self,
         session: String,
         tab: Option<u64>,
+        window_review: Option<u64>,
         allowed: bool,
     ) {
-        if self.office.close_probe != Some(tab)
+        if self.office.close_probe != Some((tab, window_review))
             || !self.office.revision().is_some_and(|r| r.session == session)
         {
             return;
         }
         self.office.close_probe = None;
+        if tab.is_none()
+            && (window_review.is_none() || window_review != self.window_close_admitted())
+        {
+            let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
+            return;
+        }
         if !allowed || self.office.blocked() {
+            if tab.is_none() {
+                self.window_close_dismiss();
+            }
             let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
             self.notice(self.ui_language.pick(
                 "Сохраните или отмените правки в офисном центре перед закрытием.",

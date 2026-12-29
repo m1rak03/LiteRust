@@ -1,0 +1,13 @@
+#page-evidence{overflow:auto;padding:18px clamp(12px,4vw,36px)}
+#page-evidence .utility-heading{justify-content:flex-end}
+.page-evidence-panel{display:grid;gap:12px;max-width:1050px;margin:auto;min-width:0}
+.page-evidence-panel article,.page-evidence-panel section{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.page-evidence-panel article{padding:12px;margin-top:12px;border:1px solid var(--line,#aaa);border-radius:10px}
+.page-evidence-panel button{margin:4px 6px 4px 0;min-height:34px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.page-evidence-panel pre{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;max-height:240px;overflow:auto;border:1px solid var(--line,#aaa);padding:8px;border-radius:6px;font:inherit}
+.page-evidence-panel textarea{display:block;box-sizing:border-box;width:100%;max-width:100%;min-height:80px;resize:vertical;color:inherit;background:transparent;border:1px solid var(--line,#aaa);border-radius:6px;font:inherit}
+.page-evidence-panel button:focus-visible,#page-evidence-quick:focus-visible{outline:2px solid var(--accent,#96c9ef);outline-offset:1px}
+#page-evidence-quick{font-weight:700}
+.page-evidence-panel mark{text-decoration:underline;text-decoration-thickness:0.13em}
+
+#page-evidence-revisit[hidden]{display:none}

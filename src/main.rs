@@ -10,9 +10,40 @@ use literust_browser::{
 mod browser_diagnostics;
 mod browser_resources;
 mod browser_suggestions;
+#[cfg(windows)]
+mod history_observer;
+#[cfg(windows)]
+mod history_runtime;
+use literust_browser::{history_cursor::Intent as NavigationIntent, history_page};
+#[cfg(windows)]
+mod checkpoint_copy_focus;
+#[cfg(windows)]
+mod checkpoint_copy_focus_windows;
+mod checkpoint_copy_host;
+mod checkpoint_return_host;
+mod history_mode_host;
+#[cfg(windows)]
+mod link_menu_probe;
+#[cfg(windows)]
+mod link_origin_native;
+mod navigation_work_ui;
 mod office_ui;
+mod page_evidence_host;
+#[cfg(windows)]
+mod pencil_browser_host;
+mod smart_close_host;
+#[cfg(windows)]
+mod split_heading_ui;
 mod startup_trace;
+mod window_close_host;
+mod work_reminder_host;
 use startup_trace::Phase as StartupPhase;
+#[cfg(windows)]
+mod history_cross_window_self_test;
+#[cfg(windows)]
+mod history_tree_self_test;
+#[cfg(windows)]
+mod navigation_workflow_test;
 #[cfg(windows)]
 mod office_browser_self_test;
 #[cfg(windows)]
@@ -79,6 +110,13 @@ fn routed_builder(builder: WebViewBuilder<'_>, port: Option<u16>) -> WebViewBuil
         if let Some(port) = port {
             args.push(' ');
             args.push_str(&vpn::browser_args(port));
+        }
+        if let Some(fixture) = navigation_workflow_test::live_fixture_browser_args() {
+            // Only the validated, empty-profile native acceptance process sets this.
+            // Its exact synthetic hostname maps to its owned ephemeral listener.
+            assert!(port.is_none(), "Fixture must not use an external proxy");
+            args.push(' ');
+            args.push_str(fixture);
         }
         builder
             .with_devtools(false)
@@ -202,6 +240,56 @@ enum UiCommand {
     WindowDrag,
     DockReady,
     ShowTools,
+    PageEvidence {
+        command: page_evidence_host::Command,
+    },
+    WorkItemsMutate {
+        request: u64,
+        mutation: literust_browser::work_center::WorkMutation,
+    },
+    WorkRemindersDismiss {
+        ticket: u64,
+    },
+    WorkRemindersQuiet {
+        ticket: u64,
+        quiet: bool,
+    },
+    GoalEdit {
+        request: u64,
+        context_key: String,
+        edit: literust_browser::goal_session::Edit,
+    },
+    WorkItemsOpen {
+        id: u64,
+        revision: u64,
+        source_index: Option<usize>,
+    },
+    CheckpointMutate {
+        request: u64,
+        mutation: literust_browser::work_center::CheckpointMutation,
+        context_key: String,
+        preview_key: Option<String>,
+    },
+    CheckpointReturnTab {
+        id: u64,
+        tab_index: usize,
+        context_key: String,
+    },
+    TabObservationRefresh {
+        key: String,
+    },
+    CheckpointRefresh {
+        key: String,
+    },
+    CheckpointObserve {
+        id: u64,
+        tab_index: usize,
+        context_key: String,
+    },
+    CheckpointRestore {
+        id: u64,
+        context_key: String,
+    },
     ShowOffice,
     OfficeCaptureSelection,
     OfficeLoad {
@@ -436,6 +524,16 @@ enum UiCommand {
         index: usize,
         tab_id: Option<u64>,
     },
+    WindowCloseDecision {
+        window: String,
+        serial: String,
+        close: bool,
+    },
+    SmartCloseDecision {
+        window: String,
+        serial: String,
+        close: bool,
+    },
     ToggleBookmark,
     ShowBookmarks,
     ShowHistory,
@@ -506,6 +604,7 @@ impl std::fmt::Debug for UiCommand {
 }
 #[derive(Debug)]
 enum AppEvent {
+    CheckpointCopy(literust_browser::checkpoint_copy_protocol::Command),
     #[cfg(windows)]
     ExternalUrl(String),
     InitializePages,
@@ -516,7 +615,61 @@ enum AppEvent {
         navigation_serial: u64,
         command: UiCommand,
     },
+    HistoryMode(history_mode_host::Request),
+    HistoryVisit {
+        tab_id: u64,
+        generation: u64,
+        workspace: workspaces::Id,
+        navigation_serial: u64,
+        token: u64,
+        id: u64,
+    },
+    #[cfg(windows)]
+    NativeHistoryStarted {
+        tab_id: u64,
+        generation: u64,
+        serial: u64,
+    },
+    #[cfg(windows)]
+    NativeHistoryGap {
+        tab_id: u64,
+        generation: u64,
+        serial: u64,
+    },
+    #[cfg(windows)]
+    ObservationInvalidated {
+        tab_id: u64,
+        generation: u64,
+    },
+    #[cfg(windows)]
+    NativeHistoryTitle {
+        tab_id: u64,
+        generation: u64,
+        update: history_runtime::TitleUpdate,
+    },
+    #[cfg(windows)]
+    NativeHistoryFinished {
+        tab_id: u64,
+        generation: u64,
+        event: history_runtime::Finished,
+    },
     Ui(UiCommand),
+    #[cfg(windows)]
+    PencilCommand(literust_browser::pencil_adapter_state::Command),
+    #[cfg(windows)]
+    PencilEvent(literust_browser::pencil_adapter::Event),
+    #[cfg(windows)]
+    NativeLinkSelected(link_origin_native::Selected),
+    #[cfg(windows)]
+    ConfirmLinkGroup {
+        preview: link_origin_native::Preview,
+        title: String,
+        color: tab_groups::Color,
+    },
+    #[cfg(windows)]
+    HeadingCommand(literust_browser::split_heading_host::Command),
+    #[cfg(windows)]
+    HeadingReply(split_heading_ui::Reply),
     #[cfg(windows)]
     OfficePdfReaderStatus {
         id: u64,
@@ -527,6 +680,7 @@ enum AppEvent {
         id: u64,
     },
     OfficeCloseChecked {
+        window_review: Option<u64>,
         session: String,
         tab: Option<u64>,
         allowed: bool,
@@ -537,6 +691,13 @@ enum AppEvent {
         revision: u64,
         result: std::io::Result<(Catalog, ProfileDetails)>,
     },
+    #[cfg(windows)]
+    LiveRevisitCdp(page_evidence_host::live_revisit::Reply),
+    PageEvidenceCdp {
+        nonce: u64,
+        stage: page_evidence_host::Stage,
+        response: page_evidence_host::Response,
+    },
     OfficeSelectionCaptured {
         request: u64,
         document: TranslationDocument,
@@ -546,6 +707,23 @@ enum AppEvent {
         document: TranslationDocument,
         request: u64,
         text: Option<String>,
+    },
+    WindowCloseReading {
+        serial: u64,
+        site: literust_browser::window_close::Site,
+        reading: literust_browser::window_close::Reading,
+    },
+    SmartCloseAssessed {
+        ticket: literust_browser::smart_close::Ticket,
+        form: literust_browser::smart_close::Form,
+    },
+    CheckpointRefreshAssessed {
+        request: u64,
+        clean: bool,
+    },
+    CheckpointScroll {
+        ticket: literust_browser::checkpoint_scroll::Ticket,
+        position: Option<[i32; 2]>,
     },
     ReleaseAssessed {
         request: u64,
@@ -657,12 +835,23 @@ struct TranslationDocument {
 
 #[derive(Serialize)]
 struct ToolbarState<'a> {
+    #[cfg(windows)]
+    pencil_toolbar: Option<literust_browser::pencil_adapter_state::Model>,
+    goal_summary: Option<literust_browser::goal_session::Summary<'a>>,
+    #[cfg(windows)]
+    heading_sync: literust_browser::split_heading_host::ToolbarState,
     settings_tab: bool,
     password_autosave: bool,
     base_palette: &'a Option<storage::Palette>,
     saved_palettes: &'a std::collections::BTreeMap<String, storage::Palette>,
     service_panel: Option<&'static str>,
     print_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_return: Option<checkpoint_return_host::Card<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_copied_context: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab_observation: Option<checkpoint_return_host::TabObservation>,
     sidebar: &'a layout::Sidebar,
     local_profiles: Catalog,
     profile_details: Option<&'a ProfileDetails>,
@@ -727,6 +916,10 @@ struct WorkspaceSummary<'a> {
 
 #[derive(Serialize)]
 struct TabSummary<'a> {
+    goal_marked: bool,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_group: Option<link_origin_native::Preview>,
     id: u64,
     group: Option<u32>,
     title: &'a str,
@@ -743,12 +936,25 @@ struct SplitSummary<'a> {
 }
 
 struct LivePage {
+    #[cfg(windows)]
+    pencil_owner: literust_browser::pencil_adapter::PageRevocation,
     workspace: workspaces::Id,
     allow_internal_navigation: std::rc::Rc<std::cell::Cell<bool>>,
     pending_html_navigation: std::rc::Rc<std::cell::Cell<bool>>,
     downloads: std::rc::Rc<std::cell::Cell<usize>>,
     #[cfg(windows)]
     printing: std::rc::Rc<std::cell::Cell<bool>>,
+    #[cfg(windows)]
+    _link_menu: Option<link_origin_native::Guard>,
+    // Both observers detach before the owning WebView is closed.
+    #[cfg(windows)]
+    _history_source: Option<history_runtime::SourceGuard>,
+    #[cfg(windows)]
+    _history_observer: Option<history_observer::Observer>,
+    #[cfg(windows)]
+    history: std::rc::Rc<std::cell::RefCell<history_runtime::Runtime>>,
+    history_shell: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+    history_shell_delivered: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     view: WebView,
     last_used: u64,
     last_visible: std::time::Instant,
@@ -793,7 +999,15 @@ fn next_print_window_instance() -> u64 {
 }
 
 struct Browser {
+    #[cfg(windows)]
+    pencil_window: std::cell::RefCell<pencil_browser_host::State>,
+    #[cfg(windows)]
+    link_origin: link_origin_native::State,
     print_window_instance: u64,
+    #[cfg(windows)]
+    heading_sync: split_heading_ui::State,
+    smart_close: smart_close_host::State,
+    window_close: window_close_host::State,
     dock_animation: Option<DrawerAnimation>,
     dock_width: std::cell::Cell<f64>,
     dock_expanded: bool,
@@ -801,6 +1015,11 @@ struct Browser {
     suggestion_rows: u8,
     suggestions: browser_suggestions::Requests,
     panel: Option<String>,
+    history_mode_request: Option<history_mode_host::Request>,
+    navigation_work: navigation_work_ui::State,
+    checkpoint_return: checkpoint_return_host::State,
+    work_reminders: work_reminder_host::State,
+    page_evidence_host: page_evidence_host::State,
     dock_state_cache: std::cell::RefCell<String>,
     toolbar_state_cache: std::cell::RefCell<String>,
     local_profiles: Catalog,
@@ -851,6 +1070,7 @@ struct Browser {
     downloads: windows_platform::Downloads,
     next_tab_id: u64,
     next_generation: u64,
+    fresh_history_tabs: HashSet<u64>,
     usage_clock: u64,
     close_requested: bool,
     #[cfg(windows)]
@@ -885,8 +1105,14 @@ impl Browser {
             .saturating_add(1)
             .max(1);
         Self {
+            #[cfg(windows)]
+            link_origin: Default::default(),
             office: Default::default(),
             print_window_instance: next_print_window_instance(),
+            #[cfg(windows)]
+            heading_sync: Default::default(),
+            smart_close: Default::default(),
+            window_close: Default::default(),
             dock_animation: None,
             dock_width: std::cell::Cell::new(54.0),
             dock_expanded: false,
@@ -894,6 +1120,13 @@ impl Browser {
             suggestion_rows: 0,
             suggestions: Default::default(),
             panel: None,
+            history_mode_request: None,
+            navigation_work: Default::default(),
+            checkpoint_return: Default::default(),
+            work_reminders: Default::default(),
+            page_evidence_host: Default::default(),
+            #[cfg(windows)]
+            pencil_window: Default::default(),
             dock_state_cache: std::cell::RefCell::new(String::new()),
             toolbar_state_cache: Default::default(),
             local_profiles,
@@ -955,6 +1188,7 @@ impl Browser {
             downloads,
             next_tab_id,
             next_generation: 1,
+            fresh_history_tabs: HashSet::new(),
             usage_clock: 0,
             close_requested: false,
             #[cfg(windows)]
@@ -1291,6 +1525,8 @@ impl Browser {
     }
 
     fn apply_page_zoom(&self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let zoom = f64::from(self.data.browser_settings.zoom_percent) / 100.0;
         for page in self.pages.values() {
             let _ = page.view.zoom(zoom);
@@ -1298,6 +1534,14 @@ impl Browser {
     }
 
     fn use_shared_profile(&mut self, profile: std::rc::Rc<storage::ProfileData>) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        // Record a real shared checkpoint revision boundary, including any
+        // later return to a previous cloned store. The copied destination
+        // card is independent; only pending review/restore is revoked.
+        if self.data.task_checkpoints.copy_revision() != profile.task_checkpoints.copy_revision() {
+            self.copy_panel_boundary();
+        }
         let zoom_changed =
             profile.browser_settings.zoom_percent != self.data.browser_settings.zoom_percent;
         let rules_changed = profile.network_blocking != self.data.network_blocking
@@ -1327,7 +1571,12 @@ impl Browser {
         let suggestions_changed = profile.search_engine != self.data.search_engine
             || profile.online_suggestions != self.data.online_suggestions;
         let old_mode = self.resource_mode();
+        let history_changed =
+            self.data.browser_settings.history_enabled != profile.browser_settings.history_enabled;
         self.data.profile = profile;
+        if history_changed {
+            self.invalidate_history_runtime();
+        }
         if suggestions_changed {
             self.cancel_all_suggestions();
         }
@@ -1420,6 +1669,13 @@ impl Browser {
     }
 
     fn select_workspace(&mut self, id: workspaces::Id) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        #[cfg(windows)]
+        if id != self.workspace_id() {
+            self.cancel_live_revisit();
+            self.heading_boundary();
+        }
         let previous = self.workspace_id();
         if id == previous {
             return;
@@ -1448,6 +1704,8 @@ impl Browser {
             session.assign_ids(&mut self.next_tab_id);
         }
         self.office_reset();
+        #[cfg(windows)]
+        self.link_origin.boundary();
         let outgoing = self.data.exchange_tab_session(session);
         if previous == 0 {
             self.data.workspace.ordinary = Some(outgoing);
@@ -1536,11 +1794,22 @@ impl Browser {
     }
 
     fn sync_toolbar(&self) {
+        #[cfg(windows)]
+        self.sync_lineage();
         let url = self.current_url();
+        let goal_mark = literust_browser::goal_session::active_mark(&self.data, self.private_mode);
         let state = ToolbarState {
+            #[cfg(windows)]
+            pencil_toolbar: self.pencil_toolbar_model(),
+            goal_summary: literust_browser::goal_session::summary(&self.data, self.private_mode),
+            #[cfg(windows)]
+            heading_sync: self.heading_state(),
             settings_tab: url == storage::SETTINGS,
             service_panel: storage::service_panel(url),
             print_source: self.print_source(),
+            checkpoint_return: self.checkpoint_return_card(),
+            checkpoint_copied_context: self.copied_context_payload(),
+            tab_observation: self.tab_observation(),
             base_palette: &self.data.base_palette,
             saved_palettes: &self.data.saved_palettes,
             password_autosave: self.data.password_autosave && !self.private_mode,
@@ -1601,6 +1870,9 @@ impl Browser {
                         _ => ("globe", t.title.as_str()),
                     };
                     TabSummary {
+                        goal_marked: goal_mark.is_some() && t.goal_mark == goal_mark,
+                        #[cfg(windows)]
+                        link_group: self.link_preview(t.id),
                         id: t.id,
                         group: t.group,
                         title,
@@ -1706,6 +1978,9 @@ impl Browser {
             }
         }
         self.sync_manager();
+        self.sync_work_reminders();
+        self.sync_work_center();
+        self.sync_page_evidence();
     }
 
     fn sync_manager(&self) {
@@ -2014,6 +2289,7 @@ impl Browser {
 
     fn make_view(&mut self, tab_id: u64) -> wry::Result<LivePage> {
         let generation = self.next_generation;
+        let workspace = self.workspace_id();
         self.next_generation = self.next_generation.saturating_add(1);
         let load_proxy = self.proxy.clone();
         let title_proxy = self.proxy.clone();
@@ -2040,17 +2316,65 @@ impl Browser {
         let pending_html = pending_html_navigation.clone();
         let navigation_serial = std::rc::Rc::new(std::cell::Cell::new(0));
         let internal_navigation_serial = navigation_serial.clone();
+        let history_shell = std::rc::Rc::new(std::cell::Cell::new(None));
+        let history_shell_delivered = std::rc::Rc::new(std::cell::Cell::new(None));
+        let click_shell = history_shell.clone();
+        let click_delivered = history_shell_delivered.clone();
+        #[cfg(windows)]
+        let pencil_owner = literust_browser::pencil_adapter::PageRevocation::default();
+        #[cfg(windows)]
+        let pencil_nav = pencil_owner.weak();
+        #[cfg(windows)]
+        let pencil_load = pencil_owner.weak();
         let mut builder = builder
             .with_visible(false)
             .with_bounds(bounds)
             .with_initialization_script(PAGE_ACTIVITY)
             .with_navigation_handler(move |url| {
+                #[cfg(windows)]
+                pencil_nav.revoke();
                 // NavigateToString uses a runtime-specific navigation URI. Only the
                 // next application-requested HTML load receives this allowance.
                 if pending_html.replace(false)
                     && (url.is_empty() || url == "about:blank" || url.starts_with("data:text/html"))
                 {
                     return true;
+                }
+                if let Some((token, mode)) = history_page::mode_request(&url) {
+                    if navigation_mode.get()
+                        && click_shell.get() == Some(token)
+                        && click_delivered.get() == Some(token)
+                    {
+                        let _ = internal_proxy.send_event(AppEvent::HistoryMode(
+                            history_mode_host::Request {
+                                tab_id,
+                                generation,
+                                workspace,
+                                navigation_serial: internal_navigation_serial.get(),
+                                token,
+                                mode,
+                            },
+                        ));
+                    }
+                    return false;
+                }
+                if let Some(id) = history_page::visit_id(&url) {
+                    if navigation_mode.get() {
+                        if let Some(token) = click_shell
+                            .get()
+                            .filter(|t| click_delivered.get() == Some(*t))
+                        {
+                            let _ = internal_proxy.send_event(AppEvent::HistoryVisit {
+                                tab_id,
+                                generation,
+                                workspace,
+                                navigation_serial: internal_navigation_serial.get(),
+                                token,
+                                id,
+                            });
+                        }
+                    }
+                    return false;
                 }
                 if navigation_mode.get()
                     && url.starts_with("literust://home/?")
@@ -2103,6 +2427,8 @@ impl Browser {
                     && (url != "about:blank" || navigation_mode.get());
                 if allowed && valid_web_url(&url) {
                     navigation_mode.set(false);
+                    click_shell.set(None);
+                    click_delivered.set(None);
                 }
                 if !allowed {
                     note_diagnostic(diagnostics::Event::NavigationRejected);
@@ -2121,6 +2447,10 @@ impl Browser {
                 NewWindowResponse::Deny
             })
             .with_on_page_load_handler(move |event, url| {
+                #[cfg(windows)]
+                if matches!(event, PageLoadEvent::Started) {
+                    pencil_load.revoke();
+                }
                 let _ = load_proxy.send_event(AppEvent::Page {
                     tab_id,
                     generation,
@@ -2177,7 +2507,173 @@ impl Browser {
             .map_err(|error| wry::Error::Io(std::io::Error::other(error.to_string())))?;
         #[cfg(windows)]
         let _ = webview_resources::watch_audio(&view, self.proxy.clone(), tab_id, generation);
+        #[cfg(windows)]
+        let history = std::rc::Rc::new(std::cell::RefCell::new(history_runtime::Runtime::new(
+            generation,
+            !self.private_mode && self.data.browser_settings.history_enabled,
+        )));
+        #[cfg(windows)]
+        let (history_source, history_observer) = {
+            let start_state = std::rc::Rc::downgrade(&history);
+            let pencil_start = pencil_owner.weak();
+            let pencil_finish = pencil_owner.weak();
+            let finish_state = std::rc::Rc::downgrade(&history);
+            let start_serial = navigation_serial.clone();
+            let start_proxy = self.proxy.clone();
+            let finish_proxy = self.proxy.clone();
+            let observer = history_observer::install(
+                &view,
+                move |start| {
+                    pencil_start.revoke();
+                    let Some(state) = start_state.upgrade() else {
+                        return;
+                    };
+                    if let Some(start) = start {
+                        let kind = match start.kind {
+                            history_observer::Kind::NewDocument => history_runtime::Kind::New,
+                            history_observer::Kind::BackOrForward => {
+                                history_runtime::Kind::BackForward
+                            }
+                            history_observer::Kind::Reload => history_runtime::Kind::Reload,
+                            history_observer::Kind::Unknown => history_runtime::Kind::Unknown,
+                        };
+                        if state.borrow_mut().start(
+                            start.id,
+                            &start.requested,
+                            start.redirected,
+                            kind,
+                        ) {
+                            let serial = start_serial.get().wrapping_add(1);
+                            start_serial.set(serial);
+                            let _ = start_proxy.send_event(AppEvent::NativeHistoryStarted {
+                                tab_id,
+                                generation,
+                                serial,
+                            });
+                        }
+                    } else {
+                        state.borrow_mut().missing_metadata();
+                        let _ = start_proxy
+                            .send_event(AppEvent::ObservationInvalidated { tab_id, generation });
+                    }
+                },
+                move |complete| {
+                    if complete.is_none() {
+                        pencil_finish.revoke();
+                    }
+                    let Some(state) = finish_state.upgrade() else {
+                        return;
+                    };
+                    if let Some(complete) = complete {
+                        let event = state.borrow_mut().finish(
+                            complete.id,
+                            complete.success,
+                            complete.source,
+                            complete.title,
+                        );
+                        if let Some(event) = event {
+                            let _ = finish_proxy.send_event(AppEvent::NativeHistoryFinished {
+                                tab_id,
+                                generation,
+                                event,
+                            });
+                        }
+                    } else {
+                        state.borrow_mut().missing_metadata();
+                        let _ = finish_proxy
+                            .send_event(AppEvent::ObservationInvalidated { tab_id, generation });
+                    }
+                },
+            )
+            .ok();
+            let gap_state = std::rc::Rc::downgrade(&history);
+            let pencil_gap = pencil_owner.weak();
+            let gap_serial = navigation_serial.clone();
+            let gap_internal = allow_internal_navigation.clone();
+            let gap_proxy = self.proxy.clone();
+            let title_state = std::rc::Rc::downgrade(&history);
+            let title_proxy = self.proxy.clone();
+            let source = history_runtime::SourceGuard::install(
+                &view,
+                move |source| {
+                    pencil_gap.revoke();
+                    // Internal app-owned HTML has no web-history lineage. Same-document
+                    // site movements invalidate the graph and queued document identity.
+                    if !gap_internal.get() {
+                        if let Some(state) = gap_state.upgrade() {
+                            let idle = {
+                                let mut state = state.borrow_mut();
+                                state.same_document(source.as_deref());
+                                state.can_end_loading_hint()
+                            };
+                            let serial = gap_serial.get().wrapping_add(1);
+                            gap_serial.set(serial);
+                            if idle {
+                                let _ = gap_proxy.send_event(AppEvent::NativeHistoryGap {
+                                    tab_id,
+                                    generation,
+                                    serial,
+                                });
+                            }
+                        }
+                    }
+                },
+                move |source, title| {
+                    let Some(state) = title_state.upgrade() else {
+                        return;
+                    };
+                    let update = state.borrow().capture_title(&source, title);
+                    if let Some(update) = update {
+                        let _ = title_proxy.send_event(AppEvent::NativeHistoryTitle {
+                            tab_id,
+                            generation,
+                            update,
+                        });
+                    }
+                },
+            )
+            .ok();
+            // A missing gap guard cannot safely preserve web-document lineage.
+            if observer.is_some() && source.is_some() {
+                (source, observer)
+            } else {
+                (None, None)
+            }
+        };
+        #[cfg(windows)]
+        // The stable release does not install experimental native link
+        // origin handlers except in an explicitly owned diagnostic process.
+        let link_menu = if link_menu_probe::fixture_enabled()
+            && !self.private_mode
+            && history_source.is_some()
+            && history_observer.is_some()
+        {
+            link_origin_native::Guard::install(
+                &view,
+                &self.link_origin,
+                &history,
+                &navigation_serial,
+                tab_id,
+                generation,
+                self.proxy.clone(),
+            )
+            .ok()
+        } else {
+            None
+        };
         Ok(LivePage {
+            #[cfg(windows)]
+            pencil_owner,
+            #[cfg(windows)]
+            _link_menu: link_menu,
+            #[cfg(windows)]
+            _history_source: history_source,
+            #[cfg(windows)]
+            _history_observer: history_observer,
+            #[cfg(windows)]
+            history,
+            history_shell,
+            history_shell_delivered,
             workspace: self.workspace_id(),
             allow_internal_navigation,
             pending_html_navigation,
@@ -2227,6 +2723,15 @@ impl Browser {
     }
 
     fn ensure_page(&mut self, id: u64) -> bool {
+        let intent = if self.fresh_history_tabs.remove(&id) {
+            NavigationIntent::New
+        } else {
+            NavigationIntent::Restore
+        };
+        self.ensure_page_as(id, intent)
+    }
+
+    fn ensure_page_as(&mut self, id: u64, intent: NavigationIntent) -> bool {
         if self
             .data
             .tabs
@@ -2240,8 +2745,9 @@ impl Browser {
         }
         match self.make_view(id) {
             Ok(page) => {
+                self.copy_controller_created(id, page.generation, intent);
                 self.pages.insert(id, page);
-                self.load_page(id);
+                self.load_page(id, intent);
                 true
             }
             Err(err) => {
@@ -2258,6 +2764,10 @@ impl Browser {
     // Both panes stay active. Cached background tabs keep DOM and scroll
     // position until evicted and reloaded through the same creation path.
     fn show_active(&mut self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        self.cancel_checkpoint_refresh();
+        self.smart_close_dismiss();
         let mut active = self.active_id();
         if let Some(split) = self.data.split {
             self.data.split = split.with_selection(&self.data.tabs, active);
@@ -2323,7 +2833,50 @@ impl Browser {
     }
 
     fn load_active(&mut self) {
+        self.load_active_as(NavigationIntent::Restore);
+    }
+
+    fn load_active_as(&mut self, intent: NavigationIntent) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        self.smart_close_dismiss();
         let id = self.active_id();
+        #[cfg(windows)]
+        if intent != NavigationIntent::Restore
+            && valid_web_url(self.current_url())
+            && !self.private_mode
+            && self.data.browser_settings.history_enabled
+        {
+            let ambiguous = self
+                .pages
+                .get(&id)
+                .is_some_and(|p| p.history.borrow().needs_rebind());
+            if ambiguous {
+                let safe_readonly = self.pages.get(&id).is_some_and(|page| {
+                    !page.busy()
+                        && page.allow_internal_navigation.get()
+                        && page.history_shell_delivered.get().is_some()
+                });
+                if safe_readonly {
+                    // This is a read-only History viewer being explicitly left.
+                    self.pages.remove(&id);
+                } else {
+                    let notify = self
+                        .pages
+                        .get(&id)
+                        .is_some_and(|page| page.history.borrow_mut().take_rebind_notice());
+                    if notify {
+                        // A web document can have unsaved input or beforeunload
+                        // handlers. Never bypass its normal navigation.
+                        self.notice(self.ui_language.pick(
+                            "Часть посещений нельзя подтвердить. Навигация продолжится; откройте новую вкладку для возобновления записи дерева.",
+                            "Some visits cannot be confirmed. Browsing continues; open a new tab to resume recording the tree.",
+                        ));
+                    }
+                }
+            }
+        }
+
         if storage::service_panel(self.current_url()).is_some() {
             self.pages.remove(&id);
             if self.data.split.take().is_some() {
@@ -2333,14 +2886,15 @@ impl Browser {
                 return;
             }
         } else if self.pages.contains_key(&id) {
-            self.load_page(id);
+            self.load_page(id, intent);
         } else {
+            self.ensure_page_as(id, intent);
             self.show_active();
         }
         self.sync_toolbar();
     }
 
-    fn load_page(&mut self, id: u64) {
+    fn load_page(&mut self, id: u64, intent: NavigationIntent) {
         let Some(url) = self
             .data
             .tabs
@@ -2350,10 +2904,29 @@ impl Browser {
         else {
             return;
         };
-        self.load_page_url(id, &url);
+        self.load_page_url_as(id, &url, intent);
     }
 
     fn load_page_url(&mut self, id: u64, url: &str) {
+        self.load_page_url_as(id, url, NavigationIntent::Restore);
+    }
+
+    fn load_page_url_as(&mut self, id: u64, url: &str, intent: NavigationIntent) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        let Some(page) = self.pages.get(&id) else {
+            return;
+        };
+        let token = page.navigation_serial.get().wrapping_add(1);
+        #[cfg(windows)]
+        page.history.borrow_mut().issue(intent, url);
+        #[cfg(not(windows))]
+        let _ = intent;
+        page.history_shell.set((url == HISTORY).then_some(token));
+        page.history_shell_delivered.set(None);
+        page.navigation_serial.set(token);
+        #[cfg(windows)]
+        self.bind_explicit_revisit(id, url, token);
         // Explicit navigation/reload always uses the latest full Home template.
         self.forget_home_refresh(id);
         let html = match url {
@@ -2367,16 +2940,33 @@ impl Browser {
                 self.ui_language,
             )),
             BOOKMARKS | HISTORY | DOWNLOADS => {
-                Some(render_library(url, &self.data, self.ui_language))
+                Some(render_library(url, &self.data, self.ui_language, token))
             }
             _ => None,
+        };
+        #[cfg(windows)]
+        let html = if url == HISTORY
+            && self
+                .pages
+                .get(&id)
+                .is_some_and(|page| page._history_observer.is_none())
+        {
+            html.map(|html| {
+                html.replace(
+                    "</body>",
+                    &format!(
+                        "<script>{}</script></body>",
+                        history_page::batch_failed_script(token)
+                    ),
+                )
+            })
+        } else {
+            html
         };
         let html = html.map(|html| self.themed_html(html));
         let block_for_url = self.filter_enabled_for(url);
         self.cancel_home_document_requests(id);
         if let Some(page) = self.pages.get_mut(&id) {
-            page.navigation_serial
-                .set(page.navigation_serial.get().wrapping_add(1));
             // Adjust the CDP rule list before starting a toolbar-initiated navigation.
             // CDP completion is async: this is best-effort and not a security boundary.
             #[cfg(windows)]
@@ -2397,6 +2987,8 @@ impl Browser {
             };
             if let Err(err) = result {
                 page.loading = false;
+                #[cfg(windows)]
+                page.history.borrow_mut().missing_metadata();
                 eprintln!("Navigation failed: {err}");
             }
         }
@@ -2649,6 +3241,12 @@ impl Browser {
     }
 
     fn navigate_internal(&mut self, url: &str) {
+        self.navigate_internal_as(url, NavigationIntent::New);
+    }
+
+    fn navigate_internal_as(&mut self, url: &str, intent: NavigationIntent) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         if !storage::valid_tab_url(url) {
             return;
         }
@@ -2662,11 +3260,12 @@ impl Browser {
             self.notice_localized(warning);
         }
         self.data.tabs[self.data.active].navigate(url);
-        self.load_active();
+        self.load_active_as(intent);
         self.persist();
     }
 
     fn run_split(&mut self, operation: split_view::Operation) {
+        self.smart_close_dismiss();
         use split_view::{Operation, SplitView};
         match operation {
             Operation::Open { tab } => {
@@ -2762,6 +3361,8 @@ impl Browser {
     }
 
     fn focus_split_pane(&mut self, pane: split_view::Pane) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let Some(split) = &mut self.data.split else {
             return;
         };
@@ -2776,6 +3377,7 @@ impl Browser {
         {
             split.focus = pane;
             self.data.active = index;
+            self.smart_close_dismiss();
             self.cancel_obsolete_suggestions();
             self.persist();
             self.sync_toolbar();
@@ -2785,8 +3387,11 @@ impl Browser {
     fn open_library(&mut self, url: &str) {
         if let Some(index) = self.data.tabs.iter().position(|tab| tab.url == url) {
             self.data.active = index;
+            let cached = self.pages.contains_key(&self.active_id());
             self.show_active();
-            self.load_active(); // Internal library pages are snapshots.
+            if cached {
+                self.load_active(); // Internal library pages are snapshots.
+            }
         } else if self.data.tabs.len() < MAX_TABS {
             self.new_tab(Some(url));
         } else {
@@ -2796,27 +3401,44 @@ impl Browser {
     }
 
     fn new_tab(&mut self, url: Option<&str>) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        let _ = self.create_tab(url);
+    }
+
+    // The returned id is the tab actually inserted, not a prediction based on the counter.
+    fn create_tab(&mut self, url: Option<&str>) -> Option<u64> {
+        let background =
+            url.is_some_and(valid_web_url) && self.data.browser_settings.background_links;
+        self.create_tab_with_placement(url, background)
+    }
+
+    fn create_tab_with_placement(&mut self, url: Option<&str>, background: bool) -> Option<u64> {
+        let id = self.next_tab_id;
+        let next = id.checked_add(1)?;
+        if id == 0 || self.data.tabs.iter().any(|t| t.id == id) {
+            return None;
+        }
         if self.data.tabs.len() >= MAX_TABS {
             self.notice_localized("Достигнут лимит 24 вкладок.");
-            return;
+            return None;
         }
         if let Some(url) = url {
             if valid_web_url(url) && !security::safe_top_level_navigation(url) {
                 self.notice_localized(
                     "Новая вкладка заблокирована: подозрительные данные пользователя в URL.",
                 );
-                return;
+                return None;
             }
         }
-        let background =
-            url.is_some_and(valid_web_url) && self.data.browser_settings.background_links;
         let mut tab = match url {
             Some(url) if valid_web_url(url) => Tab::web(url),
             Some(url) if storage::valid_tab_url(url) => Tab::internal(url),
             _ => Tab::new(),
         };
-        tab.id = self.next_tab_id;
-        self.next_tab_id = self.next_tab_id.saturating_add(1);
+        tab.id = id;
+        self.next_tab_id = next;
+        self.fresh_history_tabs.insert(tab.id);
         self.data.tabs.push(tab);
         if !background {
             self.data.active = self.data.tabs.len() - 1;
@@ -2828,9 +3450,12 @@ impl Browser {
             self.show_active();
         }
         self.persist();
+        Some(id)
     }
 
     fn handle(&mut self, command: UiCommand) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         if self.appearance_open
             && self.panel.as_deref() != Some("settings")
             && matches!(
@@ -2844,6 +3469,7 @@ impl Browser {
                     | UiCommand::ShowDownloads
             )
         {
+            self.copy_panel_boundary();
             self.appearance_open = false;
             self.panel = None;
             self.resize();
@@ -2876,16 +3502,18 @@ impl Browser {
                 self.shared_home_changed = true;
                 self.persist();
             }
-            UiCommand::WorkspaceCreate { name } => {
-                if let Some(id) = self.data.workspaces.create(&name) {
+            UiCommand::WorkspaceCreate { name } => match self.data.create_workspace(&name) {
+                Ok(id) => {
                     self.workspace_request = Some(id);
                     self.persist();
-                } else {
-                    self.notice_localized(
-                        "Введите уникальное имя пространства. Доступно до 12 пространств.",
-                    );
                 }
-            }
+                Err(workspaces::CreateError::InvalidName) => {
+                    self.notice_localized("Введите уникальное имя пространства.")
+                }
+                Err(workspaces::CreateError::NoFreeSlot) => self.notice_localized(
+                    "Все 12 мест заняты пространствами или зарезервированы снимками задач.",
+                ),
+            },
             UiCommand::WorkspaceSwitch { id } => {
                 if id == 0 || self.data.workspaces.get(id).is_some() {
                     self.workspace_request = Some(id);
@@ -3182,6 +3810,45 @@ impl Browser {
                 preview_request,
                 pdf,
             } => self.office_output(request, expected, preview_request, pdf),
+            UiCommand::PageEvidence { command } => self.page_evidence_command(command),
+            UiCommand::WorkItemsMutate { request, mutation } => {
+                self.queue_work_mutation(request, mutation)
+            }
+            UiCommand::WorkRemindersDismiss { ticket } => self.edit_work_reminders(ticket, None),
+            UiCommand::WorkRemindersQuiet { ticket, quiet } => {
+                self.edit_work_reminders(ticket, Some(quiet))
+            }
+            UiCommand::GoalEdit {
+                request,
+                context_key,
+                edit,
+            } => self.queue_goal_edit(request, context_key, edit),
+            UiCommand::WorkItemsOpen {
+                id,
+                revision,
+                source_index,
+            } => self.work_items_open(id, revision, source_index),
+            UiCommand::CheckpointMutate {
+                request,
+                mutation,
+                context_key,
+                preview_key,
+            } => self.queue_checkpoint_mutation(request, mutation, context_key, preview_key),
+            UiCommand::CheckpointReturnTab {
+                id,
+                tab_index,
+                context_key,
+            } => self.open_checkpoint_tab(id, tab_index, &context_key),
+            UiCommand::CheckpointRefresh { key } => self.refresh_checkpoint_tab(&key),
+            UiCommand::TabObservationRefresh { key } => self.refresh_observed_tab(&key),
+            UiCommand::CheckpointObserve {
+                id,
+                tab_index,
+                context_key,
+            } => self.queue_checkpoint_observe(id, tab_index, context_key),
+            UiCommand::CheckpointRestore { id, context_key } => {
+                self.queue_checkpoint_restore(id, context_key)
+            }
             UiCommand::ShowTools => {
                 let _ = self.toolbar.evaluate_script("window.openPanel?.('tools');");
             }
@@ -3248,7 +3915,12 @@ impl Browser {
                 if value != self.data.browser_settings {
                     let zoom_changed =
                         value.zoom_percent != self.data.browser_settings.zoom_percent;
+                    let history_changed =
+                        value.history_enabled != self.data.browser_settings.history_enabled;
                     self.data.browser_settings = value;
+                    if history_changed {
+                        self.invalidate_history_runtime();
+                    }
                     if zoom_changed {
                         self.apply_page_zoom();
                     }
@@ -3429,10 +4101,7 @@ impl Browser {
                 self.window.set_maximized(!self.window.is_maximized());
                 self.sync_toolbar();
             }
-            UiCommand::WindowClose => {
-                self.persist();
-                self.close_requested = true;
-            }
+            UiCommand::WindowClose => self.window_close_request(),
             UiCommand::WindowDrag => {
                 let _ = self.window.drag_window();
             }
@@ -3652,14 +4321,14 @@ impl Browser {
             UiCommand::Back => {
                 if self.data.tabs[self.data.active].go_back() {
                     self.cancel_all_suggestions();
-                    self.load_active();
+                    self.load_active_as(NavigationIntent::Back);
                     self.persist();
                 }
             }
             UiCommand::Forward => {
                 if self.data.tabs[self.data.active].go_forward() {
                     self.cancel_all_suggestions();
-                    self.load_active();
+                    self.load_active_as(NavigationIntent::Forward);
                     self.persist();
                 }
             }
@@ -3667,9 +4336,7 @@ impl Browser {
                 if !valid_web_url(self.current_url()) {
                     self.load_active();
                 } else if let Some(page) = self.pages.get(&self.active_id()) {
-                    if let Err(err) = page.view.reload() {
-                        eprintln!("Reload: {err}");
-                    }
+                    self.reload_native_page(page, "Reload");
                 }
             }
             UiCommand::Home => {
@@ -3695,6 +4362,7 @@ impl Browser {
             UiCommand::NextWindow => self.next_window_requested = true,
             UiCommand::Split { operation } => self.run_split(operation),
             UiCommand::TabGroup { operation } => {
+                self.smart_close_dismiss();
                 let formerly_pinned = self.pinned_page_ids();
                 if self
                     .data
@@ -3713,6 +4381,7 @@ impl Browser {
                 target,
                 after,
             } => {
+                self.smart_close_dismiss();
                 let formerly_pinned = self.pinned_page_ids();
                 if self.data.tab_groups.move_tab(
                     &mut self.data.tabs,
@@ -3734,83 +4403,19 @@ impl Browser {
                 }
             }
             UiCommand::CloseTab { index, tab_id } => {
-                if !self.tab_selection_matches(index, tab_id) {
-                    return;
-                }
-                if self.office.blocked()
-                    && (self.data.tabs[index].url == storage::OFFICE || self.data.tabs.len() == 1)
-                {
-                    self.notice(self.ui_language.pick(
-                        "Сохраните или отмените правки в офисном центре перед закрытием.",
-                        "Save or discard Office edits before closing.",
-                    ));
-                    return;
-                }
-                let closed_id = self.data.tabs[index].id;
-                let office_tab = self.data.tabs[index].url == storage::OFFICE;
-                if (office_tab || self.data.tabs.len() == 1)
-                    && self.office.has_session()
-                    && !self.office.take_close_allow(Some(closed_id))
-                {
-                    self.office_probe_close(Some(closed_id));
-                    return;
-                }
-                // Closing the last tab also closes this window. Check parked
-                // workspaces before changing either the tab or its undo history.
-                let busy = if self.data.tabs.len() == 1 {
-                    self.pages.values().any(LivePage::busy)
-                } else {
-                    self.pages.get(&closed_id).is_some_and(LivePage::busy)
-                };
-                if busy {
-                    let _ = self.toolbar.evaluate_script("window.officeUnfreeze?.();");
-                    self.notice_localized("Завершите печать или загрузку перед закрытием вкладки.");
-                    return;
-                }
-                if office_tab {
-                    self.office_reset();
-                }
-                let split_peer = self
-                    .data
-                    .split
-                    .and_then(|split| split.pane(closed_id).map(|pane| split.tab(pane.other())));
-                if split_peer.is_some() {
-                    self.data.split = None;
-                }
-                let closed_active = index == self.data.active;
-                let closed_tabs = self.closed_tabs.entry(self.workspace_id()).or_default();
-                closed_tabs.push(self.data.tabs[index].url.clone());
-                if closed_tabs.len() > 25 {
-                    closed_tabs.remove(0);
-                }
-                self.pages.remove(&closed_id);
-                self.data.tabs.remove(index);
-                if self.data.tabs.is_empty() {
-                    let mut tab = Tab::new();
-                    tab.id = self.next_tab_id;
-                    self.next_tab_id = self.next_tab_id.saturating_add(1);
-                    self.data.tabs.push(tab);
-                    self.data.active = 0;
-                    self.data.tab_groups = Default::default();
-                    self.close_requested = true;
-                    self.persist();
-                    return;
-                } else if closed_active {
-                    self.data.active = index.min(self.data.tabs.len() - 1);
-                } else if index < self.data.active {
-                    self.data.active -= 1;
-                }
-                if let Some(peer) = split_peer {
-                    if let Some(active) = self.data.tabs.iter().position(|tab| tab.id == peer) {
-                        self.data.active = active;
-                    }
-                }
-                self.data
-                    .tab_groups
-                    .organize(&mut self.data.tabs, &mut self.data.active);
-                note_diagnostic(diagnostics::Event::TabClosed);
-                self.show_active();
-                self.persist();
+                self.smart_close_request(index, tab_id);
+            }
+            UiCommand::WindowCloseDecision {
+                window,
+                serial,
+                close,
+            } => self.window_close_decision(&window, &serial, close),
+            UiCommand::SmartCloseDecision {
+                window,
+                serial,
+                close,
+            } => {
+                self.smart_close_decision(&window, &serial, close);
             }
             UiCommand::ToggleBookmark => {
                 if self.private_mode {
@@ -3935,6 +4540,7 @@ impl Browser {
                 }
             }
             UiCommand::ClearHistory => {
+                self.invalidate_history_runtime();
                 self.data.clear_history();
                 self.closed_tabs.clear();
                 self.refresh_history_pages();
@@ -3966,6 +4572,14 @@ impl Browser {
                 }
             }
             UiCommand::AppearancePanel { open, name } => {
+                let had_tools = self.panel.as_deref() == Some("tools");
+                if open != self.appearance_open
+                    || (open && name.as_deref() != self.panel.as_deref())
+                {
+                    self.copy_panel_boundary();
+                    self.cancel_checkpoint_refresh();
+                    self.smart_close_dismiss();
+                }
                 if name.as_deref() == Some("vpn") {
                     let _ = self
                         .toolbar
@@ -3991,7 +4605,13 @@ impl Browser {
                     );
                 }
                 self.resize();
+                if had_tools != (self.panel.as_deref() == Some("tools")) {
+                    self.sync_toolbar();
+                    return;
+                }
                 self.sync_manager();
+                self.sync_work_center();
+                self.sync_page_evidence();
             }
             UiCommand::SetAppearance {
                 design,
@@ -4099,9 +4719,7 @@ impl Browser {
                 self.sync_toolbar();
                 if valid_web_url(self.current_url()) {
                     if let Some(page) = self.pages.get(&self.active_id()) {
-                        if let Err(err) = page.view.reload() {
-                            eprintln!("Filter reload: {err}");
-                        }
+                        self.reload_native_page(page, "Filter reload");
                     }
                 }
                 self.notice(if self.data.network_blocking {
@@ -4142,9 +4760,7 @@ impl Browser {
                         self.persist();
                         self.sync_toolbar();
                         if let Some(page) = self.pages.get(&self.active_id()) {
-                            if let Err(err) = page.view.reload() {
-                                eprintln!("Filter reload: {err}");
-                            }
+                            self.reload_native_page(page, "Filter reload");
                         }
                         self.notice(&format!(
                             "Сетевой AdBlock для {host}: {}. Активная страница обновлена.",
@@ -4175,6 +4791,334 @@ impl Browser {
                 self.persist();
                 self.notice_localized("Косметический фильтр переключён. Вкладки перезагрузятся. Он скрывает часть баннеров, но НЕ блокирует рекламные запросы.");
             }
+        }
+    }
+
+    fn invalidate_history_runtime(&mut self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        #[cfg(windows)]
+        self.cancel_live_revisit();
+        #[cfg(windows)]
+        self.link_origin.boundary();
+        #[cfg(windows)]
+        self.heading_boundary();
+        #[cfg(windows)]
+        for page in self.pages.values() {
+            page.history
+                .borrow_mut()
+                .boundary(!self.private_mode && self.data.browser_settings.history_enabled);
+        }
+    }
+
+    fn reload_native_page(&self, page: &LivePage, label: &str) {
+        #[cfg(windows)]
+        self.pencil_boundary();
+        #[cfg(windows)]
+        {
+            page.history
+                .borrow_mut()
+                .issue(NavigationIntent::Reload, self.current_url());
+            page.navigation_serial
+                .set(page.navigation_serial.get().wrapping_add(1));
+        }
+        if let Err(err) = page.view.reload() {
+            #[cfg(windows)]
+            page.history.borrow_mut().missing_metadata();
+            eprintln!("{label}: {err}");
+        }
+    }
+
+    fn visit_history_node(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        workspace: workspaces::Id,
+        navigation_serial: u64,
+        token: u64,
+        id: u64,
+    ) {
+        if self.private_mode
+            || self.workspace_id() != workspace
+            || self.active_id() != tab_id
+            || self.current_url() != HISTORY
+            || !self.pages.get(&tab_id).is_some_and(|page| {
+                page.generation == generation
+                    && page.workspace == workspace
+                    && page.allow_internal_navigation.get()
+                    && page.navigation_serial.get() == navigation_serial
+                    && page.history_shell.get() == Some(token)
+                    && page.history_shell_delivered.get() == Some(token)
+            })
+        {
+            return;
+        }
+        // Never trust a URL supplied by document script. Resolve only the opaque
+        // ID from the latest shared profile and repeat normal navigation policy.
+        let Some(url) = self
+            .data
+            .history_tree
+            .nodes()
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.url.clone())
+        else {
+            return;
+        };
+        self.navigate_internal_as(&url, NavigationIntent::Revisit(id));
+    }
+
+    #[cfg(windows)]
+    fn fail_history_shell(&self, tab_id: u64, generation: u64) {
+        if let Some(page) = self
+            .pages
+            .get(&tab_id)
+            .filter(|p| p.generation == generation && p.allow_internal_navigation.get())
+        {
+            if let Some(token) = page
+                .history_shell
+                .get()
+                .filter(|t| page.history_shell_delivered.get() != Some(*t))
+            {
+                let _ = page
+                    .view
+                    .evaluate_script(&history_page::batch_failed_script(token));
+            }
+        }
+    }
+
+    fn deliver_history_shell(&self, tab_id: u64, generation: u64) {
+        let Some(page) = self.pages.get(&tab_id) else {
+            return;
+        };
+        let Some(token) = page.history_shell.get() else {
+            return;
+        };
+        if page.generation != generation
+            || !page.allow_internal_navigation.get()
+            || page.history_shell_delivered.get() == Some(token)
+            || self
+                .data
+                .tab_in_workspace(page.workspace, tab_id)
+                .is_none_or(|tab| tab.url != HISTORY)
+        {
+            return;
+        }
+        // The native successful HTML completion may have an empty Source on
+        // some runtimes. Never dispatch profile batches into an unidentified
+        // live document; verify its current app-owned top-level source first.
+        #[cfg(windows)]
+        if !page
+            .view
+            .url()
+            .is_ok_and(|url| history_runtime::html_url(&url))
+        {
+            self.fail_history_shell(tab_id, generation);
+            return;
+        }
+        for script in
+            history_page::batch_scripts(&self.data.history, self.data.history_tree.nodes(), token)
+        {
+            // This identity check is repeated after every native call; the
+            // receiving HTML separately rejects a stale/foreign token.
+            if page.history_shell.get() != Some(token) || !page.allow_internal_navigation.get() {
+                return;
+            }
+            if page.view.evaluate_script(&script).is_err() {
+                let _ = page
+                    .view
+                    .evaluate_script(&history_page::batch_failed_script(token));
+                return;
+            }
+        }
+        if page.history_shell.get() == Some(token) && page.allow_internal_navigation.get() {
+            page.history_shell_delivered.set(Some(token));
+        }
+    }
+
+    #[cfg(windows)]
+    fn native_history_started(&mut self, tab_id: u64, generation: u64, serial: u64) {
+        if let Some(page) = self
+            .pages
+            .get_mut(&tab_id)
+            .filter(|p| p.generation == generation && p.navigation_serial.get() == serial)
+        {
+            page.loading = true;
+            page.idle_hint_approved = None;
+            self.cancel_home_document_requests(tab_id);
+            self.update_background_hints(std::time::Instant::now());
+            if self.is_visible_tab(tab_id) {
+                self.sync_toolbar();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn native_history_title(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        update: history_runtime::TitleUpdate,
+    ) {
+        let Some(page) = self
+            .pages
+            .get(&tab_id)
+            .filter(|p| p.generation == generation)
+        else {
+            return;
+        };
+        let runtime = page.history.clone();
+        let Some((url, visit)) = runtime.borrow().title_identity(&update) else {
+            return;
+        };
+        let title = storage::compact_title(update.title.trim());
+        if title.is_empty() {
+            return;
+        }
+        let Some(tab) = self.tab_for_page_mut(tab_id).filter(|tab| tab.url == url) else {
+            return;
+        };
+        tab.title = title.clone();
+        if let Some(id) = visit {
+            if self
+                .data
+                .history_tree
+                .nodes()
+                .iter()
+                .any(|node| node.id == id && node.url == url)
+            {
+                self.data.update_tree_title(self.private_mode, id, &title);
+            }
+        }
+        // The flat list has no occurrence ID; updating its newest equal URL
+        // could modify a different tab's record. Keep its completion-time title.
+        self.persist();
+        if self.active_id() == tab_id {
+            self.sync_toolbar();
+        }
+    }
+
+    #[cfg(windows)]
+    fn native_history_finished(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        event: history_runtime::Finished,
+    ) {
+        let Some(page) = self
+            .pages
+            .get(&tab_id)
+            .filter(|p| p.generation == generation)
+        else {
+            return;
+        };
+        let runtime = page.history.clone();
+        let consumed = runtime.borrow_mut().consume(&event, |commit| {
+            if !event.recordable || self.private_mode || !self.data.browser_settings.history_enabled
+            {
+                return None;
+            }
+            use literust_browser::history_cursor::Commit;
+            match commit {
+                Commit::Create { parent, url } => {
+                    self.data
+                        .record_tree_visit(self.private_mode, parent, url, &event.title)
+                }
+                Commit::Reuse { id, url } => {
+                    let matches = self
+                        .data
+                        .history_tree
+                        .nodes()
+                        .iter()
+                        .any(|node| node.id == id && node.url == url);
+                    if matches {
+                        self.data
+                            .update_tree_title(self.private_mode, id, &event.title);
+                        Some(id)
+                    } else {
+                        None
+                    }
+                }
+            }
+        });
+        if !consumed {
+            return;
+        }
+        if !event.success {
+            if let Some(page) = self.pages.get_mut(&tab_id) {
+                page.loading = false;
+            }
+            self.update_background_hints(std::time::Instant::now());
+            if self.is_visible_tab(tab_id) {
+                self.sync_toolbar();
+            }
+            return;
+        }
+        if event.html {
+            if event.html_ready {
+                self.deliver_history_shell(tab_id, generation);
+            } else {
+                self.fail_history_shell(tab_id, generation);
+            }
+        } else {
+            let title = storage::compact_title(event.title.trim());
+            let title = self.tab_for_page_mut(tab_id).map(|tab| {
+                if event.barrier_invalidated || event.host && valid_web_url(&tab.url) {
+                    // Never rebuild cleared tab history from a late completion.
+                    // A host redirect also replaces its tentative address.
+                    if tab.url != event.url {
+                        tab.url.clone_from(&event.url);
+                    }
+                } else {
+                    tab.navigate(&event.url);
+                }
+                if !title.is_empty() {
+                    tab.title = title;
+                }
+                tab.title.clone()
+            });
+            if event.recordable && !self.private_mode && self.data.browser_settings.history_enabled
+            {
+                if let Some(title) = title {
+                    self.data.record_visit(&event.url, &title);
+                }
+            }
+        }
+        self.on_page_event(tab_id, generation, event.url, false);
+        self.finish_revisit_navigation(tab_id, generation);
+    }
+
+    fn on_wry_page(&mut self, tab_id: u64, generation: u64, url: String, loading: bool) {
+        #[cfg(windows)]
+        let block = self.filter_enabled_for(&url);
+        #[cfg(windows)]
+        if let Some(page) = self
+            .pages
+            .get_mut(&tab_id)
+            .filter(|p| p.generation == generation && p._history_observer.is_some())
+        {
+            // Wry's ContentLoading can update network rules, but its completion
+            // reports only the sender's current URL and lacks an exact native ID.
+            // It must not update a web address/title or record a visit.
+            if loading && valid_web_url(&url) {
+                let _ = network_block::apply(&page.view, block);
+            } else if !loading && page.history.borrow().can_end_loading_hint() {
+                // Metadata errors can leave no trustworthy visit. Wry may
+                // release the loading spinner, never restore history identity.
+                page.loading = false;
+                if page.allow_internal_navigation.get() && !valid_web_url(&url) {
+                    self.fail_history_shell(tab_id, generation);
+                    self.on_page_event(tab_id, generation, url, false);
+                } else if self.is_visible_tab(tab_id) {
+                    self.sync_toolbar();
+                }
+            }
+            return;
+        }
+        self.on_page_event(tab_id, generation, url.clone(), loading);
+        #[cfg(not(windows))]
+        if !loading && (url == "about:blank" || url.starts_with("data:text/html")) {
+            self.deliver_history_shell(tab_id, generation);
         }
     }
 
@@ -4229,14 +5173,15 @@ impl Browser {
             let _ = enabled_for_url;
         }
         if valid_web_url(&url) {
-            let title = self.tab_for_page_mut(tab_id).map(|tab| {
+            let _title = self.tab_for_page_mut(tab_id).map(|tab| {
                 if tab.url != url {
                     tab.navigate(&url);
                 }
                 tab.title.clone()
             });
+            #[cfg(not(windows))]
             if !loading && !self.private_mode {
-                if let Some(title) = title {
+                if let Some(title) = _title {
                     self.data.record_visit(&url, &title);
                 }
             }
@@ -4286,7 +5231,10 @@ impl Browser {
         {
             tab.title = title.clone();
             let url = tab.url.clone();
+            #[cfg(not(windows))]
             self.data.update_history_title(&url, &title);
+            #[cfg(windows)]
+            let _ = url;
             self.persist();
             if self.active_id() == tab_id {
                 self.sync_toolbar();
@@ -4377,6 +5325,8 @@ impl Browser {
     }
 
     fn resize(&self) {
+        #[cfg(windows)]
+        self.pencil_boundary();
         let _ = self.toolbar.evaluate_script(&format!(
             "window.updateWindowState?.({});",
             self.window.is_maximized()
@@ -4473,12 +5423,16 @@ fn library_row(href: &str, title: &str, subtitle: &str, badge: &str) -> String {
     )
 }
 
-fn render_library(kind: &str, data: &BrowserData, language: storage::Language) -> String {
+fn render_library(
+    kind: &str,
+    data: &BrowserData,
+    language: storage::Language,
+    token: u64,
+) -> String {
     let (title, lead, entries): (&str, &str, Vec<String>) = match kind {
         BOOKMARKS => ("Закладки", "Избранные сайты. Звёздочка в адресной строке добавляет или удаляет закладку.",
             data.bookmarks.iter().rev().map(|b| library_row(&b.url, &b.title, &b.url, "★")).collect()),
-        HISTORY => ("История", "Сохранённые посещения (до 1500). Историю можно очистить через меню ⋯ вверху.",
-            data.history.iter().rev().map(|h| library_row(&h.url, &h.title, &h.url, "↗")).collect()),
+        HISTORY => ("История", "Сохранённые посещения (до 1500). Историю можно очистить через меню ⋯ вверху.", vec![]),
         DOWNLOADS => ("Загрузки", "Список загрузок. Файлы сохраняет движок WebView2; здесь отображается их статус.",
             data.downloads.iter().rev().take(150).map(|d| {
                 // This page must not expose local file:// links or paths as hrefs.
@@ -4488,7 +5442,9 @@ fn render_library(kind: &str, data: &BrowserData, language: storage::Language) -
             }).collect()),
         _ => ("LiteRust", "", vec![]),
     };
-    let content = if entries.is_empty() {
+    let content = if kind == HISTORY {
+        String::new()
+    } else if entries.is_empty() {
         literust_browser::i18n::template(
             "<div class=\"empty\">Здесь пока ничего нет</div>",
             language,
@@ -4496,7 +5452,13 @@ fn render_library(kind: &str, data: &BrowserData, language: storage::Language) -
     } else {
         entries.join("\n")
     };
-    literust_browser::i18n::template(LIBRARY, language)
+    let template = literust_browser::i18n::template(LIBRARY, language);
+    let template = if kind == HISTORY {
+        history_page::enhance(&template, language, token, data.history_view_mode)
+    } else {
+        template
+    };
+    template
         .replace(
             "__TITLE__",
             &literust_browser::i18n::template(title, language),
@@ -4613,6 +5575,7 @@ fn main() {
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().collect();
+        link_menu_probe::arm(&args[1..]);
         if let Some(pair) = args.windows(2).find(|a| a[0] == "--session-self-test") {
             let result = match pair[1].as_str() {
                 "extensions" => session_self_test::extensions(),
@@ -4621,6 +5584,9 @@ fn main() {
                 "split" => session_self_test::split(false),
                 "split-private" => session_self_test::split(true),
                 "office" => office_self_test::run(),
+                "history-tree" => history_tree_self_test::run(),
+                "history-cross-window" => run(),
+                "navigation-workflows" => navigation_workflow_test::run(),
                 "office-browser" => office_browser_self_test::run(),
                 "office-pdf-reader" => office_pdf_reader_self_test::run(),
                 "office-dialog-files" => office_dialog_self_test::files(),
@@ -4696,6 +5662,17 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    run_browser(
+        #[cfg(windows)]
+        None,
+    )
+}
+
+fn run_browser(
+    #[cfg(windows)] mut workflow: Option<navigation_workflow_test::Driver>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let mut cross_test = history_cross_window_self_test::Fixture::from_args()?;
     let base = app_root();
     let known_profiles = Catalog::load(&base)?;
     let args: Vec<String> = std::env::args().collect();
@@ -4766,6 +5743,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "startup.log"
         });
         startup_trace::open(&file);
+        #[cfg(windows)]
+        link_menu_probe::note(link_menu_probe::Stage::Armed);
     }
     let journal = (!private_mode && diagnostics.is_dir()).then(|| diagnostics.join("events.jsonl"));
     let _ = DIAGNOSTICS.set(diagnostics::Journal::open(journal));
@@ -4882,13 +5861,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::collections::VecDeque::from(std::mem::take(&mut data.additional_windows));
     let mut restore_failed = false;
     let proxy = event_loop.create_proxy();
-    let mut windows = vec![create_browser(
+    let mut windows = vec![create_browser_with_fixture_toolbar(
         &event_loop,
         &proxy,
         data,
         options.clone(),
         None,
+        false,
+        #[cfg(windows)]
+        cross_test.as_mut(),
     )?];
+    #[cfg(windows)]
+    if let Some(source) = workflow
+        .as_ref()
+        .and_then(navigation_workflow_test::Driver::pencil_source)
+    {
+        windows[0].pencil_enable_fixture(
+            _profile_lock
+                .as_ref()
+                .ok_or("pencil fixture needs isolated lock")?,
+            source,
+        )?;
+    }
     if let Some(url) = launch_url {
         windows[0].new_tab(Some(url));
     }
@@ -4900,10 +5894,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Keep an explicit history clear pending until both recovery and primary
     // snapshots are saved, even when a write fails and is retried later.
     let mut pending_clear = storage::PendingHistoryClear::default();
+    let mut writeback = storage::ProfileWriteback::default();
     startup_log("Entering event loop");
 
     event_loop.run(move |event, target, control_flow| {
         let now = std::time::Instant::now();
+        #[cfg(windows)]
+        let workflow_tick = workflow.is_some() && matches!(&event, Event::MainEventsCleared);
+        #[cfg(windows)]
+        if let (Some(driver), Event::UserEvent(WindowMessage::Browser {window,event})) = (workflow.as_mut(), &event) {
+            if *window == windows[0].window.id() { driver.observe(event); }
+        }
         let mut handled = None;
         let mut refresh = false;
         let mut history_cleared = false;
@@ -4927,6 +5928,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 refresh = true;
             }
         }
+        #[cfg(windows)]
+        let cross_tick = matches!(event, Event::MainEventsCleared);
         match event {
             #[cfg(windows)]
             Event::UserEvent(WindowMessage::Browser { event: AppEvent::DownloadBytesChanged, .. }) => {
@@ -4935,6 +5938,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::UserEvent(WindowMessage::Browser { window, event }) => {
+                #[cfg(windows)]
+                let event = if let Some(test) = cross_test.as_mut() {
+                    match test.before_dispatch(&windows, window, event) {
+                        Ok(Some(event)) => event,
+                        Ok(None) => return, // only the genuine in-flight selection held by this fixture
+                        Err(error) => test.fail(error),
+                    }
+                } else { event };
+                #[cfg(windows)]
+                let event = if let Some(driver) = workflow.as_mut().filter(|_| windows.first().is_some_and(|browser| browser.window.id() == window)) {
+                    match driver.before_dispatch(event) {
+                        Some(event) => event,
+                        None => return, // only a real pending snapshot Verify held by this native fixture
+                    }
+                } else { event };
                 if let Some(index) = windows.iter().position(|browser| browser.window.id() == window) {
                     history_cleared = matches!(&event, AppEvent::Ui(UiCommand::ClearHistory));
                     if !private_mode {
@@ -4951,6 +5969,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(browser) = windows.iter_mut().find(|browser| browser.window.id() == window_id) {
                     match event {
                         WindowEvent::Focused(true) => {
+                            browser.copy_focus_gained();
+                            browser.sync_work_reminders();
+                            #[cfg(windows)]
+                            browser.sync_lineage();
                             focused = window_id;
                             if browser.ready && browser.window.is_focused() {
                                 if browser.appearance_open {
@@ -4963,10 +5985,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                             browser.resize();
+                            #[cfg(windows)]
+                            browser.sync_toolbar();
                             placement_save_at = Some(now + std::time::Duration::from_millis(250));
                         }
-                        WindowEvent::Moved(_) => placement_save_at = Some(now + std::time::Duration::from_millis(250)),
-                        WindowEvent::CloseRequested => browser.close_requested = true,
+                        WindowEvent::Moved(_) => {
+                            #[cfg(windows)]
+                            browser.pencil_boundary();
+                            placement_save_at=Some(now+std::time::Duration::from_millis(250));
+                        },
+                        WindowEvent::Focused(false) => {
+                            #[cfg(windows)]
+                            if !windows_platform::is_foreground_window(&browser.window){browser.pencil_boundary();}
+                            browser.copy_focus_boundary();
+                            browser.sync_work_reminders();
+                            #[cfg(windows)]
+                            if !windows_platform::is_foreground_window(&browser.window) {
+                                browser.sync_lineage();
+                                browser.cancel_live_revisit();
+                                browser.heading_invalidate();
+                            }
+                            if !browser.smart_close_foreground() {
+                                browser.cancel_checkpoint_refresh();
+                                browser.smart_close_dismiss();
+                            }
+                        }
+                        WindowEvent::CloseRequested => {
+                            #[cfg(windows)]
+                            browser.pencil_boundary();
+                            browser.window_close_request();
+                        },
                         _ => {}
                     }
                 }
@@ -5030,6 +6078,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if history_cleared && peer != index {
                     // The shared profile is already cleared; window-local
                     // navigation and cached history must follow it.
+                    browser.invalidate_history_runtime();
                     browser.data.clear_window_history();
                     browser.closed_tabs.clear();
                     browser.refresh_history_pages();
@@ -5046,11 +6095,67 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        if let Some(index) = handled {
+            history_mode_host::process(&mut windows, index, focused, &pending_sessions, &pending_clear, data_file.as_deref());
+        }
+        for browser in windows.iter_mut() {
+            #[cfg(windows)]
+            browser.pencil_process(_profile_lock.as_ref());
+            browser.expire_checkpoint_refresh();
+            browser.invalidate_page_evidence();
+        }
+        let mut changed = false;
+        for index in 0..windows.len() {
+            page_evidence_host::process_pending(&mut windows, index, &pending_sessions, &pending_clear, data_file.as_deref());
+            // An explicit checkpoint can be waiting on WebView callbacks;
+            // poll all owners on native/session changes and on its deadline.
+            navigation_work_ui::process_pending(&mut windows,index,&pending_sessions,&pending_clear,data_file.as_deref());
+        }
+        if let Some(index) = handled {
+            if let Some((session,checkpoint_id,copy_plan))=navigation_work_ui::take_restore(&mut windows[index]) {
+                if windows.len()+pending_sessions.len()<window_session::MAX_WINDOWS {
+                    let source=&windows[index];
+                    let data=next_window_data(source.data.profile.clone(),session);
+                    let lens=window_options(source,&options);
+                    match create_browser_with_fixture_toolbar(
+                        target,&proxy,data,lens,Some(source),copy_plan.is_some(),
+                        #[cfg(windows)]
+                        None,
+                    ) {
+                        Ok(mut browser)=> {
+                            browser.bind_restored_layout(checkpoint_id);
+                            if let Some(plan)=copy_plan{checkpoint_copy_host::attached(&windows[index],&browser,plan);}
+                            browser.account_prompt_checked=true;
+                            focused=browser.window.id();
+                            windows.push(browser);
+                            changed=true;
+                        }
+                        Err(_)=>{
+                            if copy_plan.is_some(){windows[index].cancel_copy_transfer();}
+                            windows[index].notice(windows[index].ui_language.pick(
+                                "Не удалось восстановить отдельное окно.","Could not restore a separate window."));
+                        },
+                    }
+                } else {
+                    if copy_plan.is_some(){windows[index].cancel_copy_transfer();}
+                    windows[index].notice_localized("Достигнут предел открытых окон.");
+                }
+            }
+        }
+        checkpoint_copy_host::process(&windows);
         if refresh {
             windows.iter().for_each(Browser::sync_toolbar);
         }
 
         for browser in windows.iter_mut().filter(|browser| browser.close_requested) {
+            // Recheck immediately before the original native preflight, including
+            // when returning from an asynchronous Office editor freeze.
+            if browser.window_close_admitted().is_none() {
+                browser.close_requested=false;
+                browser.window_close_dismiss();
+                let _=browser.toolbar.evaluate_script("window.officeUnfreeze?.();");
+                continue;
+            }
             if browser.office.blocked() {
                 browser.close_requested=false;
                 browser.notice(browser.ui_language.pick("Сохраните или отмените правки в офисном центре перед закрытием.", "Save or discard Office edits before closing."));
@@ -5068,7 +6173,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        let mut changed = false;
         if let Some(index) = windows.iter().position(|browser| browser.close_requested) {
             changed = true;
             if windows.len() > 1 {
@@ -5156,15 +6260,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if placement_due { placement_save_at = None; }
         let note_save_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let notes_due = note_save_at.is_some_and(|deadline| deadline <= now);
-        let save = !private_mode && (dirty || placement_due || notes_due || restart);
+        let last_window_close = windows.len() == 1 && windows[0].close_requested;
+        let save = writeback.request(private_mode, dirty || placement_due || notes_due, restart || last_window_close);
         let backup = windows.iter().position(|browser| browser.backup_requested);
         let mut persisted = false;
         if save || backup.is_some() {
-            let snapshot = window_snapshot(&windows, first, &pending_sessions);
+            let mut snapshot = window_snapshot(&windows, first, &pending_sessions);
             if save {
                 if let Some(path) = &data_file {
-                    match pending_clear.save(&snapshot, path) {
+                    match pending_clear.save_fitted(&mut snapshot, path) {
                         Ok(cleared) => {
+                            // The exact committed snapshot may have shed only
+                            // oldest tree nodes to fit the total profile budget.
+                            // Do not leave any live window showing pruned visits.
+                            if !std::rc::Rc::ptr_eq(&windows[first].data.profile, &snapshot.profile) {
+                                for browser in &mut windows {
+                                    browser.use_shared_profile(snapshot.profile.clone());
+                                    browser.refresh_history_pages();
+                                    browser.sync_toolbar();
+                                }
+                                windows[first].notice(windows[first].ui_language.pick(
+                                    "Часть старых ветвей истории удалена из-за общего лимита размера профиля.",
+                                    "Some oldest history branches were removed to fit the total profile size limit.",
+                                ));
+                            }
+                            writeback.committed();
                             persisted = true;
                             placement_save_at = None;
                             if cleared.visits {
@@ -5197,7 +6317,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if home_changed {
             windows.iter().for_each(|browser| browser.sync_home(persisted));
         }
-        if restart {
+        if (restart || last_window_close) && !writeback.permits_exit(private_mode, &pending_clear) {
+            // A close approval is one-shot. Release its modal/input guards;
+            // recovering storage alone must never replay the user's old click.
+            if last_window_close {
+                let browser = &mut windows[0];
+                browser.window_close_dismiss();
+                // Office preflight already consumed close_allow before this write.
+                if browser.office.has_session() {
+                    let _ = browser.toolbar.evaluate_script("window.officeUnfreeze?.();");
+                }
+            }
+            windows[first].notice(windows[first].ui_language.pick(
+                "Профиль не сохранён. Браузер остался открыт. Проверьте место на диске и права доступа, затем повторите закрытие или перезапуск.",
+                "Profile not saved. The browser stayed open. Check disk space and permissions, then try closing or restarting again.",
+            ));
+        } else if restart {
             match std::env::current_exe().and_then(|exe| Command::new(exe).arg("--profile").arg(current_profile_id()).arg("--resume-after-restart").spawn()) {
                 Ok(_) => {
                     #[cfg(windows)] { system_vpn.take(); vpn_tunnel.take(); }
@@ -5206,8 +6341,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Err(_) => windows[first].notice_localized("Настройки VPN сохранены. Закройте и заново запустите LiteRust для применения."),
             }
-        }
-        if windows.len() == 1 && windows[0].close_requested {
+        } else if last_window_close {
             note_diagnostic(diagnostics::Event::WindowClosed);
             #[cfg(windows)] { system_vpn.take(); vpn_tunnel.take(); }
             *control_flow = ControlFlow::Exit;
@@ -5216,14 +6350,58 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for browser in &mut windows {
             browser.animate_drawer();
             browser.poll_release(now);
+            browser.poll_smart_close(now);
+            #[cfg(windows)] browser.heading_poll(now);
+            if browser.reminder_deadline().is_some_and(|deadline| deadline <= now) {
+                browser.sync_work_reminders();
+                if browser.panel.as_deref()==Some("work-center") {browser.sync_work_center();}
+            }
+            browser.window_close_poll(now);
         }
+        #[cfg(windows)]
+        if let Some(test) = cross_test.as_mut() {
+            if cross_tick {
+                match test.advance(&windows) {
+                    Ok(true) => { *control_flow = ControlFlow::Exit; return; }
+                    Ok(false) => (),
+                    Err(error) => test.fail(error),
+                }
+            }
+            *control_flow = ControlFlow::WaitUntil(now + std::time::Duration::from_millis(25));
+            return;
+        }
+        #[cfg(windows)]
+        let section_at=windows.iter().filter_map(Browser::heading_deadline).min();
+        #[cfg(not(windows))]
+        let section_at=None;
+        let work_due_at=windows.iter().filter_map(Browser::reminder_deadline).min();
         let animation_at = windows.iter().any(|browser| browser.dock_animation.is_some())
             .then(|| now + std::time::Duration::from_millis(16));
         let vpn_at = vpn_port.is_some().then(|| now + std::time::Duration::from_secs(2));
         let note_at = windows.iter().filter_map(|browser| browser.note_save_at).min();
         let release_at = windows.iter().filter_map(Browser::release_deadline).min();
-        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at].into_iter().flatten().min()
+        let smart_close_at = windows.iter().flat_map(|b|[b.smart_close_deadline(),b.window_close_deadline()]).flatten().min();
+        let checkpoint_at=windows.iter().flat_map(|b|[b.checkpoint_capture_deadline(),b.checkpoint_refresh_deadline(),b.copy_deadline()]).flatten().min();
+        let evidence_at = windows.iter().filter_map(Browser::evidence_deadline).min();
+        #[cfg(windows)]
+        let pencil_at=windows.iter().filter_map(Browser::pencil_deadline).min();
+        #[cfg(not(windows))]
+        let pencil_at=None;
+        *control_flow = [animation_at, placement_save_at, vpn_at, note_at, release_at, smart_close_at, checkpoint_at, evidence_at, work_due_at, section_at,pencil_at].into_iter().flatten().min()
             .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        // Self-test steps only exercise owned controls; normal dispatch, durable writes,
+        // checkpoint window creation, focus checks and WebView callbacks above are unmodified.
+        #[cfg(windows)]
+        if let Some(driver) = workflow.as_mut() {
+            if workflow_tick && driver.tick(&windows) {
+                *control_flow=ControlFlow::Exit;
+            } else {
+                let next=now+std::time::Duration::from_millis(25);
+                if matches!(*control_flow,ControlFlow::Wait) || matches!(*control_flow,ControlFlow::WaitUntil(old) if old>next) {
+                    *control_flow=ControlFlow::WaitUntil(next);
+                }
+            }
+        }
     });
 }
 
@@ -5245,6 +6423,27 @@ fn create_browser(
     data: BrowserData,
     options: WindowOptions,
     sibling: Option<&Browser>,
+) -> Result<Browser, Box<dyn std::error::Error>> {
+    create_browser_with_fixture_toolbar(
+        target,
+        event_loop,
+        data,
+        options,
+        sibling,
+        false,
+        #[cfg(windows)]
+        None,
+    )
+}
+
+fn create_browser_with_fixture_toolbar(
+    target: &EventLoopWindowTarget<WindowMessage>,
+    event_loop: &EventLoopProxy<WindowMessage>,
+    data: BrowserData,
+    options: WindowOptions,
+    sibling: Option<&Browser>,
+    copy_restore: bool,
+    #[cfg(windows)] fixture: Option<&mut history_cross_window_self_test::Fixture>,
 ) -> Result<Browser, Box<dyn std::error::Error>> {
     let private_mode = options.private_mode;
     let title = if private_mode {
@@ -5289,8 +6488,11 @@ fn create_browser(
         event_loop: event_loop.clone(),
     };
     #[cfg(windows)]
+    let copy_focus = (!private_mode && checkpoint_copy_host::enabled())
+        .then(|| std::rc::Rc::new(checkpoint_copy_host::focus_monitor()));
+    #[cfg(windows)]
     if !private_mode {
-        windows_platform::install_window_request(&window, proxy.clone())?;
+        windows_platform::install_window_request(&window, proxy.clone(), copy_focus.clone())?;
         windows_platform::register_profile_window(&window, &profile_root())?;
     }
     let catalog = options.local_profiles;
@@ -5314,55 +6516,15 @@ fn create_browser(
     #[cfg(not(windows))]
     let _ = sibling;
     let toolbar_initial_document = std::cell::Cell::new(true);
-    let toolbar = routed_builder(toolbar_builder, vpn_port)
+    // Wry defaults to requesting MoveFocus during controller creation even
+    // when invisible. A confirmed context-copy destination is not armed yet.
+    // Let the unchanged Ready path show the frame and focus its toolbar.
+    let toolbar_builder = routed_builder(toolbar_builder, vpn_port)
         .with_visible(false)
+        .with_focused(!copy_restore)
         .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)
-        .with_html(security::control_document(
-            &literust_browser::i18n::template(
-                &TOOLBAR
-                    .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
-                    .replace(
-                        "/* OFFICE_EDITOR_CSS */",
-                        include_str!("../ui/office-editor.css"),
-                    )
-                    .replace(
-                        "/* OFFICE_SHEETS_CSS */",
-                        include_str!("../ui/office-sheets.css"),
-                    )
-                    .replace(
-                        "/* OFFICE_CLEAN_CSS */",
-                        include_str!("../ui/office-clean-export.css"),
-                    )
-                    .replace(
-                        "/* OFFICE_EDITOR_SCRIPT */",
-                        include_str!("../ui/office-editor.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_PRINT_SCRIPT */",
-                        include_str!("../ui/office-print.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_SHEETS_SCRIPT */",
-                        include_str!("../ui/office-sheets.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_FORMATS_SCRIPT */",
-                        include_str!("../ui/office-formats.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_CLEAN_SCRIPT */",
-                        include_str!("../ui/office-clean-export.js"),
-                    )
-                    .replace(
-                        "/* OFFICE_HOST_SCRIPT */",
-                        include_str!("../ui/office-host.js"),
-                    )
-                    .replace("{{LITERUST_VERSION}}", env!("CARGO_PKG_VERSION")),
-                language,
-            ),
-        )?)
         .with_bounds(rect(0.0, 0.0, size.width, TOOLBAR_HEIGHT))
         .with_navigation_handler(move |_url| {
             let allowed = toolbar_initial_document.replace(false);
@@ -5383,6 +6545,51 @@ fn create_browser(
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             if request.uri() == "about:blank" && request.body().len() <= 2_100_000 {
+                if let Some(command) =
+                    literust_browser::checkpoint_copy_protocol::Command::parse(request.body())
+                {
+                    let _ = toolbar_proxy.send_event(AppEvent::CheckpointCopy(command));
+                    return;
+                }
+                #[cfg(windows)]
+                {
+                    if let Some(command) =
+                        literust_browser::pencil_adapter_state::parse_toolbar(request.body())
+                    {
+                        let _ = toolbar_proxy.send_event(AppEvent::PencilCommand(command));
+                        return;
+                    }
+                    if request.body().len() <= 2048 {
+                        if let Ok(link_origin_native::ToolbarCommand::ConfirmLinkGroup {
+                            preview,
+                            title,
+                            color,
+                        }) = serde_json::from_str(request.body())
+                        {
+                            let _ = toolbar_proxy.send_event(AppEvent::ConfirmLinkGroup {
+                                preview,
+                                title,
+                                color,
+                            });
+                            return;
+                        }
+                    }
+                    #[derive(Deserialize)]
+                    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+                    enum HeadingWire {
+                        HeadingSync {
+                            operation: literust_browser::split_heading_host::Command,
+                        },
+                    }
+                    if request.body().len() <= 512 {
+                        if let Ok(HeadingWire::HeadingSync { operation }) =
+                            serde_json::from_str(request.body())
+                        {
+                            let _ = toolbar_proxy.send_event(AppEvent::HeadingCommand(operation));
+                            return;
+                        }
+                    }
+                }
                 if let Ok(command) = serde_json::from_str::<UiCommand>(request.body()) {
                     if matches!(command, UiCommand::Ready) {
                         startup_log("Main toolbar IPC ready");
@@ -5390,7 +6597,101 @@ fn create_browser(
                     let _ = toolbar_proxy.send_event(AppEvent::Ui(command));
                 }
             }
-        })
+        });
+    let toolbar_html = security::control_document(&literust_browser::i18n::template(
+        &TOOLBAR
+            .replace("/* APPEARANCE_SCRIPT */", APPEARANCE_SCRIPT)
+            .replace(
+                "/* PENCIL_TOOLBAR_CSS */",
+                include_str!("../ui/pencil-toolbar.css"),
+            )
+            .replace(
+                "/* PENCIL_TOOLBAR_SCRIPT */",
+                include_str!("../ui/pencil-toolbar.js"),
+            )
+            .replace(
+                "/* PAGE_EVIDENCE_CSS */",
+                include_str!("../ui/page-evidence-panel.css"),
+            )
+            .replace(
+                "/* PAGE_EVIDENCE_SCRIPT */",
+                include_str!("../ui/page-evidence-panel.js"),
+            )
+            .replace(
+                "/* HEADING_CONTROL_SCRIPT */ null",
+                include_str!("../ui/split-heading-control.js"),
+            )
+            .replace(
+                "/* SECTION_RAIL_SCRIPT */ null",
+                include_str!("../ui/section-rail.js"),
+            )
+            .replace(
+                "/* WORK_REMINDERS_SCRIPT */",
+                include_str!("../ui/work-reminders.js"),
+            )
+            .replace("/* WORK_ITEMS_CSS */", include_str!("../ui/work-items.css"))
+            .replace(
+                "/* CHECKPOINT_CSS */",
+                include_str!("../ui/task-checkpoint.css"),
+            )
+            .replace(
+                "/* WORK_ITEMS_SCRIPT */",
+                include_str!("../ui/work-items.js"),
+            )
+            .replace(
+                "/* CHECKPOINT_SCRIPT */",
+                include_str!("../ui/task-checkpoint.js"),
+            )
+            .replace(
+                "/* OFFICE_EDITOR_CSS */",
+                include_str!("../ui/office-editor.css"),
+            )
+            .replace(
+                "/* OFFICE_SHEETS_CSS */",
+                include_str!("../ui/office-sheets.css"),
+            )
+            .replace(
+                "/* OFFICE_CLEAN_CSS */",
+                include_str!("../ui/office-clean-export.css"),
+            )
+            .replace(
+                "/* OFFICE_EDITOR_SCRIPT */",
+                include_str!("../ui/office-editor.js"),
+            )
+            .replace(
+                "/* OFFICE_PRINT_SCRIPT */",
+                include_str!("../ui/office-print.js"),
+            )
+            .replace(
+                "/* OFFICE_SHEETS_SCRIPT */",
+                include_str!("../ui/office-sheets.js"),
+            )
+            .replace(
+                "/* OFFICE_FORMATS_SCRIPT */",
+                include_str!("../ui/office-formats.js"),
+            )
+            .replace(
+                "/* OFFICE_CLEAN_SCRIPT */",
+                include_str!("../ui/office-clean-export.js"),
+            )
+            .replace(
+                "/* OFFICE_HOST_SCRIPT */",
+                include_str!("../ui/office-host.js"),
+            )
+            .replace("{{LITERUST_VERSION}}", env!("CARGO_PKG_VERSION")),
+        language,
+    ))?;
+    #[cfg(windows)]
+    let toolbar = if let Some(fixture) = fixture {
+        fixture.build_a_toolbar(toolbar_builder, &window, &toolbar_html)?
+    } else {
+        toolbar_builder
+            .with_html(toolbar_html)
+            .build_as_child(&window)?
+    };
+    #[cfg(not(windows))]
+    let toolbar = toolbar_builder
+        .with_html(toolbar_html)
         .build_as_child(&window)?;
 
     startup_trace::phase(StartupPhase::ToolbarCreated);
@@ -5405,6 +6706,7 @@ fn create_browser(
     let dock_initial_document = std::cell::Cell::new(true);
     let dock = routed_builder(dock_builder, vpn_port)
         .with_visible(false)
+        .with_focused(!copy_restore)
         .with_background_color(chrome_background)
         .with_incognito(private_mode)
         .with_permission_handler(|_| PermissionResponse::Deny)
@@ -5482,6 +6784,13 @@ fn create_browser(
     );
     #[cfg(windows)]
     {
+        browser.navigation_work.copy.borrow_mut().focus = copy_focus;
+    }
+    if let Some(peer) = sibling {
+        browser.work_reminders.session = peer.work_reminders.session.clone();
+    }
+    #[cfg(windows)]
+    {
         windows_platform::install_shortcuts(
             &browser.toolbar,
             browser.proxy.clone(),
@@ -5534,16 +6843,33 @@ fn dispatch_window_browser_event<'a>(
 fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
     match event {
         #[cfg(windows)]
+        AppEvent::PencilCommand(command) => browser.pencil_command(command),
+        #[cfg(windows)]
+        AppEvent::PencilEvent(event) => browser.pencil_event(event),
+        #[cfg(windows)]
+        AppEvent::NativeLinkSelected(request) => browser.open_link_selected(request),
+        #[cfg(windows)]
+        AppEvent::ConfirmLinkGroup {
+            preview,
+            title,
+            color,
+        } => browser.confirm_link_group(preview, title, color),
+        #[cfg(windows)]
+        AppEvent::HeadingCommand(command) => browser.heading_command(command),
+        #[cfg(windows)]
+        AppEvent::HeadingReply(reply) => browser.heading_reply(reply),
+        #[cfg(windows)]
         AppEvent::ExternalUrl(url) => browser.new_tab(Some(&url)),
         #[cfg(windows)]
         AppEvent::OfficePdfReaderStatus { id, status } => browser.office_reader_status(id, status),
         #[cfg(windows)]
         AppEvent::OfficePdfReaderTimeout { id } => browser.office_reader_timeout(id),
         AppEvent::OfficeCloseChecked {
+            window_review,
             session,
             tab,
             allowed,
-        } => browser.office_close_checked(session, tab, allowed),
+        } => browser.office_close_checked(session, tab, window_review, allowed),
         AppEvent::InitializePages => {
             if std::mem::take(&mut browser.initial_page_pending) {
                 if browser.pages.is_empty() {
@@ -5556,7 +6882,16 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
-        AppEvent::Ui(cmd) => browser.handle(cmd),
+        #[cfg(windows)]
+        AppEvent::LiveRevisitCdp(reply) => browser.live_revisit_reply(reply),
+        AppEvent::CheckpointCopy(command) => browser.copy_command(command),
+        AppEvent::Ui(cmd) => {
+            #[cfg(windows)]
+            let selected = browser.prepare_explicit_revisit(&cmd);
+            browser.handle(cmd);
+            #[cfg(windows)]
+            browser.finish_explicit_revisit(selected);
+        }
         AppEvent::SuggestionsReady(results) => browser.suggestions_ready(results),
         AppEvent::ProfilesScanned { revision, result } => {
             browser.on_profiles_scanned(revision, result)
@@ -5592,6 +6927,11 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
+        AppEvent::PageEvidenceCdp {
+            nonce,
+            stage,
+            response,
+        } => browser.page_evidence_cdp(nonce, stage, response),
         AppEvent::OfficeSelectionCaptured {
             request,
             document,
@@ -5609,6 +6949,18 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 browser.translation_preview(text.as_deref(), Some(document));
                 browser.translation_selection = text.map(|text| (document, text));
             }
+        }
+        AppEvent::WindowCloseReading {
+            serial,
+            site,
+            reading,
+        } => browser.window_close_reading(serial, site, reading),
+        AppEvent::SmartCloseAssessed { ticket, form } => browser.smart_close_assessed(ticket, form),
+        AppEvent::CheckpointRefreshAssessed { request, clean } => {
+            browser.finish_checkpoint_refresh(request, clean)
+        }
+        AppEvent::CheckpointScroll { ticket, position } => {
+            browser.checkpoint_scroll_result(ticket, position)
         }
         AppEvent::ReleaseAssessed { request, position } => {
             browser.apply_release_result(request, position)
@@ -5740,19 +7092,80 @@ fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 }
             }
         }
+        AppEvent::HistoryMode(request) => browser.history_mode_request = Some(request),
+        AppEvent::HistoryVisit {
+            tab_id,
+            generation,
+            workspace,
+            navigation_serial,
+            token,
+            id,
+        } => {
+            browser.visit_history_node(tab_id, generation, workspace, navigation_serial, token, id);
+        }
+        #[cfg(windows)]
+        AppEvent::NativeHistoryStarted {
+            tab_id,
+            generation,
+            serial,
+        } => browser.native_history_started(tab_id, generation, serial),
+        #[cfg(windows)]
+        AppEvent::NativeHistoryGap {
+            tab_id,
+            generation,
+            serial,
+        } => {
+            if let Some(page) = browser.pages.get_mut(&tab_id).filter(|p| {
+                p.generation == generation
+                    && p.navigation_serial.get() == serial
+                    && p.history.borrow().can_end_loading_hint()
+            }) {
+                page.loading = false;
+                browser.sync_toolbar();
+            }
+        }
+        #[cfg(windows)]
+        AppEvent::ObservationInvalidated { tab_id, generation } => {
+            if browser.active_id() == tab_id
+                && browser.matching_view(tab_id, generation)
+                && browser.panel.as_deref() == Some("tools")
+            {
+                browser.sync_toolbar();
+            }
+        }
+        #[cfg(windows)]
+        AppEvent::NativeHistoryTitle {
+            tab_id,
+            generation,
+            update,
+        } => browser.native_history_title(tab_id, generation, update),
+        #[cfg(windows)]
+        AppEvent::NativeHistoryFinished {
+            tab_id,
+            generation,
+            event,
+        } => browser.native_history_finished(tab_id, generation, event),
         AppEvent::Page {
             tab_id,
             generation,
             url,
             loading,
         } => {
-            browser.on_page_event(tab_id, generation, url, loading);
+            browser.on_wry_page(tab_id, generation, url, loading);
         }
         AppEvent::Title {
             tab_id,
             generation,
             title,
         } => {
+            #[cfg(windows)]
+            if browser
+                .pages
+                .get(&tab_id)
+                .is_some_and(|page| page._history_observer.is_some())
+            {
+                return;
+            }
             browser.on_title(tab_id, generation, title);
         }
         AppEvent::Popup {
@@ -5952,7 +7365,7 @@ mod tests {
         let mut data = BrowserData::default();
         let file = format!("C:\\private\\{}<name>.txt", "x".repeat(248));
         data.record_download_start(1, "https://fixture.example/file".into(), file.clone());
-        let doc = render_library(DOWNLOADS, &data, storage::Language::Ru);
+        let doc = render_library(DOWNLOADS, &data, storage::Language::Ru, 0);
         let label = escape_html(&page_tools::download_label(&file));
         assert!(doc.contains(&format!("<strong class=\"download-name\">{label}</strong>")));
         assert!(label.ends_with("&lt;name&gt;.txt"));
@@ -5996,7 +7409,7 @@ mod tests {
             "https://example.com/?q=<script>",
             "<script>alert('x')</script>",
         );
-        let doc = render_library(BOOKMARKS, &data, storage::Language::Ru);
+        let doc = render_library(BOOKMARKS, &data, storage::Language::Ru, 0);
         assert!(doc.contains("&lt;script&gt;"));
         assert!(!doc.contains("<script>alert('x')</script>"));
     }

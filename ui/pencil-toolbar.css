@@ -1,0 +1,30 @@
+/* Compact, explicitly disclosed controls inside the existing 43px tab band.
+   No native height, address row, badge positions or Split geometry change. */
+#pencil-ui{display:flex;align-items:center;flex:none;min-width:0;height:42px;gap:3px;margin:0 4px;color:var(--text)}
+#pencil-ui button{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;height:30px;min-width:28px;padding:0 5px;border:1px solid var(--line);border-radius:7px;background:var(--surface,var(--bg));color:inherit;font:inherit;gap:4px;cursor:pointer}
+#pencil-ui button:hover:not(:disabled),#pencil-ui button:focus-visible{border-color:var(--accent);outline:1px solid var(--accent);outline-offset:1px}
+#pencil-ui button:disabled{opacity:.45;cursor:default}
+#pencil-ui button svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+#pencil-toggle[aria-expanded=true]{border-color:var(--accent);color:var(--accent)}
+#pencil-toggle>span:first-child{font-size:16px;line-height:1}
+#pencil-dirty-mark{position:absolute;top:1px;right:3px;color:var(--accent);font-weight:bold}
+#pencil-strip{display:flex;align-items:center;min-width:0;gap:3px}
+#pencil-status{display:block;min-width:0;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted)}
+#pencil-ui[data-dirty] #pencil-status{color:var(--accent);font-weight:650}
+#pencil-confirm-discard{border-color:var(--accent)}
+#pencil-announcement,.pencil-label{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+@media(min-width:1120px){
+  #pencil-ui .pencil-label{position:static;width:auto;height:auto;clip-path:none;overflow:visible}
+  #pencil-ui button{font-size:11px}
+}
+@media(max-width:500px){
+  .tabstrip:has(#pencil-ui:not([hidden])) #window-drag-space{min-width:4px}
+  .tabstrip:has(#pencil-ui:not([hidden])) #workspace-switcher{max-width:62px}
+  /* At phone widths only, the user explicitly opens a reversible tool strip
+     in place of the tab list. Underlying controls are not clipped/tab-stops.
+     The native window buttons, navigation, address and badges remain visible. */
+  .tabstrip:has(#pencil-strip:not([hidden])) :is(#tabs,#profile-account,#workspace-switcher,#window-drag-space){display:none}
+  .tabstrip:has(#pencil-strip:not([hidden])) #pencil-ui{flex:1;margin:0 2px;gap:2px;max-width:calc(100% - 142px)}
+  #pencil-strip{flex:1;gap:2px}
+  #pencil-status{flex:1;max-width:94px}
+}

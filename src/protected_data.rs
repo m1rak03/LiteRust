@@ -5,18 +5,35 @@ const MAGIC: &[u8] = b"LiteRustDPAPI1\0";
 pub fn seal(bytes: &[u8]) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
     {
-        let mut result = MAGIC.to_vec();
-        result.extend(crate::vpn_platform::crypt(bytes, true)?);
-        if result.len() as u64 > crate::storage::MAX_BROWSER_DATA_BYTES {
-            return Err(io::Error::other(
+        match seal_with_size(bytes)? {
+            Ok(encoded) => Ok(encoded),
+            Err(_) => Err(io::Error::other(
                 "Encrypted metadata exceeds profile size limit",
-            ));
+            )),
         }
-        Ok(result)
     }
     #[cfg(not(windows))]
     {
         Ok(bytes.to_vec())
+    }
+}
+
+/// A real envelope overflow is distinct from encryption errors. In the former
+/// case report its actual length so a caller can retry after controlled pruning.
+pub(crate) fn seal_with_size(bytes: &[u8]) -> io::Result<Result<Vec<u8>, usize>> {
+    #[cfg(windows)]
+    let encoded = {
+        let mut result = MAGIC.to_vec();
+        result.extend(crate::vpn_platform::crypt(bytes, true)?);
+        result
+    };
+    #[cfg(not(windows))]
+    let encoded = bytes.to_vec();
+
+    if encoded.len() as u64 > crate::storage::MAX_BROWSER_DATA_BYTES {
+        Ok(Err(encoded.len()))
+    } else {
+        Ok(Ok(encoded))
     }
 }
 pub(crate) fn is_current_format(bytes: &[u8]) -> bool {

@@ -794,7 +794,8 @@ VPN-хаб доступен в Windows-сборке	The VPN hub is available in 
 Цвет акцента	Accent color
 Открыть новую вкладку пространства	Open the workspace's new tab
 Вкладки этого окна	Tabs in this window
-Введите уникальное имя пространства. Доступно до 12 пространств.	Enter a unique workspace name. You can create up to 12 workspaces.
+Введите уникальное имя пространства.	Enter a unique workspace name.
+Все 12 мест заняты пространствами или зарезервированы снимками задач.	All 12 slots are in use by workspaces or reserved by task checkpoints.
 Не удалось изменить пространство. Проверьте имя.	Couldn't update the workspace. Check the name.
 Окно этого пространства ещё восстанавливается.	The window for this workspace is still restoring.
 Текущая поисковая система	Current search engine
@@ -1024,3 +1025,10 @@ VPN-сервер изменён без перезапуска. Доступно�
 Офисный центр	Office Center
 Вернуться к редактору	Back to editor
 Фрагмент в таблицу…	Selection to sheet…
+
+Рабочий центр	Work center
+Виды работы	Work views
+Задачи и чтение	Tasks and reading
+Снимки задач	Task checkpoints
+Сгруппировать вкладки с одной страницы…	Group tabs from the same page…
+Вкладки в новой группе	Tabs in the new group

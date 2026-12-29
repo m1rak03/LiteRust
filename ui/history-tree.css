@@ -1,0 +1,37 @@
+.ht-view{--ht-edge:#91b9b2;--ht-light:#dfefe8;min-width:0;color:#edf5f8;font:14px/1.35 "Segoe UI",Arial,sans-serif}
+.ht-view [hidden]{display:none!important}
+.ht-bar,.ht-meta,.ht-controls{display:flex;align-items:center;gap:6px}
+.ht-bar{gap:10px;flex-wrap:wrap}.ht-controls{flex:none}
+.ht-search,.ht-button{box-sizing:border-box;border:1px solid #48615f;background:#1e2c36;color:#eff8f5;
+  border-radius:8px;font:inherit}
+.ht-search{width:0;min-width:min(100%,135px);flex:1 1 135px;min-height:40px;padding:7px 11px}
+.ht-search::placeholder{color:#aeccc2}
+.ht-button{min-width:36px;min-height:36px;padding:4px 9px;cursor:pointer}
+.ht-button:hover:not(:disabled){background:#304640}.ht-button:disabled{opacity:.55;cursor:default}
+.ht-view :is(button,input,[role=tree]):focus-visible{outline:2px solid #a8e3c8;outline-offset:2px}
+.ht-meta{justify-content:space-between;min-height:34px;margin:3px 0;color:#b9cfc7;font-size:13px}
+.ht-meta .ht-button{min-width:30px;min-height:30px;font-size:18px;line-height:1}
+.ht-help{margin:9px 0 0;color:#b0c4bf;font-size:12px;line-height:1.5}
+.ht-tree{position:relative;height:clamp(240px,55vh,560px);overflow:auto;overscroll-behavior:contain;
+  scrollbar-color:#526d67 #16212a;border:1px solid #47615f;border-radius:13px;cursor:grab;
+  background:#14212a;background-image:radial-gradient(#33454c .8px,transparent .9px);background-size:16px 16px;
+  user-select:none;isolation:isolate}
+.ht-tree.ht-panning,.ht-tree.ht-panning *{cursor:grabbing}
+.ht-stage{position:relative}.ht-edges{position:absolute;left:0;pointer-events:none}
+.ht-edges path{fill:none;stroke:var(--ht-edge);stroke-width:2}
+.ht-card{position:absolute;box-sizing:border-box;height:57px;min-width:0;display:flex;align-items:stretch;
+  border:1px solid #47625f;background:#22333c;border-radius:9px;cursor:pointer;overflow:hidden}
+.ht-card:hover{background:#294048;border-color:#94bdae}
+.ht-card.ht-match{border-inline-end:4px solid #ecc582}
+.ht-card.ht-current-match{background:#3d4034;border-color:#ecc582;box-shadow:inset 0 0 0 1px #ecc582}
+.ht-tree:focus-visible .ht-card.ht-active{outline:2px solid #c2f4df;outline-offset:2px}
+.ht-toggle{display:grid;place-items:center;flex:0 0 31px;color:#aedbcc;font-size:15px;border-inline-end:1px solid #45615d}
+.ht-toggle:not(.ht-leaf):hover{background:#34544b}
+.ht-leaf{font-size:16px;color:#8ca6a0;border-inline-end-color:transparent}
+.ht-copy{min-width:0;flex:1;display:flex;justify-content:center;flex-direction:column;gap:3px;padding:4px 9px}
+.ht-url,.ht-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ht-title{font-size:14px;font-weight:650;color:var(--ht-light)}.ht-url{font-size:12px;color:#bfd0d6;direction:ltr;text-align:left}
+@media(max-width:440px){.ht-search{min-height:36px}.ht-bar{gap:6px}.ht-controls{gap:4px}.ht-button{min-width:32px;padding-inline:7px}
+  .ht-tree{height:clamp(210px,52vh,400px)}}
+@media(forced-colors:active){.ht-edges path{stroke:CanvasText}.ht-card.ht-match{border-inline-end:4px dashed Highlight}.ht-card.ht-current-match{border:3px solid Highlight}
+  .ht-tree:focus-visible .ht-card.ht-active{outline-color:Highlight}}

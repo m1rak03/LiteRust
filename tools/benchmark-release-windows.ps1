@@ -331,6 +331,14 @@ foreach($version in @(@($OldVersion,$OldExe,$oldLogName),@($NewVersion,$NewExe,'
   Start-Sleep -Seconds 2
  }
 }
-$rows | Export-Csv -NoTypeInformation -Encoding utf8 $OutputPath
-$rows | Format-Table
+# Export-Csv stringifies numbers with the current culture. Keep the existing
+# UTF-8 CSV/columns portable to decimal-comma locales, including ru-RU.
+$previousCulture=[Globalization.CultureInfo]::CurrentCulture
+try {
+ [Globalization.CultureInfo]::CurrentCulture=[Globalization.CultureInfo]::InvariantCulture
+ $rows | Export-Csv -NoTypeInformation -Encoding utf8 $OutputPath
+} finally { [Globalization.CultureInfo]::CurrentCulture=$previousCulture }
+# Format-Table truncates memory columns to the runner's console width.
+# Emit the same measured rows as the CSV; JSON null is unavailable, never zero.
+foreach ($row in $rows) { Write-Output ('Benchmark row: ' + (ConvertTo-Json -InputObject $row -Compress)) }
 Write-Output 'Missing memory totals mean the identified tree could not be fully sampled. PrivateMiB is committed private memory. Summed working sets double-count shared pages. Startup includes a 200ms polling interval. Tab-command elapsed time includes the deliberate waits and per-command document-title acknowledgements; not comparable to the former unacknowledged WScript.SendKeys metric. This is a CI internal-page scenario, not a general browsing benchmark.'
