@@ -14,6 +14,8 @@ mod browser_suggestions;
 mod history_observer;
 #[cfg(windows)]
 mod history_runtime;
+#[cfg(windows)]
+mod memory_hint_state;
 mod performance_lab;
 #[cfg(windows)]
 mod performance_lab_native;
@@ -972,7 +974,7 @@ struct LivePage {
     #[cfg(windows)]
     idle_hint_approved: Option<bool>,
     #[cfg(windows)]
-    memory_hint_low: bool,
+    memory_hint: memory_hint_state::MemoryHintState,
     loading: bool,
     foreground: bool,
 }
@@ -2701,7 +2703,7 @@ impl Browser {
             #[cfg(windows)]
             idle_hint_approved: None,
             #[cfg(windows)]
-            memory_hint_low: false,
+            memory_hint: memory_hint_state::MemoryHintState::default(),
             loading: false,
             foreground: false,
         })

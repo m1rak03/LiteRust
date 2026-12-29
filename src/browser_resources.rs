@@ -404,7 +404,9 @@ impl Browser {
         {
             let policy = self.data.background_policy.for_mode(self.resource_mode());
             let quiet_time = Duration::from_secs(60);
+            use super::memory_hint_state::HintPlan;
             let mut deadline = None;
+            let mut hint_deadline: Option<Instant> = None;
             let mut candidate = None;
             let mut changes = Vec::new();
             for (&id, page) in &self.pages {
@@ -443,19 +445,34 @@ impl Browser {
                         _ => {}
                     }
                 }
-                if use_low != page.memory_hint_low {
-                    changes.push((id, use_low));
+                match page.memory_hint.plan(use_low, now) {
+                    HintPlan::Idle => {}
+                    HintPlan::Wait(due) => {
+                        hint_deadline = Some(hint_deadline.map_or(due, |old| old.min(due)));
+                    }
+                    HintPlan::RememberLowEpoch => changes.push((id, None)),
+                    HintPlan::Set(request) => changes.push((id, Some(request))),
                 }
             }
-            for (id, low) in changes {
+            for (id, request) in changes {
                 if let Some(page) = self.pages.get_mut(&id) {
-                    page.memory_hint_low = low;
-                    let hint = if low {
+                    let Some(request) = request else {
+                        page.memory_hint.remember_low_epoch();
+                        continue;
+                    };
+                    let hint = if request.low() {
                         wry::MemoryUsageLevel::Low
                     } else {
                         wry::MemoryUsageLevel::Normal
                     };
-                    let _ = page.view.set_memory_usage_level(hint);
+                    // A failed HRESULT is not confirmation that the desired
+                    // target was applied. Keep recovery bound to this live
+                    // controller; never acquire/recreate a page to restore it.
+                    let accepted = page.view.set_memory_usage_level(hint).is_ok();
+                    let completed_at = if accepted { now } else { Instant::now() };
+                    if let Some(due) = page.memory_hint.record(request, accepted, completed_at) {
+                        hint_deadline = Some(hint_deadline.map_or(due, |old| old.min(due)));
+                    }
                 }
             }
             if let Some((_, id)) = candidate {
@@ -469,7 +486,9 @@ impl Browser {
                     deadline = Some(now + Duration::from_millis(50));
                 }
             }
-            self.resources.background_due = deadline;
+            // Merge only the exceptional hint-recovery deadline. The usual
+            // release and quiet-site probe scheduling remains unchanged.
+            self.resources.background_due = deadline.into_iter().chain(hint_deadline).min();
         }
         #[cfg(not(windows))]
         let _ = now;
