@@ -23,6 +23,12 @@ on:
       - 'src/session_self_test/hint_transition.rs'
       - 'tools/test-hint-native-contract.cjs'
       - 'tools/test-native-hint-transition-windows.cjs'
+      - 'src/download_control_observation.rs'
+      - 'src/windows_platform.rs'
+      - 'src/lib.rs'
+      - 'tools/test-downloads-windows.cjs'
+      - 'tools/test-owned-download-control-native.cjs'
+      - 'tools/test-owned-download-control-contract.cjs'
       - 'tests/lab_native_receipt.rs'
       - 'tests/lab_many_contract.rs'
       - 'tests/split_lab_representative_gate.rs'
@@ -316,6 +322,76 @@ jobs:
           git diff --quiet HEAD --
           if ($LASTEXITCODE -ne 0) { throw 'Tracked preview source changed' }
           'Observed target property only. Not physical RAM, savings, user latency or injected failure recovery.' | Write-Output
+      - name: Verify native download controls in separate owned fixture
+        id: native-download-control
+        if: success() && steps.native-split.outcome == 'success' && steps.native-lab-many.outcome == 'success' && steps.native-cold-restore.outcome == 'success' && steps.native-hint-transition.outcome == 'success' && github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/dot/0.23-performance-preview'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          LITERUST_DOWNLOAD_CONTROL_GATE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or $env:GITHUB_REF -cne 'refs/heads/dot/0.23-performance-preview' -or $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch')) { throw 'Exact isolated hosted preview required' }
+          $head = (git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $env:EXPECTED_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong native download control source' }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing source tree' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview source changed' }
+          $buildRecordPath = 'performance-lab-evidence/hashes.txt'
+          $buildRecordSize = (Get-Item -LiteralPath $buildRecordPath).Length
+          if ($buildRecordSize -le 0 -or $buildRecordSize -gt 32768) { throw 'Missing or oversized prior build hash record' }
+          $buildRecord = (Get-FileHash -LiteralPath $buildRecordPath -Algorithm SHA256).Hash
+          # A correct line plus a conflicting value is not an exact receipt.
+          function Assert-DownloadReceiptValue {
+            param([string[]]$Receipt,[string]$Expected)
+            $separator = $Expected.IndexOf('=')
+            if ($separator -lt 1) { throw 'Invalid expected receipt key' }
+            $prefix = $Expected.Substring(0, $separator + 1)
+            $rows = @($Receipt | Where-Object { $_.TrimStart().StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+            if ($rows.Count -ne 1 -or $rows[0] -cne $Expected) { throw 'Missing, ambiguous or different preceding fixture receipt' }
+          }
+          $prior = [ordered]@{
+            'performance-lab-evidence/source.txt' = @('native_exit=0')
+            'performance-lab-evidence/representatives-source.txt' = @('representatives_split_exit=0')
+            'performance-lab-evidence/many-source.txt' = @('native_many_exit=0')
+            'cold-restore-evidence/source.txt' = @('native.log exit=0','receipt.log exit=0')
+            'performance-lab-evidence/hint-transition-source.txt' = @('native_hint_exit=0','final_build_hashes=matched',"original_build_record_sha256=$buildRecord")
+          }
+          $common = @("head=$head","tree=$tree","ref=$($env:GITHUB_REF)","run=$($env:GITHUB_RUN_ID)","attempt=$($env:GITHUB_RUN_ATTEMPT)")
+          foreach ($check in $prior.GetEnumerator()) {
+            $size = (Get-Item -LiteralPath $check.Key).Length
+            if ($size -le 0 -or $size -gt 32768) { throw 'Missing or oversized prior evidence' }
+            $receipt = @(Get-Content -LiteralPath $check.Key)
+            foreach ($value in ($common + $check.Value)) { Assert-DownloadReceiptValue $receipt $value }
+          }
+          $report = 'performance-lab-evidence/download-control-source.txt'
+          ($common + 'prior_lab13_split_many_cold_hint=passed') | Set-Content -LiteralPath $report
+          "original_build_record_sha256=$buildRecord" | Add-Content -LiteralPath $report
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $loader = (Resolve-Path target/release/WebView2Loader.dll).Path
+          node tools/test-native-hint-transition-windows.cjs --verify-built $exe $loader performance-lab-evidence/hashes.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Missing or mismatched original build/loader' }
+          'initial_build_hashes=matched' | Add-Content -LiteralPath $report
+          node tools/test-owned-download-control-contract.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid bounded download receipt contract' }
+          $raw = Join-Path $env:RUNNER_TEMP ('literust-download-control-log-' + [Guid]::NewGuid().ToString('N') + '.txt')
+          New-Item -ItemType File -Path $raw | Out-Null
+          try {
+            node tools/test-owned-download-control-native.cjs $exe 2>&1 | Tee-Object -FilePath $raw
+            $code = $LASTEXITCODE
+            "native_download_exit=$code" | Add-Content -LiteralPath $report
+            $logSize = (Get-Item -LiteralPath $raw).Length
+            if ($logSize -le 0 -or $logSize -gt 32768) { throw 'Missing or oversized native download receipt' }
+            Copy-Item -LiteralPath $raw -Destination performance-lab-evidence/download-control.log
+            if ($code -ne 0) { throw 'Native pause/resume/completion/cancel proof NOT verified' }
+          } finally { Remove-Item -LiteralPath $raw -Force }
+          node tools/test-native-hint-transition-windows.cjs --verify-built $exe $loader performance-lab-evidence/hashes.txt
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath 'performance-lab-evidence/hashes.txt' -Algorithm SHA256).Hash -cne $buildRecord) { throw 'Original build/loader or record changed during native download check' }
+          'final_build_hashes=matched' | Add-Content -LiteralPath $report
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview source changed' }
+          'Only existing native download pause/resume/completion/cancellation, progress callback and file cleanup on isolated loopback. Not a user-site, OS network, latency or RAM result.' | Write-Output
       - name: Retain only bounded verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -377,5 +453,16 @@ jobs:
             performance-lab-evidence/hint-transition-source.txt
             performance-lab-evidence/hashes.txt
             performance-lab-evidence/hint-transition.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain bounded native download control evidence
+        if: always() && (steps.native-download-control.outcome == 'success' || steps.native-download-control.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-native-download-control-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            performance-lab-evidence/download-control-source.txt
+            performance-lab-evidence/hashes.txt
+            performance-lab-evidence/download-control.log
           if-no-files-found: error
           retention-days: 7

@@ -1,6 +1,9 @@
 //! COM integrations absent from Wry's portable API. All callbacks run on the UI STA.
 use super::{AppEvent, BrowserProxy};
-use literust_browser::storage::{DownloadAction, DownloadProgress, DownloadStatus};
+use literust_browser::{
+    download_control_observation::{self as download_probe, Properties, Reason, State},
+    storage::{DownloadAction, DownloadProgress, DownloadStatus},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -52,57 +55,68 @@ impl Downloads {
         let Some(op) = self.operation(id) else {
             return false;
         };
-        let Ok((_, progress)) = observation(&op) else {
+        if !matches!(
+            download_probe::allowed(&NativeDownloadProperties(&op), action),
+            Ok(true)
+        ) {
             return false;
-        };
+        }
         unsafe {
             match action {
-                DownloadAction::Pause if progress.can_pause => op.Pause().is_ok(),
-                DownloadAction::Resume if progress.can_resume => op.Resume().is_ok(),
-                DownloadAction::Cancel if progress.can_cancel => op.Cancel().is_ok(),
-                _ => false,
+                DownloadAction::Pause => op.Pause().is_ok(),
+                DownloadAction::Resume => op.Resume().is_ok(),
+                DownloadAction::Cancel => op.Cancel().is_ok(),
             }
         }
     }
 }
 
+struct NativeDownloadProperties<'a>(&'a ICoreWebView2DownloadOperation);
+
+impl Properties for NativeDownloadProperties<'_> {
+    type Error = windows::core::Error;
+
+    fn state(&self) -> windows::core::Result<State> {
+        let mut raw_state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        unsafe {
+            self.0.State(&mut raw_state)?;
+        }
+        Ok(match raw_state {
+            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => State::Running,
+            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => State::Completed,
+            COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => State::Interrupted,
+            _ => State::Other,
+        })
+    }
+    fn bytes_received(&self) -> i64 {
+        let mut received = 0;
+        let _ = unsafe { self.0.BytesReceived(&mut received) };
+        received
+    }
+    fn total_bytes(&self) -> i64 {
+        let mut total = -1;
+        let _ = unsafe { self.0.TotalBytesToReceive(&mut total) };
+        total
+    }
+    fn interrupt_reason(&self) -> Reason {
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+        let _ = unsafe { self.0.InterruptReason(&mut reason) };
+        match reason {
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => Reason::UserPaused,
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => Reason::UserCancelled,
+            _ => Reason::Other,
+        }
+    }
+    fn can_resume(&self) -> bool {
+        let mut resumable = windows::core::BOOL::default();
+        let _ = unsafe { self.0.CanResume(&mut resumable) };
+        resumable.as_bool()
+    }
+}
 fn observation(
     op: &ICoreWebView2DownloadOperation,
 ) -> windows::core::Result<(DownloadStatus, DownloadProgress)> {
-    let mut raw_state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
-    let mut resumable = windows::core::BOOL::default();
-    let (mut received, mut total) = (0, -1);
-    unsafe {
-        op.State(&mut raw_state)?;
-        let _ = op.BytesReceived(&mut received);
-        let _ = op.TotalBytesToReceive(&mut total);
-        if raw_state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-            let _ = op.InterruptReason(&mut reason);
-            let _ = op.CanResume(&mut resumable);
-        }
-    }
-    let status = match raw_state {
-        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => DownloadStatus::Running,
-        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => DownloadStatus::Completed,
-        _ if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => DownloadStatus::Paused,
-        _ if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => {
-            DownloadStatus::Cancelled
-        }
-        _ => DownloadStatus::Interrupted,
-    };
-    let can_pause = status == DownloadStatus::Running;
-    let can_resume = resumable.as_bool();
-    Ok((
-        status,
-        DownloadProgress {
-            received: received.max(0) as u64,
-            total: u64::try_from(total).ok(),
-            can_pause,
-            can_resume,
-            can_cancel: can_pause || can_resume || status == DownloadStatus::Paused,
-        },
-    ))
+    download_probe::telemetry(&NativeDownloadProperties(op))
 }
 
 pub fn open_download_folder(hwnd: windows::Win32::Foundation::HWND, file: &Path) -> bool {
