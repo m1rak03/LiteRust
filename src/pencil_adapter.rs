@@ -1035,12 +1035,24 @@ impl Adapter {
                         // CAS/rename, and after OS replacement. Never a copied
                         // Owner or queued retry. Product remains false until
                         // original-world cleanup and compositor race proved.
+                        // Only the explicitly admitted fixture records bounded
+                        // provenance of existing observations and the same minimum
+                        // cap. No extra observation or clock read is permitted.
+                        let fixture_limit = self
+                            .fixture
+                            .as_ref()
+                            .map(|_| authorization.fixture_expiry_limit());
+                        let observed = Cell::new(0u8);
                         let (outcome, denial) = authorization.with_probe_report(
                             || {
                                 let native = observe().filter(|n| {
                                     gate.current(ui_epoch) && live.check_snapshot(n).is_some()
                                 });
-                                (native, Instant::now())
+                                let now = Instant::now();
+                                if fixture_limit.is_some() {
+                                    observed.set(observed.get().saturating_add(1));
+                                }
+                                (native, now)
                             },
                             |current| slot.save(draft, current),
                         );
@@ -1050,6 +1062,15 @@ impl Adapter {
                             use host::SaveProbeDenial as D;
                             let category = match (error, denial) {
                                 (storage::Error::Storage(_), _) => None,
+                                (_, Some(D::Expired)) if fixture_limit.is_some() => {
+                                    f.stage(host::fixture_save_probe_stage(observed.get()));
+                                    fixture_limit.map(|limit| {
+                                        limit.fixture_category(matches!(
+                                            error,
+                                            storage::Error::Indeterminate
+                                        ))
+                                    })
+                                }
                                 (storage::Error::Indeterminate, _) => {
                                     Some("draw-save-indeterminate")
                                 }

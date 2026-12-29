@@ -277,7 +277,7 @@ struct Lease {
     last_ok: Option<Instant>,
     last_seen: Instant,
     sample_dispatched: Option<Instant>,
-    save_until: Option<Instant>,
+    save_until: Option<SaveDeadline>,
     // One accepted Save intent, deferred only behind this same lease's Poll.
     // Retained until the fresh Save proof completes, solely to bound its
     // accepted-time budget. Never holds proof, draft, or write permission.
@@ -609,13 +609,14 @@ impl Host {
         now: Instant,
     ) -> Option<SaveAuthorization<'_>> {
         let l = self.live(n, now).ok()?;
-        let until = l.save_until.take()?;
+        let SaveDeadline { until, limit } = l.save_until.take()?;
         (l.flight.is_none() && now <= until).then_some(())?;
         Some(SaveAuthorization {
             owner: l.owner()?,
             native: l.native.clone(),
             revoker: l.revoker.clone(),
             until,
+            limit,
             last: now,
         })
     }
@@ -631,7 +632,66 @@ pub struct SaveAuthorization<'a> {
     native: NativeSnapshot,
     revoker: Revoker,
     until: Instant,
+    limit: SaveExpiryLimit,
     last: Instant,
+}
+/// Read-only fixture provenance of the already-existing minimum deadline.
+/// A tie means two or more of the original caps coincided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveExpiryLimit {
+    Sample,
+    Verify,
+    Accepted,
+    Tie,
+}
+struct SaveDeadline {
+    until: Instant,
+    limit: SaveExpiryLimit,
+}
+impl SaveDeadline {
+    fn bounded(from_sample: Instant, from_verify: Instant, from_accepted: Option<Instant>) -> Self {
+        let until = from_sample.min(from_verify);
+        let until = from_accepted.map_or(until, |cap| until.min(cap));
+        let limit = match (
+            from_sample == until,
+            from_verify == until,
+            from_accepted == Some(until),
+        ) {
+            (true, false, false) => SaveExpiryLimit::Sample,
+            (false, true, false) => SaveExpiryLimit::Verify,
+            (false, false, true) => SaveExpiryLimit::Accepted,
+            _ => SaveExpiryLimit::Tie,
+        };
+        Self { until, limit }
+    }
+}
+impl SaveExpiryLimit {
+    pub fn fixture_category(self, indeterminate: bool) -> &'static str {
+        match (self, indeterminate) {
+            (Self::Sample, false) => "draw-save-probe-expired-sample",
+            (Self::Verify, false) => "draw-save-probe-expired-verify",
+            (Self::Accepted, false) => "draw-save-probe-expired-accepted",
+            (Self::Tie, false) => "draw-save-probe-expired-tie",
+            (Self::Sample, true) => "draw-save-indeterminate-expired-sample",
+            (Self::Verify, true) => "draw-save-indeterminate-expired-verify",
+            (Self::Accepted, true) => "draw-save-indeterminate-expired-accepted",
+            (Self::Tie, true) => "draw-save-indeterminate-expired-tie",
+        }
+    }
+}
+/// Ordinal only: the fresh-sidecar fixture's actual writer order is entry,
+/// after sealing, after staging/fsync (before CAS), after CAS (before rename),
+/// after replacement. A no-op has only three probes; do not infer its phases
+/// from these ordinals. No time, identifiers, content or paths are emitted.
+pub fn fixture_save_probe_stage(observations: u8) -> &'static str {
+    match observations {
+        1 => "draw-save-probe-one",
+        2 => "draw-save-probe-two",
+        3 => "draw-save-probe-three",
+        4 => "draw-save-probe-four",
+        5 => "draw-save-probe-five",
+        _ => "draw-save-probe-other",
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveProbeDenial {
@@ -641,6 +701,9 @@ pub enum SaveProbeDenial {
     Expired,
 }
 impl<'a> SaveAuthorization<'a> {
+    pub fn fixture_expiry_limit(&self) -> SaveExpiryLimit {
+        self.limit
+    }
     pub fn with_probe<R>(
         self,
         observe: impl FnMut() -> (Option<NativeSnapshot>, Instant),
@@ -984,17 +1047,22 @@ impl Lease {
                     if now >= from_sample {
                         return Err(Error::Timeout);
                     }
-                    let until = from_sample.min(now.checked_add(SAVE_AGE).ok_or(Error::Exhausted)?);
-                    Some(if let Some(deferred) = self.deferred_save.take() {
-                        until.min(
+                    let from_verify = now.checked_add(SAVE_AGE).ok_or(Error::Exhausted)?;
+                    let from_accepted = if let Some(deferred) = self.deferred_save.take() {
+                        Some(
                             deferred
                                 .accepted_at
                                 .checked_add(FLIGHT_TIMEOUT)
                                 .ok_or(Error::Exhausted)?,
                         )
                     } else {
-                        until
-                    })
+                        None
+                    };
+                    Some(SaveDeadline::bounded(
+                        from_sample,
+                        from_verify,
+                        from_accepted,
+                    ))
                 } else {
                     None
                 };
@@ -1040,5 +1108,77 @@ impl Lease {
             epoch: self.epoch,
             viewport: self.baseline?,
         })
+    }
+}
+
+#[cfg(test)]
+mod save_expiry_fixture_tests {
+    use super::*;
+    #[test]
+    fn existing_expiry_minimum_and_category_are_exact() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        for sample in 0..=5 {
+            for verify in 0..=5 {
+                for accepted in [None, Some(0), Some(3), Some(5)] {
+                    let prior = at(sample).min(at(verify));
+                    let prior = accepted.map_or(prior, |a| prior.min(at(a)));
+                    let got = SaveDeadline::bounded(at(sample), at(verify), accepted.map(at));
+                    assert_eq!(got.until, prior);
+                    let matches = [
+                        at(sample) == prior,
+                        at(verify) == prior,
+                        accepted.is_some_and(|a| at(a) == prior),
+                    ];
+                    let expected = match matches {
+                        [true, false, false] => SaveExpiryLimit::Sample,
+                        [false, true, false] => SaveExpiryLimit::Verify,
+                        [false, false, true] => SaveExpiryLimit::Accepted,
+                        _ => SaveExpiryLimit::Tie,
+                    };
+                    assert_eq!(got.limit, expected);
+                }
+            }
+        }
+    }
+    #[test]
+    fn expiry_diagnostic_vocabulary_and_probe_ordinals_are_bounded() {
+        for (limit, ordinary, indeterminate) in [
+            (
+                SaveExpiryLimit::Sample,
+                "draw-save-probe-expired-sample",
+                "draw-save-indeterminate-expired-sample",
+            ),
+            (
+                SaveExpiryLimit::Verify,
+                "draw-save-probe-expired-verify",
+                "draw-save-indeterminate-expired-verify",
+            ),
+            (
+                SaveExpiryLimit::Accepted,
+                "draw-save-probe-expired-accepted",
+                "draw-save-indeterminate-expired-accepted",
+            ),
+            (
+                SaveExpiryLimit::Tie,
+                "draw-save-probe-expired-tie",
+                "draw-save-indeterminate-expired-tie",
+            ),
+        ] {
+            assert_eq!(limit.fixture_category(false), ordinary);
+            assert_eq!(limit.fixture_category(true), indeterminate);
+        }
+        for (n, label) in [
+            (0, "draw-save-probe-other"),
+            (1, "draw-save-probe-one"),
+            (2, "draw-save-probe-two"),
+            (3, "draw-save-probe-three"),
+            (4, "draw-save-probe-four"),
+            (5, "draw-save-probe-five"),
+            (6, "draw-save-probe-other"),
+            (255, "draw-save-probe-other"),
+        ] {
+            assert_eq!(fixture_save_probe_stage(n), label);
+        }
     }
 }

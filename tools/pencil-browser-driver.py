@@ -29,7 +29,8 @@ READINESS=frozenset(Path(__file__).with_name('pencil-readiness-categories.txt').
 
 DRAW_STAGES=frozenset(("begin-not-observed begin-not-dispatched accept-command create-lease bind-page-owner "
                        "attach-receiver cdp-root cdp-world cdp-binding cdp-observer cdp-metrics cdp-sample "
-                       "cdp-verify confirm-lease open-draft create-child recheck-child-owner child-ready").split())
+                       "cdp-verify confirm-lease open-draft create-child recheck-child-owner child-ready "
+                       "save-probe-one save-probe-two save-probe-three save-probe-four save-probe-five save-probe-other").split())
 DRAW_CAUSES=frozenset(("awaiting host-unavailable host-busy host-changed host-invalid host-timeout "
                        "host-exhausted host-cleanup disabled owner-changed native-failed state-refused "
                        "storage-unavailable retired surface-geometry surface-viewport-changed surface-lease "
@@ -37,6 +38,9 @@ DRAW_CAUSES=frozenset(("awaiting host-unavailable host-busy host-changed host-in
                        "surface-create surface-marker surface-native-association surface-layered-attributes surface-show "
                        "surface-owner-recheck save-slot-missing save-draft-missing save-indeterminate "
                        "save-probe-revoked save-probe-owner-changed save-probe-clock-regressed save-probe-expired "
+                       "save-probe-expired-sample save-probe-expired-verify save-probe-expired-accepted save-probe-expired-tie "
+                       "save-indeterminate-expired-sample save-indeterminate-expired-verify "
+                       "save-indeterminate-expired-accepted save-indeterminate-expired-tie "
                        "save-slot-unavailable save-slot-changed save-model-unavailable save-model-changed "
                        "save-model-invalid save-model-limit save-model-not-found").split())
 
