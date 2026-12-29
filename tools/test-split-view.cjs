@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.LITERUST_TEST_BROWSER_EXECUTABLE || undefined });
   try {
     const page = await browser.newPage({ viewport: { width: 690, height: 630 } });
     const errors = [];
@@ -39,6 +39,20 @@ const fs = require('node:fs');
     assert.deepEqual(await latest(),{kind:'choose',pane:'first',tab:3});
     await page.locator('#split-axis').selectOption('vertical');
     assert.deepEqual(await latest(),{kind:'axis',axis:'vertical'});
+    // A focused slider may retain an in-flight drag draft on an unrelated
+    // repaint, but must reflect a changed native ratio or a replacement split.
+    const ratio=page.locator('#split-ratio');
+    await ratio.focus();
+    await ratio.evaluate(element=>element.value=40);
+    await page.evaluate(()=>window.browserUpdate({...state,loading:true}));
+    assert.equal(await ratio.inputValue(),'40','unrelated repaint preserves slider draft');
+    await page.evaluate(()=>window.browserUpdate({...state,split:{...state.split,percent:65}}));
+    assert.equal(await ratio.inputValue(),'65','focused slider follows changed native ratio');
+    await ratio.press('ArrowRight');
+    assert.deepEqual(await latest(),{kind:'resize',percent:66});
+    await ratio.evaluate(element=>element.value=39);
+    await page.evaluate(()=>window.browserUpdate({...state,current_workspace:2,split:{...state.split,panes:[1,3],percent:65,urls:['https://first.example/','https://third.example/']}}));
+    assert.equal(await ratio.inputValue(),'65','replacement split must not inherit the previous draft');
     await page.locator('#split-ratio').evaluate(element => {
       element.value = 33;element.dispatchEvent(new Event('change'));
     });

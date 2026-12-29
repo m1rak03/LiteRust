@@ -1069,7 +1069,7 @@ const splitPanes=Array.from(document.querySelectorAll('.split-pane'),form=>({
   form,pane:form.dataset.pane,tabs:form.querySelector('select'),address:form.querySelector('input'),security:form.querySelector('.split-security'),
   close:form.querySelector('button'),
 }));
-let splitTabsKey='';
+let splitTabsKey='',splitRatioKey='';
 const addressContexts=new WeakMap();
 function addressContext(tab,mode){return JSON.stringify([state.current_profile??null,state.current_workspace??0,tab??null,mode]);}
 function syncAddress(input,value,context){
@@ -1129,7 +1129,7 @@ function renderSplit(){
   splitToolbar.hidden=!split;
   document.body.classList.toggle('split-active',Boolean(split));
   if(!split){
-    cancelRailAddress();splitTabsKey='';
+    cancelRailAddress();splitTabsKey='';splitRatioKey='';
     for(const entry of splitPanes){
       if(suggestionInput===entry.address||completion?.input===entry.address)clearSuggestions();
       addressContexts.delete(entry.address);
@@ -1137,7 +1137,12 @@ function renderSplit(){
     return;
   }
   splitAxis.value=split.axis;
-  if(document.activeElement!==splitRatio)splitRatio.value=String(split.percent);
+  // Preserve a focused slider draft only across unrelated repaints. A
+  // changed native ratio or split owner must replace it even while focused,
+  // otherwise the next keyboard step starts from the wrong percentage.
+  const ratioKey=JSON.stringify([state.current_profile,state.current_workspace,state.private_mode,split.panes,split.axis,split.percent]);
+  if(ratioKey!==splitRatioKey||document.activeElement!==splitRatio)splitRatio.value=String(split.percent);
+  splitRatioKey=ratioKey;
   const tabsKey=JSON.stringify([state.tabs,split.panes]);
   splitPanes.forEach((entry,index)=>{
     const active=entry.pane===split.focus;

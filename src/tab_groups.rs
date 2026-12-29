@@ -104,19 +104,35 @@ impl TabGroups {
     }
 
     pub fn clean(&mut self, tabs: &mut [Tab], active: &mut usize) {
-        let mut seen = HashSet::with_capacity(MAX_TABS);
+        // Reserve every observed identity before malformed or unused groups
+        // are removed, including dangling memberships in the recovered tabs.
+        let retained_ids: HashSet<_> = self
+            .entries
+            .iter()
+            .take(MAX_TABS)
+            .map(|group| group.id)
+            .collect();
+        let mut seen = HashSet::with_capacity(retained_ids.len());
+        let mut ambiguous = HashSet::new();
+        for group in &self.entries {
+            self.last_id = self.last_id.max(group.id);
+            if retained_ids.contains(&group.id) && !seen.insert(group.id) {
+                ambiguous.insert(group.id);
+            }
+        }
+        for id in tabs.iter().filter_map(|tab| tab.group) {
+            self.last_id = self.last_id.max(id);
+        }
         self.entries.truncate(MAX_TABS);
         self.entries.retain_mut(|group| {
             let Some(title) = valid_title(&group.title) else {
                 return false;
             };
             group.title = title;
-            group.id != 0 && seen.insert(group.id)
+            group.id != 0 && !ambiguous.contains(&group.id)
         });
+        // organize clears unresolved memberships, without dropping any tabs.
         self.organize(tabs, active);
-        if let Some(largest) = self.entries.iter().map(|group| group.id).max() {
-            self.last_id = self.last_id.max(largest);
-        }
     }
 
     pub fn create(
@@ -133,10 +149,14 @@ impl TabGroups {
         if !valid_selection(tabs, ids) {
             return false;
         }
-        let mut id = self.last_id.wrapping_add(1).max(1);
-        while self.entries.iter().any(|group| group.id == id) {
-            id = id.wrapping_add(1).max(1);
-        }
+        let highest = self
+            .entries
+            .iter()
+            .map(|group| group.id)
+            .fold(self.last_id, u32::max);
+        let Some(id) = highest.checked_add(1) else {
+            return false;
+        };
         self.last_id = id;
         self.entries.push(TabGroup {
             id,
@@ -391,6 +411,93 @@ mod tests {
         assert_eq!(restored.tabs[0].group, Some(2));
         assert_eq!(restored.tabs[restored.active].url, "https://two.example/");
         assert!(BrowserData::default().tab_groups.entries().is_empty());
+    }
+
+    #[test]
+    fn malformed_duplicate_groups_are_not_arbitrarily_rebound() {
+        let mut data = serde_json::from_str::<BrowserData>(
+            r#"{
+              "tabs":[{"id":1,"url":"https://one.example/","title":"One","group":7},
+                      {"id":2,"url":"https://two.example/","title":"Two","group":8},
+                      {"id":3,"url":"https://three.example/","title":"Three","group":9}],
+              "active":0,
+              "tab_groups":{"entries":[{"id":7,"title":"First","color":"blue"},
+                                        {"id":7,"title":"","color":"red"},
+                                        {"id":8,"title":"Unique","color":"green"}],
+                            "last_id":0}
+            }"#,
+        )
+        .unwrap()
+        .clean();
+        assert_eq!(data.tabs.len(), 3);
+        assert_eq!(data.tabs[data.active].id, 1);
+        assert!(data
+            .tabs
+            .iter()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .group
+            .is_none());
+        assert_eq!(data.tabs.iter().find(|t| t.id == 2).unwrap().group, Some(8));
+        assert_eq!(data.tab_groups.entries().len(), 1);
+        assert!(data
+            .tab_groups
+            .create(&mut data.tabs, &mut data.active, &[3], "New", Color::Blue));
+        assert_eq!(
+            data.tabs.iter().find(|t| t.id == 3).unwrap().group,
+            Some(10)
+        );
+        assert_eq!(data.tabs[data.active].id, 1);
+    }
+
+    #[test]
+    fn duplicate_after_group_limit_cannot_rebind_retained_group() {
+        let mut data = session();
+        data.tabs[0].group = Some(1);
+        data.tabs[1].group = Some(2);
+        data.tab_groups.entries = (1..=MAX_TABS as u32)
+            .chain([1, MAX_TABS as u32 + 100])
+            .map(|id| TabGroup {
+                id,
+                title: format!("Group {id}"),
+                color: Color::Blue,
+                collapsed: false,
+                pinned: false,
+            })
+            .collect();
+        data.tab_groups.clean(&mut data.tabs, &mut data.active);
+        assert_eq!(data.tab_groups.entries().len(), 1);
+        assert_eq!(data.tabs[data.active].id, 2);
+        assert_eq!(data.tabs[data.active].group, Some(2));
+        assert!(data
+            .tabs
+            .iter()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .group
+            .is_none());
+        assert!(data
+            .tab_groups
+            .create(&mut data.tabs, &mut data.active, &[1], "New", Color::Blue));
+        assert_eq!(
+            data.tabs.iter().find(|t| t.id == 1).unwrap().group,
+            Some(MAX_TABS as u32 + 101)
+        );
+    }
+
+    #[test]
+    fn exhausted_group_id_does_not_wrap_or_change_tabs() {
+        let mut data = session();
+        data.tab_groups.last_id = u32::MAX;
+        let before = serde_json::to_value(&data).unwrap();
+        assert!(!data.tab_groups.create(
+            &mut data.tabs,
+            &mut data.active,
+            &[1],
+            "New",
+            Color::Blue
+        ));
+        assert_eq!(serde_json::to_value(&data).unwrap(), before);
     }
 
     #[test]
