@@ -19,6 +19,12 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        # Scope Git's byte policy to the initial checkout, before index stat
+        # entries can retain CRLF files. Never edit the runner's global config.
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -31,9 +37,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           git config --local core.autocrlf false
-          if ($LASTEXITCODE -ne 0) { throw 'Could not fix checkout line endings' }
-          git checkout-index --force --all
-          if ($LASTEXITCODE -ne 0) { throw 'Could not materialize exact checked-out bytes' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retain exact checkout byte policy' }
           $target = Join-Path $env:RUNNER_TEMP "literust-host-input-target-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           if (Test-Path -LiteralPath $target) { throw 'Unexpected reused target directory' }
           "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
