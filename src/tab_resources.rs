@@ -51,6 +51,13 @@ impl BackgroundPolicy {
     }
 }
 
+/// Can a fresh eligibility read affect this external page's memory hint or
+/// schedule a probe? Do not enter WebView2 when the result cannot be used.
+/// An approved hint still needs current visibility, activity and audio checks.
+pub fn needs_idle_site_check(approved: Option<bool>, probe_pending: bool) -> bool {
+    approved.unwrap_or(!probe_pending)
+}
+
 /// Only redundant, history-free start pages are eligible for the default cache.
 /// A renderer must still confirm it has no local state before it is dropped.
 pub fn cacheable_home(tab: &crate::storage::Tab) -> bool {
@@ -124,6 +131,15 @@ pub struct TabCounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_site_checks_only_when_the_result_can_change_the_hint_or_schedule() {
+        for pending in [false, true] {
+            assert!(!needs_idle_site_check(Some(false), pending));
+            assert!(needs_idle_site_check(Some(true), pending));
+            assert_eq!(needs_idle_site_check(None, pending), !pending);
+        }
+    }
 
     #[test]
     fn keep_the_newest_hidden_home_even_when_older_ones_have_drafts() {

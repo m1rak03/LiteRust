@@ -1069,7 +1069,23 @@ const splitPanes=Array.from(document.querySelectorAll('.split-pane'),form=>({
   form,pane:form.dataset.pane,tabs:form.querySelector('select'),address:form.querySelector('input'),security:form.querySelector('.split-security'),
   close:form.querySelector('button'),
 }));
-let splitTabsKey='';
+// Each native select has the same tab order, but a different disallowed peer pane.
+// Reuse its options while the order is stable; unrelated host metadata is not a DOM change.
+function syncSplitChoices(entry,tabs,peer){
+  const old=entry.choices;
+  if(!old||old.length!==tabs.length||tabs.some((tab,i)=>tab.id!==old[i].id)){
+    entry.choices=tabs.map(tab=>({id:tab.id,title:tab.title||'Новая вкладка',disabled:tab.split_eligible===false||tab.id===peer}));
+    entry.tabs.replaceChildren(...entry.choices.map(row=>{
+      const option=new Option(row.title,String(row.id));option.disabled=row.disabled;return option;
+    }));
+    return;
+  }
+  for(let i=0;i<tabs.length;i++){
+    const tab=tabs[i],row=old[i],title=tab.title||'Новая вкладка',disabled=tab.split_eligible===false||tab.id===peer;
+    if(title!==row.title){entry.tabs.options[i].text=title;row.title=title;}
+    if(disabled!==row.disabled){entry.tabs.options[i].disabled=disabled;row.disabled=disabled;}
+  }
+}
 const addressContexts=new WeakMap();
 function addressContext(tab,mode){return JSON.stringify([state.current_profile??null,state.current_workspace??0,tab??null,mode]);}
 function syncAddress(input,value,context){
@@ -1129,8 +1145,9 @@ function renderSplit(){
   splitToolbar.hidden=!split;
   document.body.classList.toggle('split-active',Boolean(split));
   if(!split){
-    cancelRailAddress();splitTabsKey='';
+    cancelRailAddress();
     for(const entry of splitPanes){
+      entry.choices=null;
       if(suggestionInput===entry.address||completion?.input===entry.address)clearSuggestions();
       addressContexts.delete(entry.address);
     }
@@ -1138,24 +1155,16 @@ function renderSplit(){
   }
   splitAxis.value=split.axis;
   if(document.activeElement!==splitRatio)splitRatio.value=String(split.percent);
-  const tabsKey=JSON.stringify([state.tabs,split.panes]);
   splitPanes.forEach((entry,index)=>{
     const active=entry.pane===split.focus;
     entry.form.dataset.active=String(active);
     if(active)entry.form.setAttribute('aria-current','true');else entry.form.removeAttribute('aria-current');
-    if(tabsKey!==splitTabsKey){
-      entry.tabs.replaceChildren(...state.tabs.map(tab=>{
-        const option=new Option(tab.title||'Новая вкладка',String(tab.id));
-        option.disabled=tab.split_eligible===false||tab.id===split.panes[1-index];
-        return option;
-      }));
-    }
+    syncSplitChoices(entry,state.tabs,split.panes[1-index]);
     if(entry.tabs.value!==String(split.panes[index]))entry.tabs.value=String(split.panes[index]);
     syncAddress(entry.address,split.urls[index]||'',addressContext(split.panes[index],entry.pane));
     const warning=split.warnings?split.warnings[index]:(active?state.url_warning:null);
     renderSecurityStatus(entry.security,split.urls[index],warning);
   });
-  splitTabsKey=tabsKey;
   finishRailAddress();
 }
 window.focusAddress=()=>{
@@ -2357,12 +2366,30 @@ function libraryButton(label,click){
   button.type='button';button.textContent=label;button.onclick=click;
   return button;
 }
-function showDownloadSize(bytes){
-  if(!Number.isFinite(bytes)||bytes<0)return '';
-  const units=['B','KiB','MiB','GiB','TiB'];
-  const unit=Math.min(Math.floor(Math.log2(Math.max(bytes,1))/10),units.length-1);
-  return new Intl.NumberFormat(document.documentElement.lang,{maximumFractionDigits:unit?1:0})
-    .format(bytes/1024**unit)+' '+units[unit];
+// Progress updates carry the whole list. Reuse locale formatters within this
+// synchronous render, without retaining any entry data or old locale/timezone.
+function downloadFormatters(){
+  const language=document.documentElement.lang,numbers=[];
+  let dates;
+  return {
+    size(bytes){
+      if(!Number.isFinite(bytes)||bytes<0)return '';
+      const units=['B','KiB','MiB','GiB','TiB'];
+      const unit=Math.min(Math.floor(Math.log2(Math.max(bytes,1))/10),units.length-1);
+      const digits=unit?1:0;
+      numbers[digits]??=new Intl.NumberFormat(language,{maximumFractionDigits:digits});
+      return numbers[digits].format(bytes/1024**unit)+' '+units[unit];
+    },
+    date(seconds){
+      const date=new Date(seconds*1000);
+      if(!seconds||!Number.isFinite(date.getTime()))return '';
+      // Date#toLocaleString defaults to these six numeric fields.
+      dates??=new Intl.DateTimeFormat(language,{
+        year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',second:'numeric'
+      });
+      return dates.format(date);
+    }
+  };
 }
 function downloadRow(id){
   const element=document.createElement('div');
@@ -2381,6 +2408,7 @@ function downloadRow(id){
   return {element,title,meta,progress,pause,resume,cancel,folder};
 }
 function renderDownloadList(){
+  const format=downloadFormatters();
   const query=downloadSearch.value.trim().toLocaleLowerCase();
   const focused=document.activeElement;
   const focusedRow=Array.from(downloadRows.values()).find(row=>row.element.contains(focused));
@@ -2404,12 +2432,11 @@ function renderDownloadList(){
     cursor=row.element.nextElementSibling;
     const title=entry.name||'Файл';
     const knownTotal=Number.isFinite(p.total)&&p.total>=0;
-    const received=showDownloadSize(p.received);
+    const received=format.size(p.received);
     const size=knownTotal
-      ?p.total===0&&p.received===0?showDownloadSize(0):received+' / '+showDownloadSize(p.total)
+      ?p.total===0&&p.received===0?format.size(0):received+' / '+format.size(p.total)
       :entry.status==='completed'?received:[received,'Размер неизвестен'].filter(Boolean).join(' · ');
-    const date=new Date(entry.started_at*1000);
-    const dateLabel=entry.started_at&&Number.isFinite(date.getTime())?date.toLocaleString(document.documentElement.lang):'';
+    const dateLabel=format.date(entry.started_at);
     const host=URL.canParse(entry.source)?new URL(entry.source).hostname:'';
     const meta=[label,size,dateLabel,host].filter(Boolean).join(' · ');
     if(row.title.textContent!==title)row.title.textContent=title;

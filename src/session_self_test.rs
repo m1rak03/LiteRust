@@ -872,6 +872,20 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     });
                     browser.new_tab(None);
                     browser.handle(UiCommand::AppearancePanel { open: true, name: Some("settings".into()) });
+                    {
+                        use windows::core::Interface;
+                        let ui_environment = browser.toolbar.environment();
+                        let page_environment = browser.pages.values().next()
+                            .ok_or("Resource fixture has no live page")?.view.environment();
+                        if browser.pages.len() < 2
+                            || browser.dock.environment().as_raw() != ui_environment.as_raw()
+                            || browser.pages.values().any(|page| {
+                                page.view.environment().as_raw() != page_environment.as_raw()
+                            })
+                        {
+                            return Err("Shared COM environment invariant for resource inventory");
+                        }
+                    }
                     browser.handle(UiCommand::SampleResources);
                     browser.handle(UiCommand::DiscardBackground);
                 }

@@ -2,6 +2,93 @@ const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
+// The transport publishes progress for all rows, including the completed history.
+// Count formatting work but use the actual browser's native formatting implementations.
+async function checkDownloadFormatting(browser, html) {
+  for (const [language,timezoneId] of [['ru','Europe/Moscow'],['en','America/New_York']]) {
+    const page=await browser.newPage({viewport:{width:690,height:600},timezoneId,offline:true});
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    try {
+      await page.setContent(html);
+      const metrics=await page.evaluate(language=>{
+        document.documentElement.lang=language;
+        window.sent=[];
+        window.ipc={postMessage:message=>sent.push(JSON.parse(message))};
+        window.openPanel('downloads-manager');
+        const number=Intl.NumberFormat,date=Intl.DateTimeFormat,locale=Date.prototype.toLocaleString;
+        const counts={number:0,date:0,dateLocale:0};
+        Intl.NumberFormat=new Proxy(number,{construct(target,args){counts.number++;return Reflect.construct(target,args)}});
+        Intl.DateTimeFormat=new Proxy(date,{construct(target,args){counts.date++;return Reflect.construct(target,args)}});
+        Date.prototype.toLocaleString=function(...args){counts.dateLocale++;return locale.apply(this,args)};
+        const entries=Array.from({length:72},(_,i)=>({
+          id:i+1,name:'Файл '+i+'.zip',source:i===6?'not a URL':'https://fixture.example/'+i,has_folder:i!==3,
+          started_at:i===7?0:i===8?8640000000001:1700000000+i*61,
+          status:i===0?'running':i===1?'paused':i===2?'interrupted':i===3?'cancelled':'completed',
+          progress:{received:i%2?1327:53,total:i===1?null:i===2?-1:i===4?0:2048,
+            can_pause:i===0,can_resume:i===1,can_cancel:i<2}
+        }));
+        entries[4].progress.received=0;entries[5].progress.total=0;
+        const labels={running:'Загрузка',paused:'Приостановлено',completed:'Готово',cancelled:'Отменено',interrupted:'Прервано'};
+        function size(bytes){
+          if(!Number.isFinite(bytes)||bytes<0)return '';
+          const units=['B','KiB','MiB','GiB','TiB'],unit=Math.min(Math.floor(Math.log2(Math.max(bytes,1))/10),4);
+          return new number(language,{maximumFractionDigits:unit?1:0}).format(bytes/1024**unit)+' '+units[unit];
+        }
+        function expected(e){
+          const p=e.progress,known=Number.isFinite(p.total)&&p.total>=0,received=size(p.received);
+          const bytes=known?(p.total===0&&p.received===0?size(0):received+' / '+size(p.total)):
+            e.status==='completed'?received:[received,'Размер неизвестен'].filter(Boolean).join(' · ');
+          const d=new Date(e.started_at*1000);
+          return [labels[e.status],bytes,e.started_at&&Number.isFinite(d.getTime())?locale.call(d,language):'',
+            URL.canParse(e.source)?new URL(e.source).hostname:''].filter(Boolean).join(' · ');
+        }
+        function publish(){
+          window.downloadManagerUpdate(structuredClone(entries));
+          for(const e of entries){
+            const node=document.querySelector('[data-download-id="'+e.id+'"]'),p=e.progress;
+            const small=node.querySelector('small'),progress=node.querySelector('progress');
+            if(small.textContent!==expected(e)||small.title!==expected(e))throw Error('formatted content mismatch: '+e.id+' '+small.textContent+' expected '+expected(e));
+            const known=Number.isFinite(p.total)&&p.total>=0,determinate=known&&p.total>0;
+            if(progress.hidden===Boolean(p.can_cancel&&(determinate||(!known&&e.status==='running'))))throw Error('progress visibility');
+            if(determinate&&(progress.getAttribute('max')!==String(p.total)||progress.getAttribute('value')!==String(p.received)))throw Error('progress value');
+            if(!determinate&&(progress.hasAttribute('max')||progress.hasAttribute('value')))throw Error('indeterminate state');
+          }
+        }
+        publish();const row=document.querySelector('[data-download-id="2"]'),resume=row.querySelector('.library-record-actions button:nth-child(2)');
+        resume.focus();
+        // Snapshot objects are newly allocated by native JSON in the shipping host.
+        counts.number=counts.date=counts.dateLocale=0;sent.length=0;
+        for(let i=0;i<16;i++){entries[0].progress.received+=5;publish()}
+        const measured={...counts,focus:resume===document.activeElement,
+          sameRow:row===document.querySelector('[data-download-id="2"]'),commands:sent.length};
+        // Different search, progress state and filter still apply immediately.
+        const search=document.getElementById('download-search');
+        search.value='Файл 1.zip';search.dispatchEvent(new Event('input'));
+        if(document.querySelectorAll('#download-list .library-record:not([hidden])').length!==1)throw Error('search not applied');
+        search.value='';search.dispatchEvent(new Event('input'));
+        const filter=document.getElementById('download-filter');
+        filter.value='live';filter.dispatchEvent(new Event('change'));
+        if(document.querySelectorAll('#download-list .library-record:not([hidden])').length!==2)throw Error('filter not applied');
+        entries[1].status='completed';entries[1].progress.can_resume=false;entries[1].progress.can_cancel=false;publish();
+        if(!row.hidden)throw Error('changed status did not update the filter');
+        filter.value='all';filter.dispatchEvent(new Event('change'));
+        if(row.hidden||!resume.hidden)throw Error('button state not applied');
+        // No formatter survives a render, so a new locale must take effect.
+        language=language==='ru'?'en':'ru';document.documentElement.lang=language;publish();
+        Intl.NumberFormat=number;Intl.DateTimeFormat=date;Date.prototype.toLocaleString=locale;
+        return measured;
+      },language);
+      console.log('download-format-work '+language+' '+JSON.stringify(metrics));
+      assert(metrics.focus&&metrics.sameRow&&metrics.commands===0);
+      assert(metrics.number<=32,'a render needs at most one NumberFormat per precision');
+      assert.equal(metrics.dateLocale,0,'do not reconstruct a default date formatter per download');
+      assert.equal(metrics.date,16,'one DateTimeFormat per render containing dated rows');
+      assert.deepEqual(errors,[]);
+    } finally { await page.close(); }
+  }
+}
+
 async function run() {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -11,6 +98,7 @@ async function run() {
     page.on('dialog', dialog => dialog.accept());
     const html = fs.readFileSync('ui/toolbar.html', 'utf8')
       .replace('/* APPEARANCE_SCRIPT */', fs.readFileSync('ui/appearance.js', 'utf8'));
+    await checkDownloadFormatting(browser,html);
     // The native bookmark commands are unavailable in private windows. Both
     // settings categories must say so before offering a pointless file picker.
     const findings = [];

@@ -418,6 +418,10 @@ impl Browser {
                         Some((false, false)) => use_low = true,
                         Some((false, true))
                             if policy == BackgroundPolicy::IdleSites
+                                && tab_resources::needs_idle_site_check(
+                                    page.idle_hint_approved,
+                                    self.resources.pending.is_some(),
+                                )
                                 && self.eligible(id, page) == Some(true) =>
                         {
                             if let Some(approved) = page.idle_hint_approved {
@@ -539,17 +543,26 @@ impl Browser {
         counts
     }
 
+    #[cfg(windows)]
+    pub(super) fn resource_inventory(&self) -> super::webview_resources::Inventory {
+        // The dock is created with the toolbar environment. All live pages in
+        // this window are created with the same stored page_environment.
+        // Wry's pinned Windows implementation stores the provided COM pointer.
+        // Query one actual live representative of each group (not a retained
+        // page_environment when there are no live pages). The split session
+        // self-test checks this invariant; revisit if view creation changes.
+        super::webview_resources::inventory(
+            std::iter::once(&self.toolbar).chain(self.pages.values().next().map(|page| &page.view)),
+        )
+    }
+
     pub(super) fn sample_resources(&mut self) {
         #[cfg(windows)]
         {
             if self.resources.sampling {
                 return;
             }
-            let inventory = super::webview_resources::inventory(
-                [&self.toolbar, &self.dock]
-                    .into_iter()
-                    .chain(self.pages.values().map(|page| &page.view)),
-            );
+            let inventory = self.resource_inventory();
             let proxy = self.proxy.clone();
             self.resources.sampling = std::thread::Builder::new()
                 .spawn(move || {
