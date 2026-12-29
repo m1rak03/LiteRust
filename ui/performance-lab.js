@@ -1,9 +1,27 @@
 // Trusted toolbar only. No polling when closed; no website, disk, network or OS input.
-(() => {
+((mount) => {
   'use strict';
   const by = id => document.getElementById('lab-' + id);
   const en = document.documentElement.lang === 'en';
   const pick = (ru, english) => en ? english : ru;
+  let lab = null;
+  // The Settings entry and native hooks are available from startup. The
+  // first non-null scope comes from opening the Lab panel, not from clicking
+  // its launcher or receiving a late native reply. Keep one mount per toolbar.
+  window.performanceLabScope = value => {
+    if (!lab && value != null) lab = mount(by, en, pick);
+    lab?.setScope(value);
+  };
+  window.performanceLabReply = p => lab?.reply(p);
+  // Register these in their original order relative to other toolbar modules.
+  // Hidden, never-opened Lab does no work on a lifecycle event.
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)lab?.leave();});
+  window.addEventListener('blur',()=>lab?.leave());
+  window.addEventListener('pagehide',()=>lab?.leave());
+  document.getElementById('open-performance-lab').onclick=()=>send('show_performance_lab');
+  by('refresh').textContent=pick('Измерить сейчас','Measure now');
+})((by, en, pick) => {
+  'use strict';
   const na = '—', count = n => Number.isSafeInteger(n) && n >= 0;
   const num = new Intl.NumberFormat(en ? 'en' : 'ru', { maximumFractionDigits: 1 });
   // A printed lower bound must not round upward. Work from integer bytes
@@ -54,7 +72,7 @@
     by('environment').textContent = na; by('status').textContent = ''; by('baseline').disabled = true;
     by('frame-result').textContent=na;by('loop-result').textContent=na;by('loop-status').textContent='';
   };
-  window.performanceLabScope = value => { const k = scoped(value); if(k !== scope){ scope = k; reset(); } };
+  const setScope = value => { const k = scoped(value); if(k !== scope){ scope = k; reset(); } };
   function request(){
     if(!scope || pending || frame || loopTask || document.hidden || !by('content').isConnected) return;
     const [,workspace,tab] = JSON.parse(scope);
@@ -81,7 +99,7 @@
     })() : pick('Несопоставимо: среда, вкладки, процессы или покрытие различаются.','Not comparable: environment, tabs, processes or coverage differ.');
   }
   function finish(text,restoreFocus=by('stop').matches(':focus-visible')){stop(restoreFocus);by('status').textContent=text;}
-  window.performanceLabReply = p => {
+  const reply = p => {
     if(!scope || !pending || !p || !['request','tab','workspace'].every(k=>pending[k]===p[k])) return;
     clearTimeout(deadline);pending=null;
     let s=p.sample;const t=p.tabs,e=p.environment;
@@ -183,7 +201,5 @@
   };
   by('loop-stop').onclick=e=>{if(loopTask)finishLoop(pick('Остановлено.','Stopped.'),e.detail===0);};
   const leave=()=>{if(scope){stop();by('status').textContent=pick('Остановлено.','Stopped.');}};
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)leave();});window.addEventListener('blur',leave);window.addEventListener('pagehide',leave);
-  document.getElementById('open-performance-lab').onclick=()=>send('show_performance_lab');
-  by('refresh').textContent=pick('Измерить сейчас','Measure now');
-})();
+  return {setScope, reply, leave};
+});
