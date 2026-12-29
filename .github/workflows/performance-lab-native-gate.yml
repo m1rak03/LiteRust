@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/performance-lab-native-gate.yml'
       - 'src/performance_lab*.rs'
+      - 'src/browser_resources.rs'
       - 'src/main.rs'
       - 'src/storage.rs'
       - 'src/navigation_workflow_test.rs'
