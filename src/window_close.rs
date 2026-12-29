@@ -40,6 +40,9 @@ pub struct Monitor<S> {
     phase: Phase,
     readings: Signals,
     previous: Signals,
+    // The toolbar may still show the review while its Verify reply is queued.
+    // This serial is cancellation-only and is retired with this monitor.
+    prior_review: Option<u64>,
     warn: bool,
     blocked: bool,
 }
@@ -51,6 +54,7 @@ impl<S> Default for Monitor<S> {
             phase: Phase::Idle,
             readings: Signals::new(),
             previous: Signals::new(),
+            prior_review: None,
             warn: false,
             blocked: false,
         }
@@ -61,7 +65,8 @@ impl<S: PartialEq> Monitor<S> {
         self.phase = Phase::Idle;
         self.state = None;
         self.readings.clear();
-        self.previous.clear()
+        self.previous.clear();
+        self.prior_review = None;
     }
     pub fn active(&self) -> bool {
         self.phase != Phase::Idle
@@ -143,8 +148,14 @@ impl<S: PartialEq> Monitor<S> {
         self.phase = Phase::Admitted;
         Decision::Admit
     }
+    pub fn accepts_choice(&self, id: u64, close: bool) -> bool {
+        self.active() && (self.serial == id || (!close && self.prior_review == Some(id)))
+    }
     pub fn choose(&mut self, id: u64, state: &S, close: bool) -> Decision {
-        if self.serial == id && self.active() && !close {
+        if !self.accepts_choice(id, close) {
+            return Decision::Ignore;
+        }
+        if !close {
             self.reset();
             return Decision::Keep;
         }
@@ -155,6 +166,7 @@ impl<S: PartialEq> Monitor<S> {
             self.reset();
             return Decision::Keep;
         }
+        self.prior_review = Some(self.serial);
         self.serial += 1;
         self.previous.clone_from(&self.readings);
         self.readings.values_mut().for_each(|r| *r = None);

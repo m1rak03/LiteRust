@@ -15,8 +15,8 @@ const entries=[
   {id:7,revision:1,done:true,data:{kind:'task',title:'Completed task',checklist:[]}}
 ];
 const state={items:entries,now:120,private_mode:false,active_url:'https://example.invalid/current',active_title:'Current tab',active_address_shortened:false};
-async function pageFixture(browser,language='en',width=760){
-  const p=await browser.newPage({viewport:{width,height:720}});
+async function pageFixture(browser,language='en',width=760,timezoneId){
+  const p=await browser.newPage({viewport:{width,height:720},timezoneId});
   p.setDefaultTimeout(5000);
   const errors=[],requests=[];p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>requests.push(r.url()));
   await p.setContent('<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; form-action \'none\'"><style>body{margin:8px;font:14px system-ui}#root{max-width:900px;}</style></head><body><section id="root"></section></body></html>');
@@ -36,8 +36,8 @@ const last=p=>p.evaluate(()=>messages.at(-1));
 const update=(p,patch)=>p.evaluate(patch=>{fixture={...fixture,...patch};component.update(fixture)},patch);
 const ack=(p,result)=>p.evaluate(result=>component.ack(result),result);
 const form=p=>p.getByRole('form');
-async function test(browser,name,fn,language='en',width=760){
- const {p,errors,requests}=await pageFixture(browser,language,width);
+async function test(browser,name,fn,language='en',width=760,timezoneId){
+ const {p,errors,requests}=await pageFixture(browser,language,width,timezoneId);
  try{await fn(p);assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);console.log('PASS '+name);}
  finally{await p.close();}
 }
@@ -235,6 +235,28 @@ async function test(browser,name,fn,language='en',width=760){
    const actions=await calls(p);assert.deepEqual(actions.map(x=>x.action),['work_items_open','work_items_mutate','work_items_mutate','work_items_mutate']);
    assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Reading controls still fit after updates');
  },language,390);
+ for(const language of ['en','ru'])await run('reading action focus cannot cross a changed work context '+language,async p=>{
+   const text=language==='ru'?{reading:'Очередь чтения',unfinished:'Незавершённые',open:'Открыть страницу',budget:'Свободные минуты'}:
+     {reading:'Reading queue',unfinished:'Unfinished',open:'Open page',budget:'Available minutes'};
+   const item=entries.find(e=>e.id===4);
+   await update(p,{context_key:'1:1',items:[item]});
+   await button(p,text.reading).click();await p.getByLabel(text.budget).fill('15');
+   const open=record(p,4).getByRole('button',{name:text.open,exact:true});
+   await open.focus();assert(await open.evaluate(e=>document.activeElement===e));
+   // Work items are profile-local and still visible with the same opaque ID
+   // after a workspace switch. Old keyboard action focus belongs to old scope.
+   await update(p,{context_key:'1:2',items:[item]});
+   const focusIsSafe=await button(p,text.unfinished).evaluate(e=>document.activeElement===e);
+   await p.keyboard.press('Enter');assert.deepEqual(await calls(p),[],'a subsequent Enter must not open a page by inherited focus');
+   assert(focusIsSafe,'scope reset must not carry the old Open action focus');
+   await button(p,text.reading).click();
+   assert.equal(await p.getByLabel(text.budget).inputValue(),'30');
+   await p.evaluate(()=>{const b=document.createElement('button');b.id='external-owner';document.body.appendChild(b);b.focus()});
+   await update(p,{context_key:'1:3',items:[item]});
+   assert.equal(await p.evaluate(()=>document.activeElement.id),'external-owner','scope reset cannot steal focus from outside this component');
+   assert.deepEqual(await calls(p),[]);
+ },language,390);
+
  await run('known reading plan and unknown durations remain separate',async p=>{
    await button(p,'Reading queue').click();await p.getByLabel('Available minutes').fill('15');
    assert(await record(p,4).isVisible());assert(await p.getByRole('region',{name:'Outside available time',exact:true}).locator('[data-work-id="5"]').isVisible());assert(await record(p,6).getByText('Unknown duration',{exact:true}).isVisible());
@@ -295,6 +317,47 @@ async function test(browser,name,fn,language='en',width=760){
    assert.equal(m.payload.mutation.data.due_at,await p.evaluate(()=>new Date('2028-02-29T14:15:16').getTime()/1000));
    assert.equal(m.payload.mutation.data.context,'');
  });
+ // The later occurrence of a repeated local DST hour is a valid saved UTC
+ // deadline. Editing other fields must not silently choose the earlier hour.
+ for(const spec of [
+   {language:'en',timezone:'America/New_York',utc:'2025-11-02T06:30:00Z',local:'2025-11-02T01:30',changed:'2025-11-02T03:15:16',edit:'Edit',save:'Save',title:'Title',context:'Context'},
+   {language:'ru',timezone:'Europe/Zurich',utc:'2025-10-26T01:30:00Z',local:'2025-10-26T02:30',changed:'2025-10-26T04:15:16',edit:'Редактировать',save:'Сохранить',title:'Заголовок',context:'Контекст'}
+ ])await run('deferred exact saved UTC deadline survives duplicate local DST hour '+spec.timezone,async p=>{
+   const at=Date.parse(spec.utc)/1000;
+   const stored={id:2,revision:7,done:false,data:{...entries[1].data,due_at:at}};
+   assert.equal(await p.evaluate(local=>new Date(local).getTime()/1000,spec.local),at-3600,'fixture must exercise later repeated hour, not ordinary time');
+   await update(p,{items:[stored],now:at-1});
+   assert.equal(await record(p,2).locator('.wi-due').count(),0);
+   await record(p,2).getByRole('button',{name:spec.edit,exact:true}).click();
+   const due=form(p).locator('input[type=datetime-local]');
+   assert.equal(await due.inputValue(),spec.local);
+   await form(p).getByLabel(spec.title,{exact:true}).fill('Updated title');
+   await form(p).getByLabel(spec.context,{exact:true}).fill('Updated context');
+   assert.deepEqual(await calls(p),[],'no mutation before explicit save');
+   await button(p,spec.save).click();let msg=await last(p);
+   assert.equal(msg.action,'work_items_mutate');
+   assert.deepEqual(msg.payload.mutation,{op:'replace',id:2,revision:7,data:{...stored.data,title:'Updated title',context:'Updated context',due_at:at}},'non-time edit must preserve exact later UTC deadline');
+   await ack(p,{request:msg.payload.request,ok:true});
+   const revised={...stored,revision:8,data:msg.payload.mutation.data};
+   await update(p,{items:[revised],now:at-1});assert.equal(await record(p,2).locator('.wi-due').count(),0);
+   await update(p,{now:at});assert.equal(await record(p,2).locator('.wi-due').count(),1);
+   // A genuinely changed time is still converted using local-time rules.
+   await record(p,2).getByRole('button',{name:spec.edit,exact:true}).click();
+   await form(p).locator('input[type=datetime-local]').fill(spec.changed);
+   await button(p,spec.save).click();msg=await last(p);
+   assert.equal(msg.payload.mutation.revision,8);
+   assert.equal(msg.payload.mutation.data.due_at,await p.evaluate(value=>new Date(value).getTime()/1000,spec.changed));
+   await ack(p,{request:msg.payload.request,ok:true});
+   await update(p,{items:[{...revised,revision:9,data:msg.payload.mutation.data}]});
+   // Clearing the deadline is a separate explicit edit; context-only stays supported.
+   await record(p,2).getByRole('button',{name:spec.edit,exact:true}).click();
+   await form(p).locator('input[type=datetime-local]').fill('');
+   await button(p,spec.save).click();msg=await last(p);
+   assert.equal(msg.payload.mutation.revision,9);
+   assert.equal(msg.payload.mutation.data.due_at,null);
+   assert.equal(msg.payload.mutation.data.context,'Updated context');
+   assert.equal((await calls(p)).length,3);assert((await calls(p)).every(x=>x.action==='work_items_mutate'));
+ },spec.language,390,spec.timezone);
  await run('destroy/remount ignores old acknowledgements and clears accessible state',async p=>{
    await button(p,'New task').click();await form(p).getByLabel('Title').fill('Old draft');
    await button(p,'Save').click();const old=await last(p);

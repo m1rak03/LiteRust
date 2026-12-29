@@ -271,8 +271,45 @@
     if (!boxes.length || location.href!==request.url) return result('stale');
     const box=boxes[0];
     if (![box.top,box.bottom,box.left,box.right].every(Number.isFinite)) return result('incomplete');
-    const dy=(box.top<0 || box.bottom>innerHeight)?box.top-innerHeight/2:0;
-    const dx=(box.left<0 || box.right>innerWidth)?box.left-innerWidth/2:0;
+    // An anchor inside the viewport can still be entirely under a pinned
+    // header. Only treat ordinary opaque fixed/sticky boxes as known covers:
+    // a transparent or complex hit-test result does not prove occlusion.
+    const anchor=a.node.parentElement;
+    const unrelated=el=>el && anchor && !anchor.contains(el) && !el.contains(anchor);
+    const plainPaint=s=>s.opacity==='1' && s.mixBlendMode==='normal' &&
+      s.filter==='none' && s.clipPath==='none' && (!s.maskImage || s.maskImage==='none');
+    function opaquePinnedAt(x,y) {
+      let el=document.elementFromPoint(x,y),depth=0;
+      while (unrelated(el) && depth++<MAX_DEPTH) {
+        const css=getComputedStyle(el);
+        if (['fixed','sticky'].includes(css.position) &&
+            /^rgb\(\d+,\s*\d+,\s*\d+\)$/.test(css.backgroundColor) &&
+            css.backgroundImage==='none' && css.backgroundClip==='border-box' &&
+            ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius']
+              .every(k=>css[k]==='0px')) {
+          const r=el.getBoundingClientRect();
+          if (x>r.left && x<r.right && y>r.top && y<r.bottom) {
+            // A solid descendant of a translucent/complex ancestor is not
+            // necessarily an opaque cover. Keep those cases unclassified.
+            let layer=el,d=0;
+            while (layer && d++<MAX_DEPTH && plainPaint(getComputedStyle(layer)))
+              layer=layer.parentElement;
+            if (!layer) return true;
+          }
+        }
+        el=el.parentElement;
+      }
+      return false;
+    }
+    function covered(b) {
+      const left=Math.max(0,b.left),right=Math.min(innerWidth,b.right),
+        top=Math.max(0,b.top),bottom=Math.min(innerHeight,b.bottom);
+      return right>left && bottom>top && [0.1,0.5,0.9].every(f=>
+        opaquePinnedAt(left+(right-left)*f,(top+bottom)/2));
+    }
+    const pinnedCover=covered(box);
+    const dy=(pinnedCover || box.top<0 || box.bottom>innerHeight)?box.top-innerHeight/2:0;
+    const dx=(pinnedCover || box.left<0 || box.right>innerWidth)?box.left-innerWidth/2:0;
     if (dx || dy) window.scrollBy({top:dy,left:dx,behavior:'instant'});
     // A scroll attempt is not automatically a successful reveal. Verify the
     // anchor still exists and intersects the actual viewport.
@@ -280,7 +317,7 @@
     if (location.href!==request.url || !a.node.isConnected || !b.node.isConnected)
       return result('stale');
     if (!landed || landed.right<=0 || landed.bottom<=0 ||
-        landed.left>=innerWidth || landed.top>=innerHeight) return result('incomplete');
+        landed.left>=innerWidth || landed.top>=innerHeight || covered(landed)) return result('incomplete');
     return result('ok');
   } catch (_) {
     // Do not reflect website data/exceptions back to the toolbar.

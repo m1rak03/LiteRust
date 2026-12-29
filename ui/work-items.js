@@ -214,11 +214,11 @@
       }else commands.append(action(t.delete,()=>{confirm={id:item.id,revision:item.revision};render(true);list.querySelector('[data-work-id="'+item.id+'"] [data-wi-action="confirm"]')?.focus();},'delete'));
       c.append(commands);return c;
     }
-    function listRender(){
+    function listRender(restoreActionFocus=true){
       const q=search.value.trim().toLowerCase(),b=budget.valueAsNumber,queryValid=textOK(search.value,512,false);
       const filtered=state.items.filter(x=>queryValid&&(mode==='unfinished'?!x.done:x.data.kind===mode)&&
         fields(x.data).some(s=>String(s).toLowerCase().includes(q)));
-      const focus=document.activeElement;
+      const focus=restoreActionFocus?document.activeElement:null;
       const focusId=focus?.closest('[data-work-id]')?.dataset.workId,key=focus?.dataset.wiAction;
       list.replaceChildren();
       if(mode==='reading'){
@@ -271,7 +271,7 @@
         else if(!draft&&!pending)tabButtons.get(mode).focus({preventScroll:true});
       }
     }
-    function render(force=false){
+    function render(force=false,restoreActionFocus=true){
       const enabled=safe();
       lead.hidden=!enabled;unavailable.hidden=enabled;content.hidden=!enabled;
       for(const [k,b] of tabButtons)b.setAttribute('aria-pressed',String(mode===k));
@@ -281,7 +281,7 @@
       if(draft){draft.fieldset.disabled=!!pending;draft.refreshPage?.();}
       const dueIds=state.items.filter(x=>!x.done&&x.data.kind==='deferred'&&x.data.due_at!=null&&Number.isSafeInteger(state.now)&&x.data.due_at<=state.now).map(x=>x.id);
       const signature=JSON.stringify([state.context_key,state.goal_edit,state.annotations,mode,state.items,dueIds,search.value,budget.value,!!pending,!!draft,confirm]);
-      if(force||signature!==lastList){lastList=signature;listRender();}
+      if(force||signature!==lastList){lastList=signature;listRender(restoreActionFocus);}
     }
     function input(label,opts={}){
       const f=el('label','wi-field');f.append(el('span','',label));
@@ -308,7 +308,7 @@
       fieldset.append(title.f);
       const draftRows=[];
       draft={id:item?.id,revision:item?.revision,kind,fieldset,from,form};
-      let url,context,due,minutes,reviewAddress;
+      let url,context,due,minutes,reviewAddress,initialDue;
       if(kind==='deferred'||kind==='reading'){
         url=input(t.url,{type:'url',required:true,maxLength:8192,value:data.url});
         const warning=el('p','wi-muted',t.shortenedHint),preview=el('p','wi-url');
@@ -335,7 +335,8 @@
         resetReview();fieldset.append(url.f,review,warning,preview,usePage);
         if(kind==='deferred'){
           context=input(t.context,{maxLength:2048,value:data.context});
-          due=input(t.time,{type:'datetime-local',step:1,value:localInput(data.due_at),max:'9999-12-31T23:59:59'});
+          initialDue=localInput(data.due_at);
+          due=input(t.time,{type:'datetime-local',step:1,value:initialDue,max:'9999-12-31T23:59:59'});
           fieldset.append(context.f,due.f,el('p','wi-muted',t.timeHint));
         }else{
           minutes=input(t.minutes,{type:'number',min:1,max:65535,step:1,value:data.minutes});
@@ -393,8 +394,11 @@
           if(!urlOK(value.url)){status.textContent=t.invalidUrl;return;}
           if(!reviewAddress())return;
           if(kind==='deferred'){
-            value.context=context.n.value;value.due_at=due.n.value?new Date(due.n.value).valueOf()/1000:null;
+            value.context=context.n.value;
             const entered=due.n.value.length===16?due.n.value+':00':due.n.value;
+            // A repeated local hour can represent two different UTC deadlines.
+            // Editing other fields must not reparse an unchanged saved time.
+            value.due_at=due.n.value?(entered===initialDue?data.due_at:new Date(due.n.value).valueOf()/1000):null;
             if(!textOK(value.context,2048,false)||(!value.context.trim()&&value.due_at===null)||(value.due_at!==null&&localInput(value.due_at)!==entered)||
                 (value.due_at!==null&&(!Number.isSafeInteger(value.due_at)||value.due_at<0||value.due_at>253402300799))){
               status.textContent=t.choose;return;
@@ -407,10 +411,12 @@
     }
     function update(next){
       if(dead)return;
+      let contextChanged=false,ownedFocus=false;
       if(!next||next.private_mode!==false){
         state={private_mode:true,items:[]};pending=draft=confirm=null;editHost.replaceChildren();search.value='';budget.value='30';mode='unfinished';status.textContent='';
       }else{
-        if(state.context_key && state.context_key!==next.context_key){
+        if(state.private_mode===false&&state.context_key!==next.context_key){
+          contextChanged=true;ownedFocus=ui.contains(document.activeElement);
           pending=draft=confirm=null;editHost.replaceChildren();search.value='';budget.value='30';mode='unfinished';status.textContent='';
         }
         // The host is authoritative. Ignore malformed records rather than render arbitrary structures.
@@ -419,7 +425,13 @@
           (x.data.kind!=='task'||Array.isArray(x.data.checklist))&&(x.data.kind!=='decision'||Array.isArray(x.data.rows)));
         state={...next,items};if(confirm&&entry(confirm.id)?.revision!==confirm.revision)confirm=null;
       }
-      render();
+      // The same profile-local item ID can appear in both contexts. Never
+      // transplant a focused action (especially Open) to the new workspace.
+      // Only focus an inert navigation control when this component previously
+      // owned focus and is visible; never steal an outside control's focus.
+      render(contextChanged,!contextChanged);
+      const target=tabButtons.get(mode);
+      if(contextChanged&&ownedFocus&&safe()&&target?.getClientRects().length)target.focus({preventScroll:true});
     }
     function ack(result){
       if(!safe()||!pending||pending.request!==result?.request)return;

@@ -423,12 +423,15 @@ impl Browser {
         }
     }
     pub(super) fn window_close_decision(&mut self, window: &str, serial: &str, close: bool) {
+        let Ok(n) = serial.parse::<u64>() else {
+            return;
+        };
         if window != self.print_window_instance.to_string()
-            || serial != self.window_close.monitor.serial().to_string()
+            || serial != n.to_string()
+            || !self.window_close.monitor.accepts_choice(n, close)
         {
             return;
         }
-        let n = self.window_close.monitor.serial();
         let snap = self.window_close_snapshot();
         let sites = snap.sites();
         let close = close && self.smart_close_foreground();

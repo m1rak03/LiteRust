@@ -179,6 +179,68 @@ let tests=0;
     assert(box.x>=0&&box.x<390);
     await page.evaluate(()=>{document.querySelector('#horizontal').remove();scrollTo(0,0)});
   });
+  await run('locate reveals an exact quote behind a hit-testable fixed header or reports incomplete',async()=>{
+    const literal='Header-covered quote', beforeNetwork=network.length;
+    await page.evaluate(literal=>{
+      const fixed=document.createElement('div');fixed.id='quote-fixed-cover';
+      fixed.style.cssText='position:fixed;z-index:1000;top:0;left:0;right:0;height:110px;background:#234';
+      const quote=document.createElement('p');quote.id='quote-covered-anchor';quote.textContent=literal;
+      const tail=document.createElement('div');tail.id='quote-covered-tail';tail.style.height='1000px';
+      document.body.append(quote,tail,fixed);
+      scrollTo(0,scrollY+quote.getBoundingClientRect().top-28);
+    },literal);
+    const hit=()=>page.locator('#quote-covered-anchor').evaluate(el=>{
+      const r=new Range();r.selectNodeContents(el);const box=r.getClientRects()[0];
+      return [document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2)?.id,scrollY];
+    });
+    const [before,y]=await hit();assert.equal(before,'quote-fixed-cover');assert(y>200);
+    const snap=await request('snapshot');assert.equal(snap.status,'ok');
+    const start=snap.text.indexOf(literal);assert(start>=0);
+    const args={expected:snap.text,literal,start,end:start+literal.length};
+    const markup=await page.evaluate(()=>document.body.innerHTML);
+    const r=await request('locate',args);
+    assert.equal(r.status,'ok');
+    assert.equal((await hit())[0],'quote-covered-anchor','located cannot leave every tested point under the visible fixed header');
+    assert.equal(await page.evaluate(()=>document.body.innerHTML),markup);
+    await page.evaluate(()=>{document.querySelector('#quote-fixed-cover').style.height='100vh'});
+    const impossible=await request('locate',args);
+    assert.equal(impossible.status,'incomplete','full viewport cover must not claim successful reveal');
+    assert.equal((await hit())[0],'quote-fixed-cover');
+    // A hit-testable but transparent box is not proof that the glyph is covered.
+    await page.evaluate(()=>{document.querySelector('#quote-fixed-cover').style.backgroundColor='transparent'});
+    for (const style of [{backgroundColor:'transparent'}, {backgroundColor:'rgba(35,52,68,0.5)'},
+      {backgroundColor:'#234',opacity:'0.5'}, {backgroundColor:'#234',opacity:'1',borderRadius:'20px'}]) {
+      await page.locator('#quote-fixed-cover').evaluate((el,style)=>Object.assign(el.style,style),style);
+      const beforeY=(await hit())[1];
+      assert.equal((await request('locate',args)).status,'ok');
+      assert.equal((await hit())[1],beforeY,'do not re-center based on an unclassified hit-test box');
+    }
+    await page.evaluate(()=>{for(const id of ['quote-fixed-cover','quote-covered-anchor','quote-covered-tail'])document.getElementById(id).remove();scrollTo(0,0)});
+    assert.equal(network.length,beforeNetwork);
+  });
+  await run('locate recognizes an ordinary sticky header even when its child receives the hit',async()=>{
+    const literal='Sticky-covered quote', beforeNetwork=network.length;
+    await page.evaluate(literal=>{
+      const header=document.createElement('div');header.id='quote-sticky-cover';
+      header.style.cssText='position:sticky;z-index:1000;top:0;height:110px;background:#234';
+      const child=document.createElement('span');child.id='quote-sticky-child';child.style.cssText='display:block;width:100%;height:100%';
+      header.append(child);document.body.prepend(header);
+      const quote=document.createElement('p');quote.id='quote-sticky-anchor';quote.textContent=literal;
+      const tail=document.createElement('div');tail.id='quote-sticky-tail';tail.style.height='1000px';
+      document.body.append(quote,tail);scrollTo(0,scrollY+quote.getBoundingClientRect().top-28);
+    },literal);
+    const hit=()=>page.locator('#quote-sticky-anchor').evaluate(el=>{
+      const r=new Range();r.selectNodeContents(el);const b=r.getClientRects()[0];
+      return document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2)?.id;
+    });
+    assert.equal(await hit(),'quote-sticky-child');
+    const s=await request('snapshot');assert.equal(s.status,'ok');
+    const start=s.text.indexOf(literal);assert(start>=0);
+    assert.equal((await request('locate',{expected:s.text,literal,start,end:start+literal.length})).status,'ok');
+    assert.equal(await hit(),'quote-sticky-anchor');
+    await page.evaluate(()=>{for(const id of ['quote-sticky-cover','quote-sticky-anchor','quote-sticky-tail'])document.getElementById(id).remove();scrollTo(0,0)});
+    assert.equal(network.length,beforeNetwork);
+  });
   console.log('page evidence Chromium:',tests,'groups passed');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exit(1)});

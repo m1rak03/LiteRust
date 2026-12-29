@@ -27,6 +27,17 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
   {action:'window_close_decision',window:'41',serial:'9007199254740993',close:false},
   {action:'window_close_decision',window:'41',serial:'9007199254740993',close:true}
  ]);
+ // The old review remains visible while the host prepares a new serial.
+ // Keep must remain explicitly usable; it echoes that still-presented serial.
+ assert.equal(await p.evaluate(()=>document.activeElement.id),'smart-close-keep');
+ assert.equal(await p.locator('#smart-close-keep').isEnabled(),true);
+ await p.keyboard.press('Escape');
+ assert.equal(await p.locator('#smart-close-dialog').isVisible(),false);
+ assert.deepEqual(await p.evaluate(()=>window.sent.filter(x=>x.action.includes('close_decision')).slice(-2)),[
+  {action:'window_close_decision',window:'41',serial:'9007199254740993',close:true},
+  {action:'window_close_decision',window:'41',serial:'9007199254740993',close:false}
+ ]);
+ console.log('PASS: Keep/Escape during the old visibly pending review echoes its original presented serial');
  // Test the actual Chromium accessibility tree, not merely the DOM's
  // aria attribute: unnamed paragraph inventory used to vanish from UIA.
  const c=await p.context().newCDPSession(p);

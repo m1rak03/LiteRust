@@ -111,3 +111,56 @@ fn unacknowledged_toolbar_guard_releases_instead_of_leaving_an_unusable_window()
     assert_eq!(m.finish(n, &vec![1], false, true), Decision::Keep);
     assert!(!m.active());
 }
+
+#[test]
+fn keep_from_still_visible_review_cancels_inflight_or_admitted_reverification() {
+    for admit_before_keep in [false, true] {
+        let mut m = Monitor::default();
+        let s = vec![9];
+        let presented = initial(&mut m, s.clone());
+        assert!(m.record(presented, Site::Toolbar, Reading::Clean));
+        assert!(m.record(presented, Site::Web(3), Reading::Unknown));
+        assert_eq!(m.finish(presented, &s, false, false), Decision::Review);
+        assert_eq!(m.choose(presented, &s, true), Decision::Verify);
+        let verify = m.serial();
+        assert_ne!(presented, verify);
+        // An obsolete Close action is never authorization for verification.
+        assert!(!m.accepts_choice(presented, true));
+        assert!(m.accepts_choice(presented, false));
+        assert_eq!(m.choose(presented, &s, true), Decision::Ignore);
+        // Toolbar's previous dialog stays onscreen with Keep available until
+        // the host replacement arrives. It legitimately echoes presented.
+        if admit_before_keep {
+            assert!(m.record(verify, Site::Toolbar, Reading::Clean));
+            assert!(m.record(verify, Site::Web(3), Reading::Unknown));
+            assert_eq!(m.finish(verify, &s, false, false), Decision::Admit);
+        }
+        assert_eq!(m.choose(presented, &s, false), Decision::Keep);
+        assert!(!m.active());
+        assert!(!m.accepts_choice(presented, false));
+        assert!(!m.admitted(&s));
+        assert!(!m.record(verify, Site::Toolbar, Reading::Clean));
+        assert_eq!(m.finish(verify, &s, false, false), Decision::Ignore);
+    }
+}
+
+#[test]
+fn previous_review_cancellation_cannot_cross_requests() {
+    let mut m = Monitor::default();
+    let s = vec![9];
+    let presented = initial(&mut m, s.clone());
+    assert!(m.record(presented, Site::Toolbar, Reading::Clean));
+    assert!(m.record(presented, Site::Web(3), Reading::Unknown));
+    assert_eq!(m.finish(presented, &s, false, false), Decision::Review);
+    assert_eq!(m.choose(presented, &s, true), Decision::Verify);
+    let old_verify = m.serial();
+    let newer = initial(&mut m, s.clone());
+    assert_ne!(newer, old_verify);
+    assert!(!m.accepts_choice(presented, false));
+    assert!(!m.accepts_choice(old_verify, false));
+    assert_eq!(m.choose(presented, &s, false), Decision::Ignore);
+    assert_eq!(m.choose(old_verify, &s, false), Decision::Ignore);
+    assert!(m.active());
+    assert_eq!(m.choose(newer, &s, false), Decision::Keep);
+    assert!(!m.active());
+}

@@ -53,6 +53,28 @@ entries:[],active_tabs:[{title:'A',url:'https://example.invalid/a',address_short
  assert(await p.locator('#work-items-root').isHidden());
  await p.locator('#work-items-view').click();
  assert(await p.getByText('Checkpoint fixture task',{exact:true}).isVisible());
+ // Native sync_work_center delivers its own callback, separately from
+ // browserUpdate. Even when that work callback changes context first, a
+ // keyboard action must not be inherited by a different context. The fixture
+ // records commands only and does not navigate anywhere.
+ const reading={...work,context_key:'owned:0',items:[{id:4,revision:1,done:false,data:{kind:'reading',title:'Local reading',url:'https://example.invalid/read',minutes:5}}]};
+ await p.evaluate(s=>window.workCenterUpdate(s),reading);
+ await p.locator('[data-wi-mode=reading]').click();
+ const open=p.locator('[data-work-id="4"] [data-wi-action=open]');
+ await open.focus();assert(await open.evaluate(e=>e===document.activeElement));
+ const opens=await p.evaluate(()=>sent.filter(x=>x.action==='work_items_open').length);
+ await p.evaluate(s=>window.workCenterUpdate({...s,context_key:'owned:1'}),reading);
+ const safeScopeFocus=await p.locator('[data-wi-mode=unfinished]').evaluate(e=>e===document.activeElement);
+ await p.keyboard.press('Enter');
+ assert.equal(await p.evaluate(()=>sent.filter(x=>x.action==='work_items_open').length),opens,'Independent work delivery must never migrate an Open focus');
+ assert(safeScopeFocus);
+ // The normal ordered browserUpdate wipe stays effective as well.
+ await p.locator('[data-wi-mode=reading]').click();
+ await open.focus();
+ await p.evaluate(s=>{window.browserUpdate({...state,current_workspace:2});window.workCenterUpdate({...s,context_key:'owned:2'});},reading);
+ assert(!(await p.locator('[data-work-id="4"] [data-wi-action=open]').evaluate(e=>e===document.activeElement)));
+ await p.keyboard.press('Enter');assert.equal(await p.evaluate(()=>sent.filter(x=>x.action==='work_items_open').length),opens);
+ await p.evaluate(work=>window.workCenterUpdate(work),work);
  await p.evaluate(()=>window.workCenterUpdate({private_mode:true,items:[],entries:[],now:1000}));
  assert.equal(await p.getByText('Checkpoint fixture task',{exact:true}).count(),0);
  await p.evaluate(()=>{
