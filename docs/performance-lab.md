@@ -96,3 +96,21 @@ the single receipt, its schema and ordering before the unchanged terminal
 PASS and zero owned fixture documents. These are observed display
 values (rounded, not exact raw bytes), not a new resource sample, Windows
 benchmark baseline, memory-savings claim, or user-PC measurement.
+
+The Lab inventory retains both actual UI views, and with a known common
+page environment selects only the first actual live page. If the common
+environment is unavailable it walks all live pages as before. An empty
+live set does not use a retained environment. The two strict native
+inventories and PID/coverage rules are unchanged. The isolated preview
+workflow has an additional opt-in Split gate after the 13 Lab receipts:
+`LITERUST_SPLIT_LAB_REPRESENTATIVES=1` for the existing Windows Split launcher.
+The ordinary and private synthetic fixtures must prove that all live page
+COM pointers match the retained cache and that the selector preserves
+both actual UI views and the first actual page. The existing ordinary
+secondary window must retain only its actual UI representatives when
+its inherited page cache exists but no page is live. The latter is not
+a proof of the second window with a live page. This opt-in is unset/0 by
+default for historical launchers and produces a separate Split fixture
+log. It must run on actual Windows/WebView2 before claiming these native
+identity assertions passed; the synthetic differential counts alone
+establish no CPU, RAM or latency improvement.

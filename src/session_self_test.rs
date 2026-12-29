@@ -1,5 +1,6 @@
 //! Explicit CI-only WebView2 storage test with synthetic data and loopback origin.
 mod save_as;
+mod split_lab_gate;
 
 use std::{
     io::Write,
@@ -409,6 +410,8 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
         Arc,
     };
 
+    let check_lab =
+        split_lab_gate::enabled(std::env::var_os("LITERUST_SPLIT_LAB_REPRESENTATIVES").as_deref())?;
     let root = std::path::PathBuf::from(
         std::env::var_os("LITERUST_SESSION_TEST_ROOT").ok_or("Split test root missing")?,
     );
@@ -875,8 +878,9 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                     {
                         use windows::core::Interface;
                         let ui_environment = browser.toolbar.environment();
-                        let page_environment = browser.pages.values().next()
-                            .ok_or("Resource fixture has no live page")?.view.environment();
+                        let first_page = browser.pages.values().next()
+                            .ok_or("Resource fixture has no live page")?;
+                        let page_environment = first_page.view.environment();
                         if browser.pages.len() < 2
                             || browser.dock.environment().as_raw() != ui_environment.as_raw()
                             || browser.pages.values().any(|page| {
@@ -884,6 +888,30 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                             })
                         {
                             return Err("Shared COM environment invariant for resource inventory");
+                        }
+                        if check_lab {
+                            // The production selector trusts the stored page
+                            // environment; verify it is the actual live COM
+                            // pointer, not merely equal live views.
+                            if browser.page_environment.as_ref().is_none_or(|cached| {
+                                cached.as_raw() != page_environment.as_raw()
+                            }) {
+                                return Err("Lab cached page COM environment invariant");
+                            }
+                            // Both actual UI views and exactly the first live
+                            // page are retained. No extra resource sample.
+                            let lab: Vec<_> = super::performance_lab::representatives::lab_representatives(
+                                &browser.toolbar, &browser.dock,
+                                browser.pages.values().map(|page| &page.view),
+                                browser.page_environment.is_some(),
+                            ).collect();
+                            if lab.len() != 3
+                                || !std::ptr::eq(lab[0], &browser.toolbar)
+                                || !std::ptr::eq(lab[1], &browser.dock)
+                                || !std::ptr::eq(lab[2], &first_page.view)
+                            {
+                                return Err("Lab live environment representative invariant");
+                            }
                         }
                     }
                     browser.handle(UiCommand::SampleResources);
@@ -1233,7 +1261,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 43 if browser.active_id() == refresh_home && !browser.appearance_open => {
                     if !private_mode {
-                        check_peer_vpn_restart(&browser, target)?;
+                        check_peer_vpn_restart(&browser, target, check_lab)?;
                     }
                 }
                 _ => return Ok(false),
@@ -1309,6 +1337,12 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     if !private_mode {
         writeln!(log, "PASS: VPN route changes are refused before vault write or restart while another window downloads or prints")?;
     }
+    if check_lab {
+        writeln!(log, "PASS: Lab representatives retain actual toolbar, dock and first live page with cached COM identity")?;
+        if !private_mode {
+            writeln!(log, "PASS: Lab representatives retain actual secondary toolbar and dock with no live page despite inherited cache")?;
+        }
+    }
     Ok(())
 }
 
@@ -1317,6 +1351,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
 fn check_peer_vpn_restart(
     owner: &super::Browser,
     target: &tao::event_loop::EventLoopWindowTarget<super::WindowMessage>,
+    check_lab: bool,
 ) -> Result<(), &'static str> {
     use super::{
         create_browser, dispatch_window_browser_event, AppEvent, UiCommand, WindowOptions,
@@ -1342,6 +1377,38 @@ fn check_peer_vpn_restart(
         Some(owner),
     )
     .map_err(|_| "Create second window for VPN restart fixture")?;
+    if check_lab {
+        use windows::core::Interface;
+        // The existing sibling has inherited the page environment before Ready.
+        // Do not create a page or dispatch its queued UI events through the owner.
+        let owner_environment = owner
+            .page_environment
+            .as_ref()
+            .ok_or("Lab owner cached page environment missing")?;
+        let inherited = sender
+            .page_environment
+            .as_ref()
+            .ok_or("Lab secondary cached page environment missing")?;
+        if owner_environment.as_raw() != page.view.environment().as_raw()
+            || inherited.as_raw() != owner_environment.as_raw()
+            || !sender.pages.is_empty()
+        {
+            return Err("Lab secondary inherited page environment invariant");
+        }
+        let lab: Vec<_> = super::performance_lab::representatives::lab_representatives(
+            &sender.toolbar,
+            &sender.dock,
+            sender.pages.values().map(|page| &page.view),
+            sender.page_environment.is_some(),
+        )
+        .collect();
+        if lab.len() != 2
+            || !std::ptr::eq(lab[0], &sender.toolbar)
+            || !std::ptr::eq(lab[1], &sender.dock)
+        {
+            return Err("Lab secondary uses actual UI representatives without live pages");
+        }
+    }
     sender.vpn_vault = std::rc::Rc::new(literust_browser::vpn::Vault {
         enabled: true,
         selected: 0,

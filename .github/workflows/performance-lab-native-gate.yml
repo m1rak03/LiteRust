@@ -10,9 +10,15 @@ on:
       - 'src/storage.rs'
       - 'src/navigation_workflow_test.rs'
       - 'src/navigation_workflow_test/lab_receipt.rs'
+      - 'src/session_self_test.rs'
+      - 'src/session_self_test/split_lab_gate.rs'
       - 'tests/lab_native_receipt.rs'
+      - 'tests/split_lab_representative_gate.rs'
       - 'tools/lab-native-read.js'
       - 'tools/test-lab-native-receipt.cjs'
+      - 'tools/test-split-windows.cjs'
+      - 'tools/test-split-lab-representatives.cjs'
+      - 'tools/split-first.fixture.html'
       - 'tests/performance_lab_*.rs'
       - 'tools/test-performance-lab-launcher.cjs'
       - 'tools/test-performance-lab-timers.cjs'
@@ -72,7 +78,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Explicit owned Lab phase unavailable' }
           node tools/test-lab-native-receipt.cjs 2>&1 | Tee-Object -Append performance-lab-evidence/launcher.log
           if ($LASTEXITCODE -ne 0) { throw 'Bounded Lab receipt parser test failed' }
-          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service --test lab_native_receipt 2>&1 | Tee-Object performance-lab-evidence/model.log
+          node tools/test-split-lab-representatives.cjs 2>&1 | Tee-Object -Append performance-lab-evidence/launcher.log
+          if ($LASTEXITCODE -ne 0) { throw 'Representative gate parser test failed' }
+          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service --test lab_native_receipt --test performance_lab_overhead --test split_lab_representative_gate 2>&1 | Tee-Object performance-lab-evidence/model.log
           if ($LASTEXITCODE -ne 0) { throw 'Lab model failed' }
       - name: Build candidate and record pinned x64 loader
         shell: pwsh
@@ -118,6 +126,25 @@ jobs:
           node tools/test-lab-native-receipt.cjs performance-lab-evidence/native.log
           if ($LASTEXITCODE -ne 0) { throw 'Invalid structured native Lab receipt' }
           'Native Lab passed only on this isolated hosted fixture. Not a per-site or customer-PC measurement, memory saving, input latency or full benchmark result.' | Write-Output
+      - name: Verify live COM representatives in ordinary and private Split fixtures
+        id: native-split
+        if: success() && github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/dot/0.23-performance-preview'
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          LITERUST_SPLIT_LAB_REPRESENTATIVES: '1'
+          LITERUST_TEST_TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Separate existing owned loopback Split scenario with additional exact
+          # receipts. No Lab sample, user profile, physical printer or site input.
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          Copy-Item performance-lab-evidence/source.txt performance-lab-evidence/representatives-source.txt
+          node tools/test-split-windows.cjs $exe 2>&1 | Tee-Object performance-lab-evidence/representatives-split.log
+          $code = $LASTEXITCODE
+          "representatives_split_exit=$code" | Add-Content performance-lab-evidence/representatives-source.txt
+          if ($code -ne 0) { throw 'Ordinary/private COM representative proof NOT verified' }
+          'Split receipts verify the representative identity invariant on synthetic loopback fixture content, not resource savings or another Lab measurement.' | Write-Output
       - name: Retain only bounded verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -131,5 +158,16 @@ jobs:
             performance-lab-evidence/build.log
             performance-lab-evidence/hashes.txt
             performance-lab-evidence/native.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain separate synthetic Split fixture evidence
+        if: always() && (steps.native-split.outcome == 'success' || steps.native-split.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-lab-representatives-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            performance-lab-evidence/representatives-source.txt
+            performance-lab-evidence/hashes.txt
+            performance-lab-evidence/representatives-split.log
           if-no-files-found: error
           retention-days: 7

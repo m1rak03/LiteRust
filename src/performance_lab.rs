@@ -1,6 +1,9 @@
 //! Opt-in measurements belonging to one trusted toolbar-only service tab.
 //! No command can launch a benchmark executable or issue input to any page.
 use super::Browser;
+#[cfg(windows)]
+#[path = "performance_lab_representatives.rs"]
+pub(super) mod representatives;
 use literust_browser::{storage, workspaces};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
@@ -52,11 +55,19 @@ impl Browser {
             // Count tabs at inventory time, not after the CPU interval: a background
             // controller may be discarded or loaded while the worker samples.
             let counts = self.lab_counts(t.workspace);
-            let Some(inventory) = super::performance_lab_native::capture(
-                [&self.toolbar, &self.dock]
-                    .into_iter()
-                    .chain(self.pages.values().map(|p| &p.view)),
-            ) else {
+            // make_view supplies the stored page_environment to every later
+            // page. Wry keeps that COM pointer; the native session self-test
+            // checks the shared live-page identity. Keep BOTH actual UI
+            // views, and the same first live page the old walk would query.
+            // If the invariant is unavailable, do the original full walk.
+            let Some(inventory) =
+                super::performance_lab_native::capture(representatives::lab_representatives(
+                    &self.toolbar,
+                    &self.dock,
+                    self.pages.values().map(|p| &p.view),
+                    self.page_environment.is_some(),
+                ))
+            else {
                 self.lab_unavailable(t);
                 return;
             };

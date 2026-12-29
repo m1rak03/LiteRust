@@ -6,7 +6,28 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 
+// Unset and exact 0 preserve every historical/default requirement. The
+// preview gate opts in to exact native receipts without changing old runs.
+function labRepresentativeGate(value) {
+  if (value === undefined || value === '0') return false;
+  if (value === '1') return true;
+  throw new Error('Invalid LITERUST_SPLIT_LAB_REPRESENTATIVES');
+}
+function assertLabRepresentativeReceipts(report, phase, enabled) {
+  if (!enabled) return;
+  assert(['split', 'split-private'].includes(phase), 'Unexpected representative fixture phase');
+  const expected = ['PASS: Lab representatives retain actual toolbar, dock and first live page with cached COM identity'];
+  if (phase === 'split') expected.push('PASS: Lab representatives retain actual secondary toolbar and dock with no live page despite inherited cache');
+  const lines = report.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  const observed = lines.filter(line => line.startsWith('PASS: Lab representatives'));
+  assert.deepEqual(observed, expected, 'Missing or ambiguous Lab representative receipts in ' + phase);
+  assert.deepEqual(lines.slice(-expected.length), expected, 'Lab representative receipts must terminate ' + phase);
+}
+
 async function run() {
+  const checkLab = labRepresentativeGate(process.env.LITERUST_SPLIT_LAB_REPRESENTATIVES);
+  if (checkLab) assert.equal(process.platform, 'win32', 'Real Windows/WebView2 required for Lab representatives');
   const executable = fs.realpathSync(process.argv[2]);
   const temp = fs.realpathSync(process.env.LITERUST_TEST_TEMP || os.tmpdir());
   const firstPage = fs.readFileSync(path.join(__dirname, 'split-first.fixture.html'));
@@ -65,6 +86,7 @@ async function run() {
         assert.match(report, /PASS: real WebView2 background policy, protected tabs and continued page scripts/);
         assert.match(report, /PASS: diagnostic report, private log isolation and exact preview export/);
         if (phase === 'split') assert.match(report, /PASS: VPN route changes are refused before vault write or restart while another window downloads or prints/);
+        assertLabRepresentativeReceipts(report, phase, checkLab);
         console.log(phase + '\n' + report.trimEnd());
       } finally {
         clearTimeout(timeout);
@@ -81,4 +103,5 @@ async function run() {
   }
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = {labRepresentativeGate, assertLabRepresentativeReceipts};
+if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });
