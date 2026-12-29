@@ -767,6 +767,26 @@ body.split-active{--page-start:172px}
 <h3>Отклик панели</h3><p>24 интервала отрисовки только этой панели. Не тест скорости запуска браузера или загрузки сайтов.</p><button id="lab-frames">Проверить кадры панели</button><p id="lab-frame-result">—</p>
 <h3 id="lab-loop-title">Опоздание таймеров панели</h3><p id="lab-loop-explain">24 коротких таймера, по одному за раз, в течение не более 5 секунд. Ожидание 50 мс не входит в результат: измеряем только опоздание задачи таймера в этой панели. Median (медиана) и p95 (95-й процентиль) зависят от планировщика и нагрузки; это не задержка ввода и не FPS сайтов.</p>
 <div role="group" aria-labelledby="lab-loop-title"><button id="lab-loop-start" aria-describedby="lab-loop-explain">Измерить опоздание таймеров</button> <button id="lab-loop-stop" disabled>Остановить замер таймеров</button></div><p id="lab-loop-status" role="status"></p><p id="lab-loop-result" aria-live="polite">—</p>
+<details id="lab-xray"><summary>Рентген задержек: наблюдаемые сигналы</summary>
+<p>Последние завершённые наблюдения этой вкладки Lab. Они запускаются прежними кнопками отдельно, могут относиться к разным моментам и не являются текущим мониторингом.</p>
+<p id="lab-xray-cause"><strong>Причина задержки: не установлена.</strong></p>
+<h4>Нативная выборка процессов LiteRust и WebView2</h4>
+<dl class="diagnostic-facts">
+<dt>Выделенная частная память</dt><dd id="lab-xray-private">—</dd>
+<dt>Сумма рабочих наборов</dt><dd id="lab-xray-working">—</dd>
+<dt>Память: измерено процессов</dt><dd id="lab-xray-mem-coverage">—</dd>
+<dt>Загрузка CPU</dt><dd id="lab-xray-cpu">—</dd>
+<dt>CPU: измерено процессов</dt><dd id="lab-xray-cpu-coverage">—</dd>
+</dl>
+<p>Область ограничена известным перечнем процессов, в том числе общими процессами. ≥ означает нижнюю границу; прочерк — неизвестное значение, а не ноль.</p>
+<h4>Локальное время только панели Lab</h4>
+<dl class="diagnostic-facts">
+<dt>Интервалы кадров панели</dt><dd id="lab-xray-frame">—</dd>
+<dt>Опоздание таймеров панели</dt><dd id="lab-xray-timer">—</dd>
+</dl>
+<p>Кадры — интервалы callback отрисовки панели; таймеры — опоздание относительно запрошенного срока. Не FPS игры или сайта, не физическая отрисовка, не время обработки ввода или причина задержки.</p>
+<p>Задержка доставки события хоста, загрузка сайтов, сеть, GPU, системная нагрузка и задержка ввода здесь не измеряются.</p>
+</details>
 <h3>История наблюдений</h3><ol id="lab-history"></ol><details><summary>Другие проверки</summary><p>Запуск браузера, переключение настоящих вкладок, загрузка страниц и сравнение настроек требуют изолированного Windows-теста. Здесь они пока недоступны.</p></details>
 </div></section>
 <section id="office" class="hub-panel" hidden aria-labelledby="office-title">

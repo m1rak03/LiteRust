@@ -1060,3 +1060,12 @@ CPU: измерено процессов	CPU: measured processes
 24 коротких таймера, по одному за раз, в течение не более 5 секунд. Ожидание 50 мс не входит в результат: измеряем только опоздание задачи таймера в этой панели. Median (медиана) и p95 (95-й процентиль) зависят от планировщика и нагрузки; это не задержка ввода и не FPS сайтов.	24 short timers, one at a time, within up to 5 seconds. The 50 ms wait is excluded: only lateness of the callback in this panel is measured. Median and p95 depend on scheduling and load; this is not input latency or page FPS.
 Измерить опоздание таймеров	Measure timer lateness
 Остановить замер таймеров	Stop timer measurement
+Рентген задержек: наблюдаемые сигналы	Lag X-ray: observed signals
+Последние завершённые наблюдения этой вкладки Lab. Они запускаются прежними кнопками отдельно, могут относиться к разным моментам и не являются текущим мониторингом.	Last completed observations in this Lab tab. They use the existing separate buttons, may come from different moments and are not live monitoring.
+Причина задержки: не установлена.	Cause of the delay: not established.
+Нативная выборка процессов LiteRust и WebView2	Native sample of LiteRust and WebView2 processes
+Область ограничена известным перечнем процессов, в том числе общими процессами. ≥ означает нижнюю границу; прочерк — неизвестное значение, а не ноль.	Scope is limited to the known process inventory, including shared processes. ≥ marks a lower bound; a dash is unknown, not zero.
+Локальное время только панели Lab	Local timing in the Lab panel only
+Интервалы кадров панели	Panel frame intervals
+Кадры — интервалы callback отрисовки панели; таймеры — опоздание относительно запрошенного срока. Не FPS игры или сайта, не физическая отрисовка, не время обработки ввода или причина задержки.	Frames are panel rendering callback intervals; timers are lateness against a requested deadline. Not game or site FPS, actual painting, input processing time, or the cause of a delay.
+Задержка доставки события хоста, загрузка сайтов, сеть, GPU, системная нагрузка и задержка ввода здесь не измеряются.	Host event delivery, website loads, network, GPU, system load and input latency are not measured here.

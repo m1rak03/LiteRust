@@ -34,7 +34,18 @@
   const mem = (n,lower=false) => count(n) ? num.format(lower?lowerMiB(n):n/1048576) + ' MiB' : na;
   const f = (n,s,lower=false) => n == null ? na : num.format(lower?lowerTenth(n):n)+s;
   const names = ['private','working','cpu','process','loaded','unloaded','service','mem-coverage','cpu-coverage'];
-  const clear = () => names.forEach(k => by(k).textContent = na);
+  // X-ray is a read-only mirror of already accepted Lab observations. Resolve
+  // its visible fields only on lazy mount, never add probes or background work.
+  const xray = Object.fromEntries([
+    ['private','private'],['working','working'],['cpu','cpu'],
+    ['mem-coverage','mem-coverage'],['cpu-coverage','cpu-coverage'],
+    ['frame-result','frame'],['loop-result','timer']
+  ].map(([source,destination])=>[source,by('xray-'+destination)]));
+  const show = (id,text) => {
+    by(id).textContent=text;
+    if(xray[id])xray[id].textContent=text;
+  };
+  const clear = () => names.forEach(k => show(k,na));
   let scope = null, next = 0, pending = null, run = null, last = null, baseline = null, initiator = null;
   let wake = 0, deadline = 0, frame = 0, frameTimeout = 0;
   // The timer probe has its own single bounded run; it never sends native IPC.
@@ -70,7 +81,7 @@
   const reset = () => {
     stop(); clear(); baseline = last = null; by('history').replaceChildren(); by('comparison').textContent = na;
     by('environment').textContent = na; by('status').textContent = ''; by('baseline').disabled = true;
-    by('frame-result').textContent=na;by('loop-result').textContent=na;by('loop-status').textContent='';
+    show('frame-result',na);show('loop-result',na);by('loop-status').textContent='';
   };
   const setScope = value => { const k = scoped(value); if(k !== scope){ scope = k; reset(); } };
   function request(){
@@ -121,10 +132,10 @@
       const lower=s.partial_inventory||all===null||measured!==all,shown=format(value,lower);
       return shown===na?na:(lower?'≥ ':'')+shown;
     };
-    by('private').textContent=observed(s.private_bytes,s.memory_coverage,mem);
-    by('working').textContent=observed(s.working_set_bytes,s.memory_coverage,mem);
-    by('mem-coverage').textContent=coverage(s.memory_coverage);by('cpu-coverage').textContent=coverage(s.cpu_coverage);
-    by('cpu').textContent=observed(s.cpu_percent,s.cpu_coverage,(n,lower)=>f(n,'%',lower));
+    show('private',observed(s.private_bytes,s.memory_coverage,mem));
+    show('working',observed(s.working_set_bytes,s.memory_coverage,mem));
+    show('mem-coverage',coverage(s.memory_coverage));show('cpu-coverage',coverage(s.cpu_coverage));
+    show('cpu',observed(s.cpu_percent,s.cpu_coverage,(n,lower)=>f(n,'%',lower)));
     by('process').textContent= all==null ? na : (s.partial_inventory?'≥ ':'')+all;
     for(const k of ['loaded','unloaded','service'])by(k).textContent=t[k];
     by('environment').textContent='LiteRust '+(e.build??na)+' · WebView2 '+(e.runtime??na)+' · '+(e.platform??na);
@@ -143,7 +154,7 @@
   by('frames').onclick=()=>{
     if(!scope || run || pending || frame || loopTask || document.hidden)return;
     initiator=by('frames');
-    by('refresh').disabled=by('start').disabled=by('frames').disabled=true;by('stop').disabled=false;by('frame-result').textContent=na;
+    by('refresh').disabled=by('start').disabled=by('frames').disabled=true;by('stop').disabled=false;show('frame-result',na);
     by('loop-start').disabled=true;
     by('status').textContent=pick('Наблюдение за кадрами этой панели…','Observing frames on this panel…');
     let prev=null;const d=[];
@@ -151,7 +162,12 @@
       if(prev!==null)d.push(t-prev);prev=t;
       if(d.length<24){frame=requestAnimationFrame(tick);return;}
       d.sort((a,b)=>a-b);const median=(d[11]+d[12])/2, p95=d[22];
-      by('frame-result').textContent='median '+num.format(median)+' ms · p95 '+num.format(p95)+' ms · n=24';
+      const result='median '+num.format(median)+' ms · p95 '+num.format(p95)+' ms · n=24';
+      by('frame-result').textContent=result;
+      // The X-ray's bounded local observation is not a physical paint metric.
+      // Invalid callback timing cannot be promoted to an observed signal.
+      xray['frame-result'].textContent=d.every(n=>Number.isFinite(n)&&n>=0)
+        && d.reduce((a,b)=>a+b,0)<=3000 ? result : na;
       finish(pick('Наблюдение завершено.','Observation complete.'));
     };
     frame=requestAnimationFrame(tick);frameTimeout=setTimeout(()=>finish(pick('Недостаточно видимых кадров.','Not enough visible frames.')),3000);
@@ -168,7 +184,7 @@
     if(!Number.isFinite(task.start))return;
     loopTask=task;initiator=by('loop-start');
     const keyboard=event.detail===0 && document.activeElement===by('loop-start');
-    by('loop-result').textContent=na;
+    show('loop-result',na);
     by('loop-status').textContent=pick('Замер опоздания таймеров…','Measuring timer lateness…');
     by('refresh').disabled=by('start').disabled=by('frames').disabled=by('loop-start').disabled=true;
     by('stop').disabled=by('loop-stop').disabled=false;
@@ -192,7 +208,7 @@
         if(task.values.length<LOOP_COUNT){schedule();return;}
         const d=task.values.sort((a,b)=>a-b);
         const median=(d[11]+d[12])/2,p95=d[Math.ceil(.95*LOOP_COUNT)-1];
-        by('loop-result').textContent='median '+num.format(median)+' ms · p95 '+num.format(p95)+' ms · n='+LOOP_COUNT;
+        show('loop-result','median '+num.format(median)+' ms · p95 '+num.format(p95)+' ms · n='+LOOP_COUNT);
         finishLoop(pick('Замер таймеров завершён.','Timer measurement complete.'));
       },LOOP_INTERVAL);
     };
