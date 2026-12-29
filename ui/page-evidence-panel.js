@@ -203,6 +203,14 @@
     }
     function update(next){
       if(!next)return;
+      // Revisit marks and other native updates can rebuild the list while
+      // a user edits a local annotation. Only restore its focus in the same
+      // profile/window scope; never transfer focus to a replacement record.
+      const active=document.activeElement;
+      const editing=state.scope===next.scope&&!next.private_mode&&next.supported&&
+        list.contains(active)&&active.tagName==='TEXTAREA';
+      const selection=editing?{id:active.closest('[data-evidence-id]')?.dataset.evidenceId,
+        start:active.selectionStart,end:active.selectionEnd,direction:active.selectionDirection}:null;
       if(state.scope!==next.scope||next.private_mode||!next.supported){
         waiting=null;operation={kind:'quote'};draft.clear();armed=null;preparedKind=null;clearOutput();notice.textContent='';
       }
@@ -210,7 +218,13 @@
       if(output&&(next.context?next.context!==output.context:!(next.entries||[]).some(e=>e.id===output.entry)))clearOutput();
       state=next;
       for(const row of state.entries||[]){const item=draft.get(row.id);if(item && item.value===(row.annotation||'') && item.previous!==row.annotation){item.previous=row.annotation??null;item.dirty=false}}
-      render();options.afterUpdate?.(state)
+      render();
+      if(selection?.id&&!active.isConnected&&document.activeElement===document.body){
+        const card=Array.from(list.children).find(n=>n.dataset.evidenceId===selection.id);
+        const note=card?.querySelector('textarea');
+        if(note){note.focus({preventScroll:true});note.setSelectionRange(selection.start,selection.end,selection.direction)}
+      }
+      options.afterUpdate?.(state)
     }
     function reply(data){
       if(!waiting||data?.request!==waiting.id||state.scope!==waiting.scope||state.private_mode)return;

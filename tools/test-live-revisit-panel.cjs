@@ -19,6 +19,17 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   assert.equal(await toggle.getAttribute('aria-pressed'),'true');assert(await p.locator('#badge').isVisible());
   await p.locator('#badge').click();assert.deepEqual(await p.evaluate(()=>panels),['page-evidence']);assert.equal(await p.evaluate(()=>sent.length),1);
   assert(await p.locator('[data-evidence=prepare-compare]').isEnabled());
+  // Native marks can refresh independently of a local annotation draft.
+  const note=p.locator('textarea');await note.fill('local draft');await note.focus();
+  await note.evaluate(n=>n.setSelectionRange(2,7,'backward'));
+  await p.evaluate(()=>control.update({...fixture,revisit_badge:'present',entries:[{...row,revisit_enabled:true,mark:true}]}));
+  assert.equal(await note.inputValue(),'local draft');
+  assert.equal(await note.evaluate(n=>n===document.activeElement),true,'mark refresh keeps annotation focus');
+  assert.deepEqual(await note.evaluate(n=>[n.selectionStart,n.selectionEnd,n.selectionDirection]),[2,7,'backward']);
+  await p.evaluate(()=>control.update({...fixture,entries:[row],scope:'foreign'}));
+  assert.equal(await note.inputValue(),'');
+  assert.equal(await note.evaluate(n=>n===document.activeElement),false,'scope replacement never transfers focus');
+
   await p.evaluate(()=>control.update({...fixture,entries:[{...row,revisit_allowed:false}]}));
   assert.equal(await p.locator('[data-evidence=revisit-toggle]').count(),0);
   await p.evaluate(()=>control.update({...fixture,private_mode:true,revisit_badge:'missing',entries:[]}));

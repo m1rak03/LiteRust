@@ -21,11 +21,13 @@ pub fn batch_scripts(history: &[HistoryEntry], nodes: &[HistoryNode], token: u64
         storage::{compact_title, valid_web_url},
     };
     let valid = |url: &str| valid_web_url(url) && safe_top_level_navigation(url);
+    // Legacy chronological rows need the same canonical navigation-size
+    // guard as the tree: raw Unicode can fit while the escaped URL cannot.
     let list = history
         .iter()
         .rev()
         .take(MAX_RECORDS)
-        .filter(|h| valid_web_url(&h.url))
+        .filter(|h| valid(&h.url))
         .map(|h| script_json(&serde_json::json!(["l", h.url, compact_title(&h.title)])));
     let graph = nodes
         .iter()
@@ -150,7 +152,7 @@ pub fn enhance(template: &str, language: Language, token: u64, mode: HistoryView
   filter.disabled=true;
   function validUrl(url) {{
     if(typeof url!=='string'||url.length>8192||/[\u0000-\u001f\u007f-\u009f]/u.test(url))return false;
-    try{{const u=new URL(url);return /^https?:$/.test(u.protocol)&&!!u.hostname&&!u.username&&!u.password;}}
+    try{{const u=new URL(url);return /^https?:$/.test(u.protocol)&&!!u.hostname&&!u.username&&!u.password&&u.href.length<=8192;}}
     catch{{return false;}}
   }}
   const text=(tag,value,cls)=>{{const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;return el;}};
@@ -321,6 +323,32 @@ mod tests {
             rows.extend(records);
         }
         rows
+    }
+
+    #[test]
+    fn list_does_not_offer_urls_that_expand_past_native_navigation_limit() {
+        let oversized = format!("https://fixture.test/{}", "あ".repeat(1000));
+        assert!(crate::storage::valid_web_url(&oversized));
+        assert!(!crate::security::safe_top_level_navigation(&oversized));
+        let valid = "https://fixture.test/あ";
+        let history = [
+            HistoryEntry {
+                url: valid.into(),
+                title: "Readable".into(),
+                visited_at: 1,
+            },
+            HistoryEntry {
+                url: oversized,
+                title: "Cannot be reopened".into(),
+                visited_at: 2,
+            },
+        ];
+        let scripts = batch_scripts(&history, &[], 1);
+        let rows = unpack(&scripts, 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], serde_json::json!(["l", valid, "Readable"]));
+        // Hydration must not modify the persisted legacy records.
+        assert_eq!(history.len(), 2);
     }
 
     #[test]
