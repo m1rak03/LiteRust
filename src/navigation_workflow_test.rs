@@ -1,6 +1,9 @@
 //! Owned Windows/WebView2 acceptance driver. The normal application event loop
 //! executes every mutation, callback, save and separate-window restore.
 //! No remote debugging listener, injected IPC, OS-wide input or existing profile.
+mod cold_restore;
+mod cold_restore_contract;
+mod cold_restore_seed;
 mod decision;
 mod goal;
 mod lab_many;
@@ -74,6 +77,7 @@ fn seed(phase: &str, url: &str) -> BrowserData {
         return data.clean();
     }
     match phase {
+        "cold-restore" => cold_restore_seed::seed(&mut data),
         "performance-lab-many" => lab_many_contract::seed(&mut data),
         "decision" => decision::seed_allocator(&mut data, url),
         "goal" => goal::seed_goal(&mut data, url),
@@ -200,6 +204,7 @@ pub(super) fn run() -> Result<()> {
                 "work"
                     | "performance-lab"
                     | "performance-lab-many"
+                    | "cold-restore"
                     | "reopen"
                     | "smart"
                     | "checkpoint"
@@ -222,6 +227,12 @@ pub(super) fn run() -> Result<()> {
     }
     if phase == "performance-lab-many" && !lab_many::hosted() {
         return Err("Many-Lab fixture requires the exact isolated hosted x64 preview".into());
+    }
+    if phase == "cold-restore" && !cold_restore::hosted() {
+        return Err(
+            "Cold restore fixture needs the exact isolated hosted preview and explicit opt-in"
+                .into(),
+        );
     }
     let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing isolated profile root")?);
     let parent = env::temp_dir().canonicalize()?;
@@ -285,6 +296,12 @@ pub(super) fn run() -> Result<()> {
             .write(true)
             .open(&path)?
             .write_all(&bytes)?;
+    } else if phase == "cold-restore" {
+        let data = seed(&phase, &url);
+        if !cold_restore_seed::metadata_matches(&data) {
+            return Err("Invalid cold restore synthetic metadata".into());
+        }
+        data.save(&path)?;
     } else {
         seed(&phase, &url).save(&path)?;
     }
@@ -306,6 +323,7 @@ pub(super) fn run() -> Result<()> {
         i: 0,
         layout: layout::State::default(),
         lab_many: lab_many::State::default(),
+        cold_restore: cold_restore::State::default(),
         live: live::State::default(),
         snapshot: snapshot::State::default(),
         pencil: pencil::State::default(),
@@ -352,6 +370,7 @@ enum Check {
 enum Op {
     Layout(layout::Step),
     LabMany(lab_many::Stage),
+    ColdRestore(cold_restore::Stage),
     Live(live::Step),
     Snapshot(snapshot::Step),
     Queue(queue::Action),
@@ -368,6 +387,9 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     let wait = |view, s: &str| Op::Wait(view, s.into());
     let click = |view, s| Op::Click(view, s, 1);
     let ty = |view, s, text: &str| Op::Type(view, s, text.into());
+    if phase == "cold-restore" {
+        return cold_restore::plan();
+    }
     if phase == "performance-lab-many" {
         return lab_many::plan();
     }
@@ -843,6 +865,7 @@ enum Input<'a> {
 pub(super) struct Driver {
     layout: layout::State,
     lab_many: lab_many::State,
+    cold_restore: cold_restore::State,
     live: live::State,
     snapshot: snapshot::State,
     pencil: pencil::State,
@@ -868,6 +891,10 @@ impl Driver {
     }
 
     pub(super) fn observe(&mut self, e: &AppEvent) {
+        if self.phase == "cold-restore" {
+            self.cold_restore.observe(e);
+            return;
+        }
         if self.phase == "performance-lab-many" {
             self.lab_many.observe(e);
             return;
@@ -1447,6 +1474,10 @@ impl Driver {
         }
         let (label, op) = self.plan[self.i].clone();
         let done = match op {
+            Op::ColdRestore(stage) => {
+                self.cold_restore
+                    .advance(stage, w, &mut self.io, &mut self.log)?
+            }
             Op::LabMany(stage) => self
                 .lab_many
                 .advance(stage, w, &mut self.io, &mut self.log)?,

@@ -20,13 +20,15 @@ function phasesFor(name='all'){
   if(name==='layout')return ['layout'];
   if(name==='performance-lab')return ['performance-lab']; // Manual, never implicitly part of all.
   if(name==='performance-lab-many')return ['performance-lab-many']; // Separate manual owned fixture.
-  if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, checkpoint-copy, layout, evidence, live, performance-lab, performance-lab-many or all');
+  if(name==='cold-restore')return ['cold-restore']; // Separate explicit opt-in; never in all.
+  if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, checkpoint-copy, layout, evidence, live, performance-lab, performance-lab-many, cold-restore or all');
   return choices[name];
 }
 async function fixtureServer(nonce,phase,decisionOpen=()=>false,liveConsent=()=>null){
   if(!/^[a-f0-9]{32}$/.test(nonce))throw new Error('Invalid nonce');
   const allowed=phase==='decision'?['decision-a','decision-b']:({goal:['goal'],smart:['form'],checkpoint:['scroll'],'context-copy':['scroll'],evidence:['evidence']})[phase]||[],hits=[];
   const s=http.createServer((req,res)=>{
+    if(phase==='cold-restore'){if(hits.length<4)hits.push('unexpected');res.writeHead(404).end();return;}
     if(phase==='performance-lab-many'){if(!hits.length)hits.push('unexpected');res.writeHead(404).end();return;}
     if(livePhases.includes(phase)){
       const domain='revisit-'+nonce+'.fixture.invalid';
@@ -77,14 +79,15 @@ async function run(){
     if(phase==='decision-reopen')openReceipt=path.join(root,'decision-open.receipt');
     const goal=phase==='goal'||phase==='goal-reopen';
     if(phase==='goal')goalHost=await fixtureServer(nonce,'goal');
-    const live=livePhases.includes(phase),many=phase==='performance-lab-many';
+    const live=livePhases.includes(phase),many=phase==='performance-lab-many',cold=phase==='cold-restore';
     const consent=()=>fs.existsSync(path.join(root,'live-navigate.receipt'))?'navigate':fs.existsSync(path.join(root,'live-reload.receipt'))?'reload':null;
     const host=decision?decisionHost:goal?goalHost:await fixtureServer(nonce,phase,()=>false,consent);
     const priorGoalHits=goal?host.hits.length:0;
     try {
       const env={...process.env};
-      for(const key of Object.keys(env))if(/^WEBVIEW2_|^LITERUST_|^LOCALAPPDATA$/i.test(key)||((live||many)&&/^(https?|all|no|ftp)_proxy$/i.test(key)))delete env[key];
+      for(const key of Object.keys(env))if(/^WEBVIEW2_|^LITERUST_|^LOCALAPPDATA$/i.test(key)||((live||many||cold)&&/^(https?|all|no|ftp)_proxy$/i.test(key)))delete env[key];
       Object.assign(env,{LOCALAPPDATA:root,LITERUST_WF_NONCE:nonce,LITERUST_WF_PHASE:phase,LITERUST_WF_PORT:String(host.port)});
+      if(cold)env.LITERUST_WF_COLD_RESTORE='1';
       const child=spawn(exe,['--session-self-test','navigation-workflows'],{env,stdio:['pipe','ignore','pipe'],windowsHide:false});
       // Only the first verified, bounded, primary snapshot from THIS run. No user-supplied input path.
       child.stdin.on('error',()=>{});child.stdin.end(phase==='reopen'?snapshot:phase==='decision-reopen'?decisionSnapshot:phase==='goal-reopen'?goalSnapshot:undefined);
@@ -93,7 +96,12 @@ async function run(){
       let stderr='';child.stderr.on('data',v=>{stderr=(stderr+v).slice(-4096);});
       const timer=setTimeout(()=>child.kill(),many?240000:150000);
       let code;try{[code]=await once(child,'close')}finally{clearTimeout(timer)}
-      const report=path.join(root,'workflow.log'),log=fs.existsSync(report)?fs.readFileSync(report,'utf8'):'No native report';
+      const report=path.join(root,'workflow.log');
+      if(cold&&fs.existsSync(report)){
+        const stat=fs.lstatSync(report);
+        assert.ok(stat.isFile()&&stat.size<=32768,'Missing or oversized regular cold restore native report');
+      }
+      const log=fs.existsSync(report)?fs.readFileSync(report,'utf8'):'No native report';
       assert.equal(code,0,many?'many-Lab failed; owned HTTP requests: '+host.hits.length+'\n'+log:phase+' failed; owned HTTP routes: '+JSON.stringify(host.hits)+'\n'+log+'\n'+stderr);
       assert.ok(log.trimEnd().endsWith('PASS '+phase),log);
       if(phase==='decision-reopen')assert.notEqual(child.pid,firstDecisionPid,'Expected a distinct native process');
@@ -101,7 +109,7 @@ async function run(){
       if(goal)assert.deepEqual(host.hits.slice(priorGoalHits),phase==='goal'?['goal','goal']:['goal'],'Unexpected owned goal loads');
       else if(live)assert.deepEqual(host.hits,['initial','reload','navigate'],'Unexpected live bookmark document loads');
       else if(phase==='layout')verifyLayoutHits(host.hits);
-      else assert.deepEqual(host.hits,({'performance-lab':[],'performance-lab-many':[],decision:[],'decision-reopen':['decision-b'],work:[],reopen:[],smart:['form'],checkpoint:['scroll','scroll','scroll'],'context-copy':['scroll','scroll'],evidence:['evidence','evidence','evidence']})[phase],'Unexpected actual document loads for '+phase);
+      else assert.deepEqual(host.hits,({'performance-lab':[],'performance-lab-many':[],'cold-restore':[],decision:[],'decision-reopen':['decision-b'],work:[],reopen:[],smart:['form'],checkpoint:['scroll','scroll','scroll'],'context-copy':['scroll','scroll'],evidence:['evidence','evidence','evidence']})[phase],'Unexpected actual document loads for '+phase);
       if(phase==='work'||phase==='decision'||phase==='goal'){
         const file=path.join(root,'LiteRustBrowser','browser-data.json');
         assert.equal(fs.realpathSync(file),file);
@@ -110,6 +118,7 @@ async function run(){
       }
       const reportLine=log.trimEnd()+'; owned HTTP documents: '+host.hits.length;
       if(many) require('./lab-many-native-receipt.cjs').parseMany(reportLine);
+      if(cold)verifyColdReceipt(log);
       console.log(reportLine);
     }finally{
       if(!decision&&!goal)await host.close();
@@ -119,5 +128,15 @@ async function run(){
   }
   }finally{if(decisionHost)await decisionHost.close();if(goalHost)await goalHost.close();}
 }
-module.exports={phasesFor,fixtureServer};
+function verifyColdReceipt(log){
+  assert.deepEqual(log.trimEnd().split(/\r?\n/),[
+    'ok: cold restore owner Ready and Initialize, active then peer actual controllers',
+    'ok: exact active native Home document ready without external resources',
+    'ok: exact peer native Home document ready without external resources',
+    'COLD_RESTORE tabs=24 pinned=2 parked=1 active=24:1 peer=5:2 next=3 live=2 visible=2 home_receipts=2 owner_ready=1 owner_initialize=1',
+    'ok: same two live visible pages, 22 cold current tabs and one parked tab',
+    'PASS cold-restore'
+  ]);
+}
+module.exports={phasesFor,fixtureServer,verifyColdReceipt};
 if(require.main===module)run().catch(e=>{console.error(e);process.exitCode=1});

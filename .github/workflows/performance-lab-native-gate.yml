@@ -12,6 +12,11 @@ on:
       - 'src/navigation_workflow_test/lab_receipt.rs'
       - 'src/navigation_workflow_test/lab_many.rs'
       - 'src/navigation_workflow_test/lab_many_contract.rs'
+      - 'src/navigation_workflow_test/cold_restore*.rs'
+      - 'tests/cold_restore_*_contract.rs'
+      - 'tools/test-cold-restore-launcher.cjs'
+      - 'tools/test-cold-restore-workflow.cjs'
+      - 'tools/cold-restore-native-receipt.cjs'
       - 'src/session_self_test.rs'
       - 'src/session_self_test/split_lab_gate.rs'
       - 'tests/lab_native_receipt.rs'
@@ -181,6 +186,83 @@ jobs:
           node tools/test-lab-many-native.cjs performance-lab-evidence/many-native.log
           if ($LASTEXITCODE -ne 0) { throw 'Invalid structured many-Lab receipt' }
           '24 global actual live controllers: 23 current ordinary Home + 1 parked Home; Lab is toolbar-only. One explicit Lab sample, not a memory-savings experiment.' | Write-Output
+      - name: Verify cold Split restore factory order in separate owned fixture
+        id: native-cold-restore
+        if: success() && steps.native-split.outcome == 'success' && steps.native-lab-many.outcome == 'success' && github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/dot/0.23-performance-preview'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or $env:GITHUB_REF -cne 'refs/heads/dot/0.23-performance-preview' -or $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch')) { throw 'Only the exact isolated hosted preview is allowed' }
+          $head = (git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong cold restore source' }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing source tree' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview sources differ' }
+          $prior = [ordered]@{
+            'source.txt' = 'native_exit=0'
+            'representatives-source.txt' = 'representatives_split_exit=0'
+            'many-source.txt' = 'native_many_exit=0'
+          }
+          foreach ($check in $prior.GetEnumerator()) {
+            $receipt = @(Get-Content -LiteralPath (Join-Path 'performance-lab-evidence' $check.Key))
+            if ($receipt -cnotcontains "head=$head" -or $receipt -cnotcontains "tree=$tree" -or $receipt -cnotcontains $check.Value) { throw 'Preceding native Lab13/Split/Many receipts required' }
+          }
+          New-Item -ItemType Directory -Path cold-restore-evidence | Out-Null
+          @("head=$head","tree=$tree","ref=$($env:GITHUB_REF)","run=$($env:GITHUB_RUN_ID)","attempt=$($env:GITHUB_RUN_ATTEMPT)","prior_lab13_split_many=passed") | Set-Content cold-restore-evidence/source.txt
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $loader = (Resolve-Path target/release/WebView2Loader.dll).Path
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          $loaderHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $loader).Hash
+          function Assert-ColdPriorHashes {
+            param([string]$Evidence,[string]$ExpectedExe,[string]$ExpectedLoader)
+            $size = (Get-Item -LiteralPath $Evidence).Length
+            if ($size -le 0 -or $size -gt 32768) { throw 'Missing or oversized prior build hash record' }
+            $rawHashes = Get-Content -Raw -LiteralPath $Evidence
+            $hashRows = @([regex]::Matches($rawHashes,'(?m)^[ \t]*Hash[ \t]*:[ \t]*([0-9A-Fa-f]{64})[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+            $allHashRows = [regex]::Matches($rawHashes,'(?mi)^[ \t]*Hash[ \t]*:').Count
+            $allAlgorithmRows = [regex]::Matches($rawHashes,'(?mi)^[ \t]*Algorithm[ \t]*:').Count
+            $sha256Rows = [regex]::Matches($rawHashes,'(?m)^[ \t]*Algorithm[ \t]*:[ \t]*SHA256[ \t]*\r?$').Count
+            $pathRows = [regex]::Matches($rawHashes,'(?mi)^[ \t]*Path[ \t]*:').Count
+            if ($allHashRows -ne 2 -or $hashRows.Count -ne 2 -or $allAlgorithmRows -ne 2 -or $sha256Rows -ne 2 -or $pathRows -ne 2 -or $hashRows[0] -cne $ExpectedExe -or $hashRows[1] -cne $ExpectedLoader) { throw 'Different executable or loader from preceding Lab build' }
+          }
+          Assert-ColdPriorHashes 'performance-lab-evidence/hashes.txt' $exeHash $loaderHash
+          @("exe_sha256=$exeHash","loader_sha256=$loaderHash","prior_build_hashes=matched") | Set-Content cold-restore-evidence/hashes.txt
+          function Invoke-ColdBounded {
+            param([string]$Name,[string]$Command,[string[]]$Arguments)
+            # Own a single temporary log. Upload only fixed bounded files; do
+            # not upload or delete a user profile, raw temp root or other logs.
+            if ($Name -cnotin @('launcher.log','workflow-parser.log','model.log','native.log','receipt.log')) { throw 'Unexpected cold evidence file' }
+            $raw = Join-Path $env:RUNNER_TEMP ('literust-cold-log-' + [Guid]::NewGuid().ToString('N') + '.txt')
+            New-Item -ItemType File -Path $raw | Out-Null
+            $destination = Join-Path 'cold-restore-evidence' $Name
+            try {
+              & $Command @Arguments 2>&1 | Tee-Object -FilePath $raw
+              $code = $LASTEXITCODE
+              "$Name exit=$code" | Add-Content cold-restore-evidence/source.txt
+              $size = (Get-Item -LiteralPath $raw).Length
+              if ($size -le 0 -or $size -gt 32768) {
+                'Rejected empty or oversized cold restore log' | Set-Content $destination
+                throw 'Invalid bounded cold restore evidence'
+              }
+              Copy-Item -LiteralPath $raw -Destination $destination
+              if ($code -ne 0) { throw "Cold restore $Name NOT verified" }
+            } finally {
+              Remove-Item -LiteralPath $raw -Force
+            }
+          }
+          Invoke-ColdBounded 'launcher.log' 'node' @('tools/test-cold-restore-launcher.cjs')
+          Invoke-ColdBounded 'workflow-parser.log' 'node' @('tools/test-cold-restore-workflow.cjs')
+          Invoke-ColdBounded 'model.log' 'cargo' @('test','--locked','--no-default-features','--test','cold_restore_order_contract','--test','cold_restore_seed_contract')
+          # Explicit separate native phase; not part of all. This observer does
+          # not issue input, focus, direct factory calls or extra navigation.
+          Invoke-ColdBounded 'native.log' 'node' @('tools/test-nav-workflows-windows.cjs',$exe,'cold-restore')
+          Invoke-ColdBounded 'receipt.log' 'node' @('tools/cold-restore-native-receipt.cjs','cold-restore-evidence/native.log')
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -cne $exeHash -or (Get-FileHash -Algorithm SHA256 -LiteralPath $loader).Hash -cne $loaderHash) { throw 'Cold restore executable or loader changed' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview sources changed during cold restore' }
+          'Only actual factory call order and sampled visible local Home readiness of two content controllers in one isolated cold Split window. Not continuous observation, OS network proof, all restore scenarios, first paint or performance.' | Write-Output
       - name: Retain only bounded verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -216,5 +298,20 @@ jobs:
             performance-lab-evidence/many-source.txt
             performance-lab-evidence/hashes.txt
             performance-lab-evidence/many-native.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain separate bounded cold restore fixture evidence
+        if: always() && (steps.native-cold-restore.outcome == 'success' || steps.native-cold-restore.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cold-restore-native-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            cold-restore-evidence/source.txt
+            cold-restore-evidence/hashes.txt
+            cold-restore-evidence/launcher.log
+            cold-restore-evidence/workflow-parser.log
+            cold-restore-evidence/model.log
+            cold-restore-evidence/native.log
+            cold-restore-evidence/receipt.log
           if-no-files-found: error
           retention-days: 7
