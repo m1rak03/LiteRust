@@ -23,7 +23,15 @@ enum RefreshOrigin {
 #[derive(serde::Serialize)]
 pub(super) struct TabObservation {
     age_secs: Option<u64>,
+    // Display identity is independent of permission to issue an explicit
+    // reload. A busy observed document still has a known local age.
+    identity: Option<TabObservationIdentity>,
     key: Option<String>,
+}
+#[derive(serde::Serialize)]
+struct TabObservationIdentity {
+    workspace: u32,
+    document: super::TranslationDocument,
 }
 #[derive(serde::Serialize)]
 pub(super) struct Card<'a> {
@@ -172,10 +180,20 @@ impl Browser {
             });
         #[cfg(not(windows))]
         let age_secs: Option<u64> = None;
+        let identity = age_secs
+            .and_then(|_| self.translation_document())
+            .map(|document| TabObservationIdentity {
+                workspace: self.workspace_id(),
+                document,
+            });
         let key = age_secs
             .and_then(|_| self.refresh_identity())
             .and_then(|(key, allowed)| allowed.then_some(key));
-        Some(TabObservation { age_secs, key })
+        Some(TabObservation {
+            age_secs,
+            identity,
+            key,
+        })
     }
     pub(super) fn checkpoint_return_card(&self) -> Option<Card<'_>> {
         let (row, i) = self.returned()?;

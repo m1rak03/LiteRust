@@ -1624,7 +1624,18 @@ function render(){
 window.updateWindowState=maximized=>{const b=document.getElementById('window-maximize');setText(b,maximized?'❐':'□');const label=maximized?'Восстановить окно':'Развернуть окно';if(b.getAttribute('aria-label')!==label)b.setAttribute('aria-label',label);};
 // Only Tools shows the selected document. Derive elapsed time locally from
 // the host's monotonic sample; the display timer never requests a page read.
-let observationTimer=0,observationSample=null,observationStart=0;
+let observationTimer=0,observationSample=null,observationScope=null,observationStart=0;
+function selectedObservationScope(card){
+  const identity=card?.identity,doc=identity?.document,current=state.translation_document,tab=state.tabs?.[state.active];
+  const whole=n=>Number.isSafeInteger(n)&&n>=0;
+  if(!doc||!current||!tab||state.loading||typeof state.current_profile!=='string'||
+    !whole(identity.workspace)||identity.workspace!==state.current_workspace||
+    !whole(doc.tab)||!whole(doc.view)||!whole(doc.navigation)||doc.tab!==tab.id||
+    !sameTranslationDocument(doc,current))return null;
+  // Read-only identity, never a refresh permit; state was delivered by this
+  // window's own toolbar host and contains the current controller/document.
+  return JSON.stringify([state.current_profile,identity.workspace,doc.tab,doc.view,doc.navigation]);
+}
 function renderObservationAge(){
   if(!observationSample)return;
   const en=document.documentElement.lang==='en',seconds=observationSample.age_secs+
@@ -1640,12 +1651,13 @@ function updateTabObservation(card){
   const visible=!!card&&panelName==='tools'&&!state.private_mode;
   if(!visible&&box.hidden)return;
   if(box.hidden===visible)box.hidden=!visible;
-  const valid=visible&&Number.isSafeInteger(card.age_secs)&&card.age_secs>=0;
+  const scope=visible?selectedObservationScope(card):null;
+  const valid=visible&&scope!==null&&Number.isSafeInteger(card.age_secs)&&card.age_secs>=0;
   const canReload=valid&&typeof card.key==='string'&&card.key.length>0;
   if(button.disabled===canReload)button.disabled=!canReload;
   if(!valid){
     if(observationTimer){clearInterval(observationTimer);observationTimer=0;}
-    observationSample=null;
+    observationSample=null;observationScope=null;
   }
   if(!visible){setText(out,'');return;}
   const en=document.documentElement.lang==='en';
@@ -1653,14 +1665,15 @@ function updateTabObservation(card){
   setText(box.querySelector('small'),en?'Freshness on the server is unknown.':'Актуальность на сервере неизвестна.');
   setText(button,en?'Reload selected tab':'Обновить выбранную вкладку');
   if(!valid){setText(out,en?'Unknown':'Неизвестно');return;}
-  if(!observationSample||observationSample.key!==card.key||observationSample.age_secs!==card.age_secs){
+  if(!observationSample||observationScope!==scope||observationSample.age_secs!==card.age_secs){
     observationStart=performance.now();
   }
-  observationSample=card;renderObservationAge();
+  observationScope=scope;observationSample=card;renderObservationAge();
   if(!observationTimer)observationTimer=setInterval(renderObservationAge,15000);
 }
 document.querySelector('#tab-observation button').onclick=()=>{
-  if(panelName==='tools'&&!state.private_mode&&observationSample?.key&&observationSample===state.tab_observation){
+  if(panelName==='tools'&&!state.private_mode&&observationSample?.key&&observationSample===state.tab_observation&&
+    observationScope!==null&&selectedObservationScope(state.tab_observation)===observationScope){
     send('tab_observation_refresh',{key:observationSample.key});
   }
 };
