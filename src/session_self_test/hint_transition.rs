@@ -118,11 +118,20 @@ impl Stamp {
         ))
     }
     fn check(&self, p: &LivePage) -> Result<(), &'static str> {
-        let other = Self::take(p)?;
-        if other.0 != self.0 || other.1 != self.1 || other.2 != self.2 || p.loading {
-            return Err("Controller or document changed");
+        let other = Self::take(p).map_err(|_| "identity-read")?;
+        // Exactly the former short-circuit guard, with the first failed
+        // category reported. Never log the identity, numbers or page content.
+        if other.0 != self.0 {
+            Err("controller-identity")
+        } else if other.1 != self.1 {
+            Err("generation")
+        } else if other.2 != self.2 {
+            Err("navigation-serial")
+        } else if p.loading {
+            Err("loading")
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 }
 fn select(b: &Browser, id: u64) -> Result<(), &'static str> {
@@ -262,8 +271,27 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 return Err("Fixture scope changed");
             }
             for (id, s) in &identities {
-                let p = b.pages.get(id).ok_or("Controller lost")?;
-                s.check(p)?;
+                let role = if *id == target {
+                    "target"
+                } else if *id == pinned {
+                    "pinned"
+                } else {
+                    "loopback"
+                };
+                let Some(p) = b.pages.get(id) else {
+                    let _ = writeln!(
+                        log,
+                        "FAIL_HINT_STAMP stage={stage} role={role} cause=missing-controller"
+                    );
+                    return Err("Controller lost");
+                };
+                if let Err(cause) = s.check(p) {
+                    let _ = writeln!(
+                        log,
+                        "FAIL_HINT_STAMP stage={stage} role={role} cause={cause}"
+                    );
+                    return Err("Controller or document changed");
+                }
                 if *id != target && native(p)?.1 != NORMAL {
                     return Err("Protected control not Normal");
                 }

@@ -12,6 +12,28 @@ const PASS=[
 const required={GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',RUNNER_ARCH:'X64',GITHUB_REPOSITORY:'m1rak03/LiteRust',GITHUB_REF:'refs/heads/dot/0.23-performance-preview'};
 const hosted=env=>Object.entries(required).every(([k,v])=>env[k]===v);
 function validateReceipt(text){assert(Buffer.byteLength(text)<=4096);assert.deepEqual(text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n'),PASS);}
+// A failed fixture is never a receipt. Emit only a validated prefix count
+// and, if present, a single allowlisted categorical stamp failure.
+function parseFailureProgress(text){
+ assert(Buffer.byteLength(text)<=4096);
+ const rows=text===''?[]:text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n');
+ let detail='';
+ if(rows.length&&rows.at(-1).startsWith('FAIL_HINT_STAMP ')){
+   const m=/^FAIL_HINT_STAMP stage=([1-5]) role=(target|pinned|loopback) cause=(missing-controller|identity-read|controller-identity|generation|navigation-serial|loading)$/.exec(rows.pop());
+   assert(m);const stage=Number(m[1]);
+   assert.equal(stage,rows.length);
+   assert(stage>=(m[2]==='target'?1:m[2]==='pinned'?3:4));
+   detail=' stage='+m[1]+' role='+m[2]+' cause='+m[3];
+ }
+ assert(rows.length<=PASS.length);assert.deepEqual(rows,PASS.slice(0,rows.length));
+ return 'prefix_rows='+rows.length+detail;
+}
+function logFailureProgress(root){
+ try{
+   const file=path.join(root,'results.log'),stat=fs.lstatSync(file);assert(stat.isFile()&&stat.size<=4096);
+   console.error('Native hint failed progress: '+parseFailureProgress(fs.readFileSync(file,'utf8')));
+ }catch{console.error('Native hint failed progress: unavailable or malformed');}
+}
 function checkRequests(documents,unexpected){assert.equal(documents,1);assert.equal(unexpected,0);}
 function parseBuildHashes(text){
   assert(Buffer.byteLength(text)>0&&Buffer.byteLength(text)<=32768);
@@ -51,7 +73,7 @@ async function run(exeArg){
   const child=spawn(exe,['--session-self-test','hint-transition'],{env,stdio:['ignore','ignore','pipe'],windowsHide:true});
   let stderr='';child.stderr.on('data',d=>{stderr=(stderr+d.toString()).slice(-1024)});
   const timer=setTimeout(()=>child.kill(),55000);
-  try{const [code]=await once(child,'close');assert.equal(code,0,'Native transition failed: '+stderr);}
+  try{const [code]=await once(child,'close');if(code!==0)logFailureProgress(root);assert.equal(code,0,'Native transition failed: '+stderr);}
   finally{clearTimeout(timer);if(child.exitCode===null&&!child.killed)child.kill();}
   const report=path.join(root,'results.log'),stat=fs.lstatSync(report);assert(stat.isFile()&&stat.size>0&&stat.size<=4096);
   const text=fs.readFileSync(report,'utf8');validateReceipt(text);checkRequests(documents,unexpected);console.log(text.trimEnd());console.log('PASS: exactly one owned HTTP control document; no other owned requests');
@@ -60,5 +82,5 @@ async function run(exeArg){
   assert.equal(path.dirname(real),temp);assert(path.basename(real).startsWith('literust-hint-'));await fs.promises.rm(real,{recursive:true,force:true,maxRetries:6,retryDelay:300});
  }
 }
-module.exports={PASS,hosted,validateReceipt,checkRequests,parseBuildHashes,fixtureEnv};
+module.exports={PASS,hosted,validateReceipt,checkRequests,parseBuildHashes,fixtureEnv,parseFailureProgress};
 if(require.main===module)(process.argv[2]==='--verify-built'?verifyBuilt(...process.argv.slice(3)):run(process.argv[2])).catch(e=>{console.error(String(e.message).slice(0,1536));process.exitCode=1;});

@@ -16,3 +16,28 @@ const parent={...env,...overrides,OTHER:'keep'};
 assert.deepEqual(fixtureEnv(parent,'owned-temp',80),{...env,OTHER:'keep',LOCALAPPDATA:'owned-temp',LITERUST_SESSION_TEST_ROOT:'owned-temp',LITERUST_HINT_PORT:'80',LITERUST_HINT_GATE:'1'});
 assert.equal(parent.LocalAppData,'outside');
 console.log('PASS exact hosted guard, bounded receipts/order/request counts and original build/loader hash pairs');
+
+// A failed child must retain only an allowlisted diagnostic and exact receipt
+// prefix. A diagnostic can never satisfy the original success receipt parser.
+const {parseFailureProgress}=require('./test-native-hint-transition-windows.cjs');
+const changed='FAIL_HINT_STAMP stage=3 role=pinned cause=navigation-serial';
+assert.equal(parseFailureProgress(''), 'prefix_rows=0');
+for(let n=0;n<=PASS.length;n++){
+  const text=PASS.slice(0,n).join('\r\n')+(n?'\r\n':'');
+  assert.equal(parseFailureProgress(text),'prefix_rows='+n);
+}
+const prefix=PASS.slice(0,3).join('\r\n')+'\r\n';
+assert.equal(parseFailureProgress(prefix+changed+'\r\n'),'prefix_rows=3 stage=3 role=pinned cause=navigation-serial');
+for(const cause of ['missing-controller','identity-read','controller-identity','generation','navigation-serial','loading']){
+  assert.equal(parseFailureProgress(PASS[0]+'\nFAIL_HINT_STAMP stage=1 role=target cause='+cause+'\n'),'prefix_rows=1 stage=1 role=target cause='+cause);
+}
+for(const bad of [
+  PASS[1], PASS[0]+'\n'+PASS[2], prefix+changed.replace('stage=3','stage=4'),
+  prefix+changed.replace('role=pinned','role=loopback'),prefix+changed.replace('cause=navigation-serial','cause=raw-value'),
+  prefix+changed+'\n'+changed,prefix+changed+'\nraw value',
+  PASS[0]+'\nFAIL_HINT_STAMP stage=1 role=pinned cause=loading',
+  'FAIL_HINT_STAMP stage=0 role=target cause=loading',PASS.join('\n')+'\nFAIL_HINT_STAMP stage=6 role=target cause=loading',
+  'x'.repeat(4097)
+])assert.throws(()=>parseFailureProgress(bad));
+for(const bad of [changed,prefix+changed,PASS.join('\n')+'\n'+changed])assert.throws(()=>validateReceipt(bad));
+console.log('PASS exact bounded failed-prefix diagnostics; never a positive native receipt');
