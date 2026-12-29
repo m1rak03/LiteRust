@@ -1,6 +1,6 @@
 # LiteRust 0.22.0: navigation and picking up where you left off
 
-**Tester draft, not a release announcement.** These tools are not included in 0.21.0. This guide describes the current 0.22.0 draft branch. Both C8s standard native runs passed, and the packaged executable passed navigation, Office, exact window lifecycle and NSIS. The final upgrade fixture stopped at a path parameter error; C8t corrected it and both standard native runs passed. The C8t packaged native and NSIS checks passed, but its live upgrade fixture stopped at normal exit after visible review. The installer and all 16 objectives have not been accepted. Three of the 71 roadmap ideas have shipped in stable releases; the limitations of each feature are noted below.
+**Tester draft, not a release announcement.** At commit `9fc5f573` the [installer job](https://github.com/m1rak03/LiteRust/actions/runs/52565678726/job/162653014933) passed the live upgrade from 0.21.0 with profile preservation, reinstall and uninstall. This evidence is specific to that candidate. Native checks for #22, #24 and #27 failed; the full set of 16 objectives has not been accepted. These tools are not in stable 0.21.0. Three of the 71 roadmap ideas have shipped in stable releases; the limitations of each feature are noted below.
 
 In a regular window, open **Tools → Work center**. Switch between **Tasks and reading** and **Task checkpoints**. To keep text from a page, use **Tools → Quotes and snapshots**. Regular work records are unavailable in private windows.
 

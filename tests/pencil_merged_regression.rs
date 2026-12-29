@@ -286,3 +286,78 @@ fn expired_final_sample_and_lost_owner_never_publish_or_reuse_draft() {
     assert!(host.take_save_authorization(Some(&n), t).is_none());
     assert!(PencilSlot::new(Scope::PrivateSession).is_err());
 }
+
+#[test]
+fn verify_expiry_at_staging_and_after_publication_have_distinct_outcomes() {
+    use literust_browser::{
+        pencil_host::{SaveExpiryLimit, SaveProbeDenial},
+        pencil_profile::Error as StoreError,
+    };
+    // A real first-time slot/atomic writer with deterministic host time.
+    // The issuing Windows fixture observed case 3. This test deliberately
+    // does not claim that a particular syscall consumed its clock budget.
+    for (late_probe, ms, should_publish) in [(3u8, 51, false), (5, 51, true), (3, 50, true)] {
+        let f = Fixture::new();
+        let lock = ProfileLock::acquire(&f.0).unwrap();
+        let slot = PencilSlot::new(Scope::Profile(&lock)).unwrap();
+        let n = native();
+        let t = Instant::now();
+        let mut host = admitted(&n, t);
+        let mut draft = slot.begin(host.owner(Some(&n), t).unwrap()).unwrap();
+        for stroke in captured().paths() {
+            draft
+                .add(
+                    host.owner(Some(&n), t),
+                    stroke.style().color,
+                    stroke.style().width,
+                    stroke.points(),
+                )
+                .unwrap();
+        }
+        let c = host.verify_save(Some(&n), t).unwrap();
+        drive(&mut host, &n, t, c, true);
+        let auth = host.take_save_authorization(Some(&n), t).unwrap();
+        assert_eq!(auth.fixture_expiry_limit(), SaveExpiryLimit::Verify);
+        let mut observed = 0u8;
+        let (result, denial) = auth.with_probe_report(
+            || {
+                observed += 1;
+                // Inspect facts about the writer, not just its ordinal.
+                if observed == 3 {
+                    assert!(!f.0.join(MEMBER).exists());
+                    assert!(fs::read_dir(&f.0).unwrap().any(|e| {
+                        let name = e.unwrap().file_name();
+                        let name = name.to_string_lossy();
+                        name.starts_with(".literust-") && name.ends_with(".pending")
+                    }));
+                }
+                if observed == 5 {
+                    assert!(f.0.join(MEMBER).is_file());
+                }
+                let elapsed = if observed >= late_probe { ms } else { 0 };
+                (Some(n.clone()), t + Duration::from_millis(elapsed))
+            },
+            |current| slot.save(&mut draft, current),
+        );
+        assert_eq!(f.0.join(MEMBER).is_file(), should_publish);
+        assert!(!fs::read_dir(&f.0).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".pending")));
+        if ms == 50 {
+            assert!(result.is_ok());
+            assert_eq!(denial, None);
+            assert_eq!(observed, 5);
+        } else {
+            assert_eq!(observed, late_probe);
+            assert_eq!(denial, Some(SaveProbeDenial::Expired));
+            assert!(result.is_err());
+            assert_eq!(result == Err(StoreError::Indeterminate), should_publish);
+            assert_eq!(draft.is_indeterminate(), should_publish);
+        }
+        assert!(host
+            .take_save_authorization(Some(&n), t + Duration::from_millis(ms))
+            .is_none());
+    }
+}

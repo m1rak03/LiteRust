@@ -11,12 +11,6 @@ async function main() {
   const nonce=randomBytes(16).toString('hex'), host=await serve(nonce);
   let browser;
   try {
-    const wrong=await new Promise((resolve,reject)=>{
-      http.get(host.base+'a',{headers:{Host:'foreign.invalid'}},r=>{r.resume(); resolve(r.statusCode)}).on('error',reject);
-    });
-    assert.equal(wrong,404); assert.deepEqual(host.hits,[]);
-    assert.equal((await fetch(host.base+'a',{method:'POST'})).status,404);
-    assert.equal((await fetch(host.base+'../wrong/a')).status,404); assert.deepEqual(host.hits,[]);
     browser=await chromium.launch({headless:true,executablePath:process.env.LITERUST_TEST_BROWSER_EXECUTABLE||undefined});
     const ctx=await browser.newContext({serviceWorkers:'block'});
     const blocked=[];
@@ -37,11 +31,27 @@ async function main() {
     assert.equal(await p.locator('#editable').evaluate(el=>el.isContentEditable),true);
     const [popup]=await Promise.all([p.waitForEvent('popup'),p.getByRole('link',{name:'Ordinary popup'}).click()]);
     await popup.waitForLoadState(); assert.equal(popup.url(),host.base+'popup');
-    checkLoads(host.hits,['source','replacement','popup']); assert.deepEqual(blocked,[]);
+    checkLoads(host,['source','replacement','popup']); assert.deepEqual(blocked,[]);
 
-    const expected=['source','change.js','replacement','frame','popup','a','b']; checkLoads(expected);
+    // An extra request used to disappear when the server refused it. Keep
+    // this at the end of the real positive sequence so only the refusal, not
+    // missing documents, can reject the attended checkpoint.
+    const partial=['source','replacement','popup'];
+    const before=[...host.hits];
+    const wrong=await new Promise((resolve,reject)=>{
+      http.get(host.base+'a',{headers:{Host:'foreign.invalid'}},r=>{r.resume(); resolve(r.statusCode)}).on('error',reject);
+    });
+    assert.equal(wrong,404); assert.deepEqual(host.hits,before);
+    assert.throws(()=>checkLoads(host,partial),/Fixture rejected an unexpected request/);
+    assert.equal((await fetch(host.base+'a',{method:'POST'})).status,404);
+    assert.equal((await fetch(host.base+'../wrong/a')).status,404); assert.deepEqual(host.hits,before);
+    // Refusal is sticky. A later permitted load cannot erase it.
+    assert.equal((await fetch(host.base+'a')).status,200);
+    assert.throws(()=>checkLoads(host,[...partial,'a']),/Fixture rejected an unexpected request/);
+    const expected=['source','change.js','replacement','frame','popup','a','b']; checkLoads({hits:expected,rejected:false});
+    assert.throws(()=>checkLoads({hits:expected}),/Fixture rejected an unexpected request/);
     for(const invalid of [[...expected,'stale-child'],[...expected,'a'],expected.filter(h=>h!=='frame'),expected.filter(h=>h!=='change.js'),[...expected.slice(0,-2),'b','a']])
-      assert.throws(()=>checkLoads(invalid));
+      assert.throws(()=>checkLoads({hits:invalid,rejected:false}));
     const tabs=['literust://newtab',...['replacement','popup','a','b'].map(x=>host.base+x)].map(url=>({url}));
     const clean={tabs,groups:[]}; checkProfile(clean,host.base,null);
     const grouped={tabs:[...tabs.slice(3).map(t=>({...t,group:7})),...tabs.slice(0,3)],groups:[{id:7,title:'L22-sample',color:'blue'}]};

@@ -63,20 +63,20 @@ async function run() {
     console.log('Candidate SHA256 '+known+'; PID '+child.pid+'; use ONLY the fresh candidate window. Do not type fixture URLs, use another browser, or use the generic Create group command.');
     console.log('1. On L22 Start, right-click Dismiss me, verify "Open link as a related tab" / "Открыть ссылку с привязкой к этой странице", then Escape. No new tab. Right-click Stale link, verify the named command is visible and leave the menu open. When the script replaces the document, try the old custom item only if still visible. Otherwise observe dismissal. NEVER select before replacement. L22 Source must be shown and no stale tab may open.');
     staleOutcome=await wait('STALE-DISMISSED','STALE-SELECTION-REJECTED');
-    checkLoads(host.hits,['source','replacement']);
+    checkLoads(host,['source','replacement']);
     console.log('Observed stale-menu disposition: '+staleOutcome+'; only source and replacement loaded.');
     console.log('2. On L22 Source check plain text, the editable link and framed link: right-click each, custom item must be ABSENT; Escape each time. Left-click Ordinary popup. The popup must open in its own tab. Return to L22 Source via the tab strip.');
     console.log('3. RIGHT-click Related A, select the named custom command (not the built-in Open in new tab). Return to L22 Source, repeat for Related B. Right-click the L22 Popup tab: no related-group action. Right-click the L22 B tab: choose "Сгруппировать вкладки с одной страницы…". Verify the list is exactly L22 A, L22 B in this order, then press Escape. Do not create a group yet.');
     await wait('PREVIEW');
-    checkLoads(host.hits); checkProfile(fixtureProfile(root),host.base,null);
+    checkLoads(host); checkProfile(fixtureProfile(root),host.base,null);
     console.log('Verified: stale/dismissed/editable/frame targets were not loaded; ordinary popup and A/B each loaded once; no group persisted.');
     console.log('4. Right-click L22 B again, open the same related-group preview. Confirm exactly L22 A and L22 B. Use group name '+title+' with default blue and submit. Keep all tabs open. Wait until the named group is visible.');
     await wait('CONFIRMED');
-    checkLoads(host.hits); checkProfile(fixtureProfile(root),host.base,title);
+    checkLoads(host); checkProfile(fixtureProfile(root),host.base,title);
     console.log('Close ONLY the candidate window normally, keeping all its tabs. Waiting for clean exit.');
     deadline.throwIfAborted();
     const [code,signal] = await Promise.race([closed,new Promise((_,reject)=>deadline.addEventListener('abort',()=>reject(Error('Timed out waiting for normal close')),{once:true}))]);
-    assert.equal(code,0); assert.equal(signal,null); checkLoads(host.hits); checkProfile(fixtureProfile(root),host.base,title);
+    assert.equal(code,0); assert.equal(signal,null); checkLoads(host); checkProfile(fixtureProfile(root),host.base,title);
 
   } finally {
     rl?.close();

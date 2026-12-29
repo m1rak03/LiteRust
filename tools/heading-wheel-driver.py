@@ -32,10 +32,14 @@ def result(s,name):
     check(all(type(r[k]) is list and len(r[k])==2 and all(type(i) is int and 0<=i<=65535 for i in r[k]) for k in ('trusted','rejected_page','scroll_y')),'Invalid page counters')
     if name=='baseline':
         check(r['raw']==0 and r['trusted']==[0,0] and r['scroll_y']==[0,0] and r['rejected_page']==[0,0],'Unexpected baseline')
-    elif name=='left':
-        check(r['raw']==1 and r['rejected_raw']==0 and r['trusted']==[1,0] and r['scroll_y'][0]>0 and r['scroll_y'][1]==0 and r['rejected_page']==[0,0],'Left native/raw and page proof missing')
-    elif name=='right':
-        check(r['raw']==1 and r['rejected_raw']==0 and r['trusted']==[1,1] and min(r['scroll_y'])>0 and r['rejected_page']==[0,0],'Right native/raw and page proof missing')
+    elif name in ('left','right'):
+        left=name=='left'
+        page=(r['trusted']==([1,0] if left else [1,1]) and r['rejected_page']==[0,0]
+              and (r['scroll_y'][0]>0 and r['scroll_y'][1]==0 if left else min(r['scroll_y'])>0))
+        # Report only what the fixture observed, not a cause or proof of hardware.
+        if page and r['raw']==0 and r['rejected_raw']==0:
+            raise ValueError(f'{name}: isolated page counters match; no Tao raw wheel observed')
+        check(page and r['raw']==1 and r['rejected_raw']==0,f'{name.capitalize()} native/raw and page proof missing')
     elif name=='foreign':
         check(r['raw']>0 and r['raw']==r['rejected_raw'] and r['foreign_window_wheels']>0 and r['trusted']==[1,1] and min(r['scroll_y'])>0 and r['rejected_page']==[0,0],'Foreign native owner evidence missing')
     else:raise ValueError('Unknown result stage')

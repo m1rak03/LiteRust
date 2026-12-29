@@ -11,7 +11,7 @@ Use an interactive console (not piped stdin/stdout). Follow the printed prompts 
 |Actual WebView2 menu, named command selection twice, absence on plain text/editable/subframe targets, ordinary popup has no related command, ordered A/B preview, Escape then explicit confirmation|Operator in the original candidate window; no page JS synthesizes these actions|
 |Exact source → replacement → ordinary popup → A → B requests, no request for dismissed or stale targets|Owned loopback HTTP server|
 |Before approval, no group; after approval and normal exit, exactly A/B share the new named blue group; popup, source and new tab remain outside|Normal DPAPI opening of the newly created fixture profile, not a user profile|
-|Reordered/missing requests, extra unexpected targets, wrong membership and unrelated popup rejected by these oracles; fixture navigation and ordinary popup|Portable fixture test in Chromium, **not** native menu evidence|
+|Rejected HTTP requests (without retaining their contents), reordered/missing requests, extra unexpected targets, wrong membership and unrelated popup rejected by these oracles; fixture navigation and ordinary popup|Portable fixture test in Chromium, **not** native menu evidence|
 
 The separate [scoped UIA positive gate](link-origin-uia-gate.md) requires two native selections and durable grouping. Neither it nor a portable preflight replaces these attended negative checks.
 

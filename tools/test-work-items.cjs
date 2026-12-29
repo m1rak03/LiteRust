@@ -153,6 +153,49 @@ async function test(browser,name,fn,language='en',width=760,timezoneId){
    await form(p).getByLabel('Option 2').fill('B');await form(p).getByLabel('Criterion 2').fill('Cost');await form(p).getByLabel('Value 2').fill('CHF 12');
    await button(p,'Save').click();assert.deepEqual((await last(p)).payload.mutation.data,{kind:'decision',title:'Budget',rows:[{option:'A',criterion:'Cost',value:'CHF 10',source_url:'https://example.invalid/a'},{option:'B',criterion:'Cost',value:'CHF 12',source_url:null}]});
  });
+ // The native host accepts valid HTTP(S) sources. This review is a local UI
+ // choice before mutation, not a new native authorization boundary.
+ for(const language of ['en','ru']){
+   const l=language==='en'
+     ?{create:'New decision',title:'Title',add:'Add comparison row',option:'Option',criterion:'Criterion',value:'Value',url:'Source URL',save:'Save',row:'Row',remove:'Remove comparison row',edit:'Edit',review:'I checked'}
+     :{create:'Новое решение',title:'Заголовок',add:'Добавить строку сравнения',option:'Вариант',criterion:'Критерий',value:'Значение',url:'URL источника',save:'Сохранить',row:'Строка',remove:'Удалить строку сравнения',edit:'Редактировать',review:'Я проверил'};
+   const field=(p,label)=>form(p).getByLabel(label,{exact:true});
+   const review=(p,i)=>form(p).getByRole('checkbox',{name:new RegExp('^'+l.row+' '+i+': '+l.review)});
+   const fillRow=async(p,i)=>{for(const key of ['option','criterion','value'])await field(p,l[key]+' '+i).fill(key+' '+i);};
+   await run('decision deep links require independent exact-address review '+language,async p=>{
+     await button(p,l.create).click();await field(p,l.title).fill('Compare sources');
+     await fillRow(p,1);await button(p,l.add).click();await fillRow(p,2);
+     await field(p,l.url+' 1').fill('https://example.invalid/a?ref=one');
+     await field(p,l.url+' 2').fill('https://example.invalid/b#details');
+     await button(p,l.save).click();assert.deepEqual(await calls(p),[],'unchecked deep links are not persisted');
+     assert(await review(p,1).evaluate(n=>n===document.activeElement));
+     await review(p,1).check();await button(p,l.save).click();assert.deepEqual(await calls(p),[],'one review cannot authorize both rows');
+     assert(await review(p,2).evaluate(n=>n===document.activeElement));
+     await review(p,2).check();await field(p,l.url+' 1').fill('https://example.invalid/a?ref=two');
+     assert(!(await review(p,1).isChecked()));assert(await review(p,2).isChecked());
+     await button(p,l.save).click();assert.deepEqual(await calls(p),[],'an edited address needs fresh review');
+     await review(p,1).check();await button(p,l.save).click();const all=await calls(p);
+     assert.equal(all.length,1);assert.equal(all[0].action,'work_items_mutate');
+     assert.deepEqual(all[0].payload.mutation.data.rows.map(r=>r.source_url),['https://example.invalid/a?ref=two','https://example.invalid/b#details']);
+   },language);
+   await run('decision review stays with its row on edit, removal and renumbering '+language,async p=>{
+     const source='https://example.invalid/source?ref=existing';
+     const item={...entries[2],data:{...entries[2].data,rows:[{...entries[2].data.rows[0],source_url:source}]}};
+     await update(p,{items:[item]});await record(p,3).getByRole('button',{name:l.edit,exact:true}).click();
+     await field(p,l.value+' 1').fill('13 kg');assert.equal(await form(p).getByRole('checkbox').count(),0);
+     await button(p,l.save).click();const prior=await last(p);assert.equal(prior.payload.mutation.data.rows[0].source_url,source);
+     await ack(p,{request:prior.payload.request,ok:true});await update(p,{items:[{...item,revision:2,data:prior.payload.mutation.data}]});
+     await record(p,3).getByRole('button',{name:l.edit,exact:true}).click();
+     await button(p,l.add).click();await fillRow(p,2);await field(p,l.url+' 2').fill(source);
+     await button(p,l.save).click();assert.equal((await calls(p)).length,1,'new row cannot inherit unchanged row approval');
+     await button(p,l.remove+' 1').click();assert(!(await review(p,1).isChecked()));await button(p,l.save).click();
+     assert.equal((await calls(p)).length,1,'renumbering does not grant consent');
+     await review(p,1).check();await button(p,l.save).click();const all=await calls(p);
+     assert.equal(all.length,2);assert(all.every(x=>x.action==='work_items_mutate'));
+     assert.equal(all[1].payload.mutation.revision,2);
+     assert.deepEqual(all[1].payload.mutation.data.rows,[{option:'option 2',criterion:'criterion 2',value:'value 2',source_url:source}]);
+   },language);
+ }
  // A saved article outside the current plan must remain manageable from
  // Reading Queue itself; changing the budget is only a view, not a mutation.
  for(const language of ['en','ru'])await run('reading queue retains skipped records, actions and focus '+language,async p=>{

@@ -15,12 +15,14 @@ const script = "document.querySelector('#stale').addEventListener('contextmenu',
 async function serve(nonce) {
   assert.match(nonce, /^[a-f0-9]{32}$/);
   const hits = [];
+  // Retain only the fact of a refusal, never an unknown URI, host or method.
+  let rejected = false;
   const server = http.createServer((req, res) => {
     const prefix = '/' + nonce + '/';
     const route = req.url.startsWith(prefix) ? req.url.slice(prefix.length) : '';
     if (req.method !== 'GET' || req.headers.host !== '127.0.0.1:' + server.address().port ||
-        ![...expected,...forbidden,'frame','change.js'].includes(route)) { res.writeHead(404).end(); return; }
-    if (hits.length >= 128) { res.writeHead(429).end(); return; }
+        ![...expected,...forbidden,'frame','change.js'].includes(route)) { rejected = true; res.writeHead(404).end(); return; }
+    if (hits.length >= 128) { rejected = true; res.writeHead(429).end(); return; }
     hits.push(route);
     const html = '<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><title>' + (names[route] || 'L22 fixture') + '</title>';
     const body = route === 'source' ? entry : route === 'replacement' ? source :
@@ -32,10 +34,11 @@ async function serve(nonce) {
   });
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const base = 'http://127.0.0.1:' + server.address().port + '/' + nonce + '/';
-  return {base,hits, async close(){ const end = new Promise(resolve=>server.close(resolve)); server.closeAllConnections(); await end; }};
+  return {base,hits, get rejected(){return rejected;}, async close(){ const end = new Promise(resolve=>server.close(resolve)); server.closeAllConnections(); await end; }};
 }
 
-function checkLoads(hits, wanted = expected) {
+function checkLoads({hits,rejected}, wanted = expected) {
+  assert.equal(rejected,false,'Fixture rejected an unexpected request');
   // Reject every extra primary request, not just a missing one. The iframe
   // and external script belong to this same transient loopback origin.
   assert.deepEqual(hits.filter(x=>x!=='change.js' && x!=='frame'), wanted, 'Missing, repeated, reordered or unexpected primary document');

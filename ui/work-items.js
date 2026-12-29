@@ -291,6 +291,20 @@
       if(opts.step!==undefined)n.step=String(opts.step);if(opts.value!=null)n.value=String(opts.value);
       f.append(n);return {f,n};
     }
+    // Review is local to one input and its exact current address. A saved
+    // unchanged address needs no new consent; another row never inherits it.
+    function addressReview(input,initialValue){
+      const label=el('label','wi-check'),check=el('input');check.type='checkbox';label.append(check,el('span','',t.reviewLink));
+      let reviewed=null;
+      const needsReview=()=>input.value!==(initialValue||'')&&/[?#]/.test(input.value);
+      const reset=()=>{reviewed=null;check.checked=false;label.hidden=!needsReview();};
+      input.addEventListener('input',reset);check.addEventListener('change',()=>{reviewed=check.checked?input.value:null;});
+      const validate=()=>{
+        if(!needsReview()||(check.checked&&reviewed===input.value))return true;
+        reset();check.focus();return false;
+      };
+      reset();return {label,check,reset,validate};
+    }
     function closeDraft(){
       const from=draft?.from,id=draft?.id;
       draft=null;editHost.replaceChildren();render(true);
@@ -312,18 +326,10 @@
       if(kind==='deferred'||kind==='reading'){
         url=input(t.url,{type:'url',required:true,maxLength:8192,value:data.url});
         const warning=el('p','wi-muted',t.shortenedHint),preview=el('p','wi-url');
-        const review=el('label','wi-check'),check=el('input');check.type='checkbox';review.append(check,el('span','',t.reviewLink));
-        let reviewed=null;
-        const needsReview=()=>url.n.value!==data.url&&/[?#]/.test(url.n.value);
-        const resetReview=()=>{reviewed=null;check.checked=false;review.hidden=!needsReview();};
-        url.n.addEventListener('input',resetReview);check.addEventListener('change',()=>{reviewed=check.checked?url.n.value:null;});
-        reviewAddress=()=>{
-          if(!needsReview()||(check.checked&&reviewed===url.n.value))return true;
-          resetReview();check.focus();return false;
-        };
+        const review=addressReview(url.n,data.url);reviewAddress=review.validate;
         const usePage=btn(t.current,()=>{
           if(!safe()||pending||!pageAvailable())return;
-          url.n.value=state.active_url;resetReview();
+          url.n.value=state.active_url;review.reset();
           if(!title.n.value.trim()&&textOK(state.active_title,512))title.n.value=state.active_title;
         });
         draft.refreshPage=()=>{
@@ -332,7 +338,7 @@
           preview.textContent=available?state.active_url:'';
           usePage.textContent=shortened?t.shortened:t.current;usePage.disabled=!!pending||!available;
         };
-        resetReview();fieldset.append(url.f,review,warning,preview,usePage);
+        fieldset.append(url.f,review.label,warning,preview,usePage);
         if(kind==='deferred'){
           context=input(t.context,{maxLength:2048,value:data.context});
           initialDue=localInput(data.due_at);
@@ -350,6 +356,7 @@
           draftRows.forEach((r,i)=>{
             for(const [label,base] of r.labels)label.textContent=base+' '+(i+1);
             if(r.check)r.check.setAttribute('aria-label',t.step+' '+(i+1)+' '+t.checked);
+            if(r.review)r.review.check.setAttribute('aria-label',(lang==='ru'?'Строка ':'Row ')+(i+1)+': '+t.reviewLink);
             r.remove.setAttribute('aria-label',(isTask?t.removeStep:t.removeRow)+' '+(i+1));
           });add.disabled=draftRows.length>=maximum;
         };
@@ -367,6 +374,7 @@
             r.criterion=make(t.criterion,{required:true,maxLength:256,value:row?.criterion});
             r.value=make(t.value,{required:true,maxLength:1024,value:row?.value});
             r.source=make(t.sourceUrl,{type:'url',maxLength:8192,value:row?.source_url});
+            r.review=addressReview(r.source,row?.source_url);wrap.append(r.review.label);
           }
           r.remove=btn(isTask?t.removeStep:t.removeRow,()=>{
             const i=draftRows.indexOf(r);draftRows.splice(i,1);wrap.remove();renumber();add.focus();
@@ -389,6 +397,7 @@
           value.rows=draftRows.map(r=>({option:r.option.value,criterion:r.criterion.value,value:r.value.value,source_url:r.source.value||null}));
           if(!value.rows.length||!value.rows.every(x=>textOK(x.option,256)&&textOK(x.criterion,256)&&textOK(x.value,1024))){status.textContent=t.invalidFields;return;}
           if(value.rows.some(x=>x.source_url!==null&&!urlOK(x.source_url))){status.textContent=t.invalidUrl;return;}
+          if(!draftRows.every(r=>r.review.validate()))return;
         }else{
           value.url=url.n.value;
           if(!urlOK(value.url)){status.textContent=t.invalidUrl;return;}

@@ -24,6 +24,17 @@ class Contract(unittest.TestCase):
         d.result(json.dumps(rec),'foreign')
         for patch in [{'rejected_raw':0},{'foreign_window_wheels':0},{'raw':0},{'extra':False}]:
             with self.assertRaises(ValueError):d.result(json.dumps(rec|patch),'foreign')
+    def test_isolated_wheel_and_motion_without_tao_raw_is_distinct_and_never_passes(self):
+        # Actual hosted #24 left receipt; no device/driver cause can be inferred.
+        left={'result':'left','raw':0,'rejected_raw':0,'foreign_window_wheels':0,
+              'trusted':[1,0],'rejected_page':[0,0],'scroll_y':[100,0]}
+        for name,rec in [('left',left),('right',left|{'result':'right','trusted':[1,1],'scroll_y':[100,100]})]:
+            with self.subTest(stage=name):
+                with self.assertRaisesRegex(ValueError,rf'^{name}: isolated page counters match; no Tao raw wheel observed$'):
+                    d.result(json.dumps(rec),name)
+                for patch in [{'raw':1,'rejected_raw':1},{'scroll_y':[0,0]},{'trusted':[0,0]},{'raw':0,'rejected_raw':1},{'rejected_page':[1,0]}]:
+                    with self.assertRaisesRegex(ValueError,'native/raw and page proof missing'):
+                        d.result(json.dumps(rec|patch),name)
     def test_timeout_and_eof_are_categorical(self):
         proc=Mock();proc.poll.return_value=None
         lines=queue.Queue()
