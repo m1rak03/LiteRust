@@ -568,38 +568,65 @@ pub struct SaveAuthorization<'a> {
     until: Instant,
     last: Instant,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveProbeDenial {
+    Revoked,
+    OwnerChanged,
+    ClockRegressed,
+    Expired,
+}
 impl<'a> SaveAuthorization<'a> {
     pub fn with_probe<R>(
+        self,
+        observe: impl FnMut() -> (Option<NativeSnapshot>, Instant),
+        action: impl FnOnce(&mut dyn FnMut() -> Option<Owner<'a>>) -> R,
+    ) -> R {
+        self.with_probe_report(observe, action).0
+    }
+
+    /// Same one-shot guard, plus the first categorical denial. No additional
+    /// observations, retries, timestamps, owner data or authorization budget.
+    pub fn with_probe_report<R>(
         mut self,
         mut observe: impl FnMut() -> (Option<NativeSnapshot>, Instant),
         action: impl FnOnce(&mut dyn FnMut() -> Option<Owner<'a>>) -> R,
-    ) -> R {
-        let mut denied = false;
+    ) -> (R, Option<SaveProbeDenial>) {
+        let mut denied = None;
         let mut current = || {
-            if denied || self.revoker.revoked() {
-                denied = true;
+            if denied.is_some() {
+                return None;
+            }
+            if self.revoker.revoked() {
+                denied = Some(SaveProbeDenial::Revoked);
                 return None;
             }
             let (n, now) = observe();
-            if self.revoker.revoked()
-                || n.as_ref() != Some(&self.native)
-                || !self.native.eligible()
-                || now < self.last
-            {
+            let invalid = if self.revoker.revoked() {
+                Some(SaveProbeDenial::Revoked)
+            } else if n.as_ref() != Some(&self.native) || !self.native.eligible() {
+                Some(SaveProbeDenial::OwnerChanged)
+            } else if now < self.last {
+                Some(SaveProbeDenial::ClockRegressed)
+            } else {
+                None
+            };
+            if invalid.is_some() {
                 self.revoker.revoke();
-                denied = true;
+                denied = invalid;
                 return None;
             }
             if now > self.until {
-                denied = true;
+                denied = Some(SaveProbeDenial::Expired);
                 return None;
             }
             self.last = now;
             Some(self.owner)
         };
-        action(&mut current)
+        let result = action(&mut current);
+        (result, denied)
     }
 }
+
 fn parse(raw: &str, max: usize) -> Option<Value> {
     if raw.len() > max {
         return None;

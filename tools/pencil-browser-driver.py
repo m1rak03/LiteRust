@@ -35,7 +35,10 @@ DRAW_CAUSES=frozenset(("awaiting host-unavailable host-busy host-changed host-in
                        "storage-unavailable retired surface-geometry surface-viewport-changed surface-lease "
                        "surface-toolbar-owner surface-focus surface-window-class surface-existing-child "
                        "surface-create surface-marker surface-native-association surface-layered-attributes surface-show "
-                       "surface-owner-recheck").split())
+                       "surface-owner-recheck save-slot-missing save-draft-missing save-indeterminate "
+                       "save-probe-revoked save-probe-owner-changed save-probe-clock-regressed save-probe-expired "
+                       "save-slot-unavailable save-slot-changed save-model-unavailable save-model-changed "
+                       "save-model-invalid save-model-limit save-model-not-found").split())
 
 FAILURE_PHASES=frozenset(("startup baseline toggle begin-toolbar draw undo-toolbar undo done-toolbar "
                           "review save-toolbar dismiss-toolbar discard-toolbar reload-toolbar revoked finished unknown-phase").split())

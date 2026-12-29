@@ -509,3 +509,71 @@ fn fixture_reports_exact_begin_step_not_a_permission_or_a_poll() {
     assert!(h.poll(Some(&n), t).unwrap().is_some());
     assert_eq!(h.fixture_begin_stage(), None);
 }
+
+#[test]
+fn save_probe_reports_first_denial_without_reobserving_or_relaxing_deadline() {
+    use literust_browser::pencil_host::SaveProbeDenial as D;
+    let n = native();
+    let t = Instant::now();
+    for (case, expected, count_expected, rev_expected) in [
+        (0, None, 3, false),
+        (1, Some(D::Revoked), 0, true),
+        (2, Some(D::Revoked), 2, true),
+        (3, Some(D::OwnerChanged), 2, true),
+        (4, Some(D::OwnerChanged), 2, true),
+        (5, Some(D::ClockRegressed), 2, true),
+        (6, Some(D::Expired), 2, false),
+        (7, None, 3, false),
+    ] {
+        let mut h = Host::default();
+        ready(&mut h, &n, t);
+        save_ready(&mut h, &n, t);
+        let rev = h.revoker().unwrap();
+        let auth = h.take_save_authorization(Some(&n), t).unwrap();
+        if case == 1 {
+            rev.revoke();
+        }
+        let mut observed = 0;
+        let (accepted, refusal) = auth.with_probe_report(
+            || {
+                observed += 1;
+                let mut snapshot = Some(n.clone());
+                let mut time = t + Duration::from_millis(10);
+                if observed == 2 {
+                    match case {
+                        2 => {
+                            rev.revoke();
+                        }
+                        3 => snapshot = None,
+                        4 => snapshot.as_mut().unwrap().navigation += 1,
+                        5 => time = t,
+                        6 => time = t + Duration::from_millis(51),
+                        7 => time = t + Duration::from_millis(50),
+                        _ => (),
+                    }
+                } else if case == 7 && observed == 3 {
+                    time = t + Duration::from_millis(50);
+                }
+                (snapshot, time)
+            },
+            |current| {
+                [
+                    current().is_some(),
+                    current().is_some(),
+                    current().is_some(),
+                ]
+            },
+        );
+        assert_eq!(refusal, expected, "case {case}");
+        assert_eq!(observed, count_expected, "case {case}");
+        assert_eq!(rev.revoked(), rev_expected, "case {case}");
+        let accepted_expected = if case == 0 || case == 7 {
+            [true, true, true]
+        } else if case == 1 {
+            [false, false, false]
+        } else {
+            [true, false, false]
+        };
+        assert_eq!(accepted, accepted_expected, "case {case}");
+    }
+}

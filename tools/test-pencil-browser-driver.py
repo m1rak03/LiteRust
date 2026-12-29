@@ -308,6 +308,22 @@ class Transport(unittest.TestCase):
                     driver.Reports(root,Live()).step(r'PENCIL_DRAW (\d+)',.1)
                 self.assertNotIn('secret',str(err.exception))
                 self.assertNotIn('private.invalid',str(err.exception))
+    def test_save_storage_and_probe_trace_only_refines_a_failed_owned_fixture(self):
+        labels=('save-slot-missing','save-draft-missing','save-indeterminate',
+                'save-probe-revoked','save-probe-owner-changed','save-probe-clock-regressed',
+                'save-probe-expired','save-slot-unavailable','save-slot-changed',
+                'save-model-unavailable','save-model-changed','save-model-invalid',
+                'save-model-limit','save-model-not-found')
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            for label in labels:
+                with self.subTest(label=label):
+                    log.write_text('pencil-draw-wait: draw-child-ready draw-'+label+'\n'
+                                   'pencil-fail: finished final-ack-count-three\n')
+                    with self.assertRaisesRegex(RuntimeError,'cause=final-ack-count-three') as err:
+                        driver.Reports(root,Live()).step(r'PASS pencil',1)
+                    self.assertIn('readiness=draw-child-ready/draw-'+label,str(err.exception))
+
     def test_draw_trace_covers_native_stages_and_cannot_authorize_input(self):
         base=Path(__file__).resolve().parents[1]
         sources=['src/navigation_workflow_test/pencil.rs','src/pencil_adapter.rs','src/pencil_host.rs','src/pencil_surface.rs']

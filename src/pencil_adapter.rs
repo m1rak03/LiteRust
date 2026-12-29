@@ -4,7 +4,7 @@
 //! No public debug port, global hook/capture, page DOM mutation or implicit open.
 use crate::{
     pencil_adapter_state::{Ack, Action, Command, Completion, Model, State, WindowGate},
-    pencil_drawing::{Color, Width},
+    pencil_drawing::{self as drawing, Color, Width},
     pencil_host::{self as host, Call, Host, NativeSnapshot, Progress, Ticket},
     pencil_profile::{self as storage, PencilSlot, ProfileDraft},
     pencil_surface::{self as native, Notice, Placement, Surface},
@@ -977,7 +977,12 @@ impl Adapter {
                         if self.state.pending() != Some(Action::Save) || self.surface.is_some() {
                             return Err(Error::State);
                         }
-                        let slot = slot.ok_or(Error::Storage)?;
+                        let slot = slot.ok_or_else(|| {
+                            if let Some(f) = &self.fixture {
+                                f.failed("draw-save-slot-missing");
+                            }
+                            Error::Storage
+                        })?;
                         if self.fixture.as_ref().is_some_and(|p| !p.matches_slot(slot)) {
                             return Err(Error::Disabled);
                         }
@@ -987,7 +992,12 @@ impl Adapter {
                             .host
                             .take_save_authorization(initial.as_ref(), Instant::now())
                             .ok_or(Error::Owner)?;
-                        let draft = self.draft.as_mut().ok_or(Error::Storage)?;
+                        let draft = self.draft.as_mut().ok_or_else(|| {
+                            if let Some(f) = &self.fixture {
+                                f.failed("draw-save-draft-missing");
+                            }
+                            Error::Storage
+                        })?;
                         let gate = &self.gate;
                         let ui_epoch = self.availability_epoch;
                         // Guard invokes an independently fresh Browser snapshot
@@ -995,7 +1005,7 @@ impl Adapter {
                         // CAS/rename, and after OS replacement. Never a copied
                         // Owner or queued retry. Product remains false until
                         // original-world cleanup and compositor race proved.
-                        let outcome = authorization.with_probe(
+                        let (outcome, denial) = authorization.with_probe_report(
                             || {
                                 let native = observe().filter(|n| {
                                     gate.current(ui_epoch) && live.check_snapshot(n).is_some()
@@ -1004,6 +1014,45 @@ impl Adapter {
                             },
                             |current| slot.save(draft, current),
                         );
+                        // This is evidence only. A denied probe never makes a
+                        // failed transaction determinate or grants a new Save.
+                        if let (Err(error), Some(f)) = (&outcome, &self.fixture) {
+                            use host::SaveProbeDenial as D;
+                            let category = match (error, denial) {
+                                (storage::Error::Storage(_), _) => None,
+                                (storage::Error::Indeterminate, _) => {
+                                    Some("draw-save-indeterminate")
+                                }
+                                (_, Some(D::Revoked)) => Some("draw-save-probe-revoked"),
+                                (_, Some(D::OwnerChanged)) => Some("draw-save-probe-owner-changed"),
+                                (_, Some(D::ClockRegressed)) => {
+                                    Some("draw-save-probe-clock-regressed")
+                                }
+                                (_, Some(D::Expired)) => Some("draw-save-probe-expired"),
+                                (storage::Error::Unavailable, None) => {
+                                    Some("draw-save-slot-unavailable")
+                                }
+                                (storage::Error::Changed, None) => Some("draw-save-slot-changed"),
+                                (storage::Error::Model(drawing::Error::Unavailable), None) => {
+                                    Some("draw-save-model-unavailable")
+                                }
+                                (storage::Error::Model(drawing::Error::Changed), None) => {
+                                    Some("draw-save-model-changed")
+                                }
+                                (storage::Error::Model(drawing::Error::Invalid), None) => {
+                                    Some("draw-save-model-invalid")
+                                }
+                                (storage::Error::Model(drawing::Error::Limit), None) => {
+                                    Some("draw-save-model-limit")
+                                }
+                                (storage::Error::Model(drawing::Error::NotFound), None) => {
+                                    Some("draw-save-model-not-found")
+                                }
+                            };
+                            if let Some(category) = category {
+                                f.failed(category);
+                            }
+                        }
                         match outcome {
                             Ok(_) => {
                                 if self.revoker.as_ref().is_none_or(Revoker::revoked) {
@@ -1017,9 +1066,11 @@ impl Adapter {
                                 self.teardown();
                                 Ok(out)
                             }
-                            // Storage can report ordinary I/O errors only if
-                            // prior bytes were proved unchanged. No "not
-                            // applied" receipt for possible replacement.
+                            // A returned Storage error does not establish that
+                            // the prior bytes were verified (e.g. a read or lock
+                            // failure before comparison). Preserve the existing
+                            // refusal path; possible replacement is separately
+                            // represented by Indeterminate.
                             Err(storage::Error::Indeterminate) => Err(Error::UncertainSave),
                             Err(storage::Error::Storage(_)) => {
                                 self.live(live)?;
