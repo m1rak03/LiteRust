@@ -1,6 +1,7 @@
 name: LiteRust Windows Build
 on:
   push:
+    branches-ignore: ['diagnostic/host-input-build-c98']
   pull_request:
   workflow_dispatch:
 permissions:

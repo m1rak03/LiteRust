@@ -1,0 +1,71 @@
+# ISOLATED DIAGNOSTIC BRANCH ONLY. Never merge this branch-local package into main.
+# This workflow never launches a Win32 fixture, installs a Runtime, or emits a release.
+name: "#24 Host Input standalone BUILD ONLY (not runtime evidence)"
+on:
+  push:
+    branches: ['diagnostic/host-input-build-c98']
+permissions:
+  contents: read
+concurrency:
+  group: host-input-build-only-c98
+  cancel-in-progress: false
+jobs:
+  build-only:
+    if: github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/diagnostic/host-input-build-c98' && github.event_name == 'push' && github.event.deleted == false
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      LITERUST_BUILD_MODE: build-only
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+      - name: Admit exact C98-based standalone branch only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fix checkout line endings' }
+          git checkout-index --force --all
+          if ($LASTEXITCODE -ne 0) { throw 'Could not materialize exact checked-out bytes' }
+          $target = Join-Path $env:RUNNER_TEMP "literust-host-input-target-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $target) { throw 'Unexpected reused target directory' }
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          $env:CARGO_TARGET_DIR = $target
+          python -B tools/test-host-input-build-only.py
+          if ($LASTEXITCODE -ne 0) { throw 'Build admission oracle failed' }
+          python -B tools/host-input-build-only.py preflight
+          if ($LASTEXITCODE -ne 0) { throw 'Unreviewed branch contents or missing isolated trigger guards' }
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          targets: x86_64-pc-windows-msvc
+      - name: Compile only the standalone example and compile its test harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $info = rustc -Vv | Out-String
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch '(?m)^release: 1\.101\.0\s*$' -or $info -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Wrong locked native toolchain' }
+          $info
+          cargo test --locked --target x86_64-pc-windows-msvc --example heading_wheel_host_input --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone diagnostic test harness did not compile' }
+          cargo build --locked --release --target x86_64-pc-windows-msvc --example heading_wheel_host_input
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone diagnostic example did not compile' }
+      - name: Package verified standalone binary and pinned loader, not a Runtime
+        shell: pwsh
+        run: |
+          python -B tools/host-input-build-only.py package
+          if ($LASTEXITCODE -ne 0) { throw 'Build-only artifact failed admission' }
+          "Standalone BUILD ONLY. Native wheel / Runtime / hardware proof NOT RUN. No product admission." >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-input-build-only-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/literust-host-input-kit-${{ github.run_id }}-${{ github.run_attempt }}/
+          retention-days: 1
+          if-no-files-found: error

@@ -1,6 +1,7 @@
 name: Verify graceful shutdown of previous release
 on:
   push:
+    branches-ignore: ['diagnostic/host-input-build-c98']
     paths:
       - tools/installer-close.rs
       - tools/test-installer-close.rs
