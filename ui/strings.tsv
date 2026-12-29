@@ -1056,3 +1056,7 @@ CPU: измерено процессов	CPU: measured processes
 Другие проверки	Other tests
 Запуск браузера, переключение настоящих вкладок, загрузка страниц и сравнение настроек требуют изолированного Windows-теста. Здесь они пока недоступны.	Browser startup, switching real tabs, page loads and configuration comparisons require an isolated Windows benchmark. They are not available here yet.
 Остановить замер	Stop measurement
+Опоздание таймеров панели	Panel timer lateness
+24 коротких таймера, по одному за раз, в течение не более 5 секунд. Ожидание 50 мс не входит в результат: измеряем только опоздание задачи таймера в этой панели. Median (медиана) и p95 (95-й процентиль) зависят от планировщика и нагрузки; это не задержка ввода и не FPS сайтов.	24 short timers, one at a time, within up to 5 seconds. The 50 ms wait is excluded: only lateness of the callback in this panel is measured. Median and p95 depend on scheduling and load; this is not input latency or page FPS.
+Измерить опоздание таймеров	Measure timer lateness
+Остановить замер таймеров	Stop timer measurement

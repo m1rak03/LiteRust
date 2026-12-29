@@ -765,6 +765,8 @@ body.split-active{--page-start:172px}
 </dl><p>Рабочий набор включает общие физические страницы: сумма может считать их повторно. Прочерк означает «нет данных», а не ноль.</p>
 <button id="lab-baseline" disabled>Сравнить со следующим замером</button><p id="lab-comparison">—</p>
 <h3>Отклик панели</h3><p>24 интервала отрисовки только этой панели. Не тест скорости запуска браузера или загрузки сайтов.</p><button id="lab-frames">Проверить кадры панели</button><p id="lab-frame-result">—</p>
+<h3 id="lab-loop-title">Опоздание таймеров панели</h3><p id="lab-loop-explain">24 коротких таймера, по одному за раз, в течение не более 5 секунд. Ожидание 50 мс не входит в результат: измеряем только опоздание задачи таймера в этой панели. Median (медиана) и p95 (95-й процентиль) зависят от планировщика и нагрузки; это не задержка ввода и не FPS сайтов.</p>
+<div role="group" aria-labelledby="lab-loop-title"><button id="lab-loop-start" aria-describedby="lab-loop-explain">Измерить опоздание таймеров</button> <button id="lab-loop-stop" disabled>Остановить замер таймеров</button></div><p id="lab-loop-status" role="status"></p><p id="lab-loop-result" aria-live="polite">—</p>
 <h3>История наблюдений</h3><ol id="lab-history"></ol><details><summary>Другие проверки</summary><p>Запуск браузера, переключение настоящих вкладок, загрузка страниц и сравнение настроек требуют изолированного Windows-теста. Здесь они пока недоступны.</p></details>
 </div></section>
 <section id="office" class="hub-panel" hidden aria-labelledby="office-title">

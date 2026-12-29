@@ -73,7 +73,13 @@ fn render_localized(
         })
         .collect();
     let template = START_PAGE.replace("/* HOME_SCRIPT */", include_str!("../ui/home-editor.js"));
-    let template = crate::i18n::template(&template, language);
+    // The Russian localization is byte-for-byte the input. Keep the owned
+    // assembled template instead of cloning it for every new Home document.
+    let template = if language == crate::storage::Language::Ru {
+        template
+    } else {
+        crate::i18n::template(&template, language)
+    };
     let background = presentation
         .background
         .map(|source| {

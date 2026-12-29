@@ -19,34 +19,49 @@
   const clear = () => names.forEach(k => by(k).textContent = na);
   let scope = null, next = 0, pending = null, run = null, last = null, baseline = null, initiator = null;
   let wake = 0, deadline = 0, frame = 0, frameTimeout = 0;
+  // The timer probe has its own single bounded run; it never sends native IPC.
+  let loopTask = null;
+  const LOOP_INTERVAL = 50, LOOP_COUNT = 24, LOOP_MAX = 5000;
+  function stopLoop(){
+    if(loopTask){
+      clearTimeout(loopTask.timer);clearTimeout(loopTask.deadline);loopTask=null;
+      by('loop-status').textContent=pick('Остановлено.','Stopped.');
+    }
+    by('loop-start').disabled=false;
+    // Keep local Stop enabled until stop() restores still-owned focus.
+  }
   const scoped = value => value && !value.private_mode && value.url === 'literust://performance-lab'
     && value.service_panel === 'performance-lab' && value.tabs?.[value.active]
     ? JSON.stringify([value.current_profile ?? '',value.current_workspace ?? 0,value.tabs[value.active].id]) : null;
   const stop = (restoreFocus=false) => {
     const owner=scope;
+    const active=document.activeElement;
+    const focusedStop=active===by('stop') || (loopTask && active===by('loop-stop')) ? active : null;
     const canRestore=()=>owner && scope===owner && scope===scoped(state) &&
       panelName==='performance-lab' && !document.hidden && document.hasFocus() &&
-      !by('content').closest('[hidden],[inert]') && document.activeElement===by('stop');
+      !by('content').closest('[hidden],[inert]') && focusedStop && document.activeElement===focusedStop;
     const target=restoreFocus && canRestore()?initiator:null;
+    stopLoop();
     clearTimeout(wake); clearTimeout(deadline); cancelAnimationFrame(frame); clearTimeout(frameTimeout);
     frame = 0; pending = null; run = null; initiator=null;
     by('refresh').disabled = by('start').disabled = by('frames').disabled = false;
     // Move only the still-owned keyboard focus, before disabling Stop.
     if(target && canRestore())target.focus({preventScroll:true});
-    by('stop').disabled = true;
+    by('stop').disabled = by('loop-stop').disabled = true;
   };
   const reset = () => {
     stop(); clear(); baseline = last = null; by('history').replaceChildren(); by('comparison').textContent = na;
     by('environment').textContent = na; by('status').textContent = ''; by('baseline').disabled = true;
-    by('frame-result').textContent=na;
+    by('frame-result').textContent=na;by('loop-result').textContent=na;by('loop-status').textContent='';
   };
   window.performanceLabScope = value => { const k = scoped(value); if(k !== scope){ scope = k; reset(); } };
   function request(){
-    if(!scope || pending || document.hidden || !by('content').isConnected) return;
+    if(!scope || pending || frame || loopTask || document.hidden || !by('content').isConnected) return;
     const [,workspace,tab] = JSON.parse(scope);
     if(!run || run.done===0)initiator=run?by('start'):by('refresh');
     const request = ++next;
     pending = {request,workspace,tab}; by('refresh').disabled = by('start').disabled = by('frames').disabled = true; by('stop').disabled = false;
+    by('loop-start').disabled=true;
     by('status').textContent = pick('Идёт измерение…','Measuring…');
     deadline = setTimeout(() => { stop(by('stop').matches(':focus-visible')); clear(); last=null; by('baseline').disabled=true; by('comparison').textContent=na;
       by('status').textContent=pick('Нет свежего ответа. Повторите замер.','No fresh response. Measure again.'); }, 3500);
@@ -104,13 +119,14 @@
     if(run && ++run.done<5){by('status').textContent=pick('Серия: ','Series: ')+run.done+'/5';wake=setTimeout(request,1000);}
     else finish(pick('Измерение завершено.','Measurement complete.'));
   };
-  by('refresh').onclick=request;by('start').onclick=()=>{if(!scope || pending || run)return;run={done:0};request();};
+  by('refresh').onclick=request;by('start').onclick=()=>{if(!scope || pending || run || frame || loopTask || document.hidden)return;run={done:0};request();};
   by('baseline').onclick=()=>{if(last?.complete){baseline=last;compare();}};
   by('stop').onclick=e=>finish(pick('Остановлено.','Stopped.'),e.detail===0);
   by('frames').onclick=()=>{
-    if(!scope || run || pending || frame || document.hidden)return;
+    if(!scope || run || pending || frame || loopTask || document.hidden)return;
     initiator=by('frames');
     by('refresh').disabled=by('start').disabled=by('frames').disabled=true;by('stop').disabled=false;by('frame-result').textContent=na;
+    by('loop-start').disabled=true;
     by('status').textContent=pick('Наблюдение за кадрами этой панели…','Observing frames on this panel…');
     let prev=null;const d=[];
     const tick=t=>{if(!scope||document.hidden){finish(pick('Остановлено.','Stopped.'));return;}
@@ -122,6 +138,50 @@
     };
     frame=requestAnimationFrame(tick);frameTimeout=setTimeout(()=>finish(pick('Недостаточно видимых кадров.','Not enough visible frames.')),3000);
   };
+  const loopVisible = () => Boolean(scope) && scope===scoped(state) &&
+    panelName==='performance-lab' && !document.hidden && document.hasFocus() &&
+    by('content').isConnected && !by('content').closest('[hidden],[inert]');
+  function finishLoop(text,restoreFocus=by('loop-stop').matches(':focus-visible')||by('stop').matches(':focus-visible')){
+    stop(restoreFocus);by('loop-status').textContent=text;
+  }
+  by('loop-start').onclick=event=>{
+    if(!loopVisible() || pending || run || frame || loopTask)return;
+    const task={owner:scope,start:performance.now(),values:[],timer:0,deadline:0};
+    if(!Number.isFinite(task.start))return;
+    loopTask=task;initiator=by('loop-start');
+    const keyboard=event.detail===0 && document.activeElement===by('loop-start');
+    by('loop-result').textContent=na;
+    by('loop-status').textContent=pick('Замер опоздания таймеров…','Measuring timer lateness…');
+    by('refresh').disabled=by('start').disabled=by('frames').disabled=by('loop-start').disabled=true;
+    by('stop').disabled=by('loop-stop').disabled=false;
+    if(keyboard)by('loop-stop').focus({preventScroll:true});
+    const current=()=>loopTask===task && scope===task.owner;
+    const unavailable=()=>finishLoop(pick('Недостаточно замеров таймеров.','Not enough timer samples.'));
+    const schedule=()=>{
+      if(!current())return;
+      if(!loopVisible()){finishLoop(pick('Остановлено.','Stopped.'));return;}
+      const armedAt=performance.now();
+      if(!Number.isFinite(armedAt) || armedAt<task.start || armedAt-task.start>=LOOP_MAX){unavailable();return;}
+      const due=armedAt+LOOP_INTERVAL;
+      task.timer=setTimeout(()=>{
+        if(!current())return;
+        if(!loopVisible()){finishLoop(pick('Остановлено.','Stopped.'));return;}
+        const now=performance.now();
+        if(!Number.isFinite(now) || now<armedAt || now-task.start>=LOOP_MAX){unavailable();return;}
+        // Only lateness relative to the requested deadline; waiting for the
+        // timer is not measured as work. Never catch up by queuing a burst.
+        task.values.push(Math.max(0,now-due));
+        if(task.values.length<LOOP_COUNT){schedule();return;}
+        const d=task.values.sort((a,b)=>a-b);
+        const median=(d[11]+d[12])/2,p95=d[Math.ceil(.95*LOOP_COUNT)-1];
+        by('loop-result').textContent='median '+num.format(median)+' ms · p95 '+num.format(p95)+' ms · n='+LOOP_COUNT;
+        finishLoop(pick('Замер таймеров завершён.','Timer measurement complete.'));
+      },LOOP_INTERVAL);
+    };
+    task.deadline=setTimeout(()=>{if(current())unavailable();},LOOP_MAX);
+    schedule();
+  };
+  by('loop-stop').onclick=e=>{if(loopTask)finishLoop(pick('Остановлено.','Stopped.'),e.detail===0);};
   const leave=()=>{if(scope){stop();by('status').textContent=pick('Остановлено.','Stopped.');}};
   document.addEventListener('visibilitychange',()=>{if(document.hidden)leave();});window.addEventListener('blur',leave);window.addEventListener('pagehide',leave);
   document.getElementById('open-performance-lab').onclick=()=>send('show_performance_lab');

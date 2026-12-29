@@ -11,6 +11,7 @@ on:
       - 'src/navigation_workflow_test.rs'
       - 'tests/performance_lab_*.rs'
       - 'tools/test-performance-lab-launcher.cjs'
+      - 'tools/test-performance-lab-timers.cjs'
       - 'tools/test-nav-workflows-windows.cjs'
       - 'tools/nav-workflow-hit.js'
       - 'ui/performance-lab.js'
@@ -100,7 +101,10 @@ jobs:
             'ok: explicitly measure real Win32 resource inventory',
             'ok: render complete observed private commit, working set and CPU',
             'ok: sample frame intervals of this toolbar only',
-            'ok: finish exactly 24 frame intervals'
+            'ok: finish exactly 24 frame intervals',
+            'ok: no unsolicited timer measurement',
+            'ok: start timer lateness through the owned toolbar',
+            'ok: finish exactly 24 bounded timer callbacks'
           )
           $stages = @($lines | Where-Object { $_ -clike 'ok:*' })
           if (($stages -join "`n") -cne ($expected -join "`n") -or $lines[-1] -cne 'PASS performance-lab; owned HTTP documents: 0' -or @($lines | Where-Object { $_ -clike 'PASS*' }).Count -ne 1) { throw 'Missing or ambiguous native Lab acceptance receipts' }

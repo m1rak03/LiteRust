@@ -39,6 +39,15 @@ settings resource controls and normal page behavior remain unchanged.
   intervals of this panel, median and nearest-rank p95, with a 3 s timeout.
   These are not GPU timings, site responsiveness, browser startup or
   end-to-end input latency. No synthetic click is issued to a site.
+- **Measure timer lateness**: separately from frame intervals, measures the
+  lateness of 24 callbacks in the panel event loop (one 50 ms timer at a time).
+  The planned wait is subtracted; the results are median and nearest-rank p95
+  of nonnegative deadline lateness in ms, not callback execution time, global
+  input latency, native controller latency or website FPS. Timer resolution,
+  scheduling, policy and background load may affect the observed delay.
+  The probe stops on scope/visibility/focus loss or Stop, runs for at most
+  5 seconds of monotonic time and displays no partial result. It sends no IPC,
+  executes no site code, and runs no workload except the measurement itself.
 - No automatic launch-time tests, metrics upload, site inputs or saved
   history. The last 12 successful observations stay in the panel until
   the owner/panel changes. There is no memory-saving toggle here.
@@ -58,3 +67,16 @@ settings resource controls and normal page behavior remain unchanged.
    and working-set display, the actual active runtime, visible frame timings,
    and no owned fixture-page loads. The gate must actually be run before
    claiming runtime verification. Playback or other user content is not tested.
+
+The independent timer regression runs against the real toolbar in Chromium:
+`node tools/test-performance-lab-timers.cjs`. It checks real callback lateness,
+synthetic clock deadlines, both languages, keyboard focus and cancellation,
+without executing or benchmarking external web content.
+
+The opt-in native Windows phase retains the original nine acceptance stages
+and appends three timer stages: verify no unsolicited timer result, click the
+real owned toolbar timer control, and require a valid completed n=24 result
+with finite nonnegative median <= p95 < 5000 ms. The memory history and
+frame result must remain unchanged. This checks actual panel callback
+timing in the fixture, not native input latency, CPU oracle, or website FPS.
+The ordinary UI workflow also runs the separate RU/EN timer regression.

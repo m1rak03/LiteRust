@@ -399,7 +399,27 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
                     && /WebView2 \d+\.\d+/.test(text('environment')) && text('service')==='2'
                     && text('status')==='Measurement complete.'; })()"#)),
             ("sample frame intervals of this toolbar only",click(T,"#lab-frames")),
-            ("finish exactly 24 frame intervals",wait(T,"document.getElementById('lab-frame-result').textContent.endsWith('n=24') && document.querySelectorAll('#lab-history li').length===1"))
+            ("finish exactly 24 frame intervals",wait(T,"document.getElementById('lab-frame-result').textContent.endsWith('n=24') && document.querySelectorAll('#lab-history li').length===1")),
+            ("no unsolicited timer measurement",wait(T,r#"(() => {
+                const el=id=>document.getElementById('lab-'+id);
+                if(el('loop-result').textContent!=='—' || el('loop-status').textContent!=='' ||
+                    !el('loop-stop').disabled || el('loop-start').disabled)return false;
+                const unchanged=['frame-result','private','working','cpu','process','mem-coverage','cpu-coverage','loaded','unloaded','service','environment','history'];
+                window.fixtureLabTimerBaseline=JSON.stringify(unchanged.map(id=>el(id).textContent));
+                return true; })()"#)),
+            ("start timer lateness through the owned toolbar",click(T,"#lab-loop-start")),
+            ("finish exactly 24 bounded timer callbacks",wait(T,r#"(() => {
+                const el=id=>document.getElementById('lab-'+id);
+                const match=/^median ((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d)?) ms · p95 ((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d)?) ms · n=24$/.exec(el('loop-result').textContent);
+                if(!match)return false;
+                const [median,p95]=match.slice(1).map(n=>Number(n.replace(/,/g,'')));
+                const unchanged=['frame-result','private','working','cpu','process','mem-coverage','cpu-coverage','loaded','unloaded','service','environment','history'];
+                return Number.isFinite(median) && Number.isFinite(p95) && 0<=median && median<=p95 && p95<5000
+                    && el('loop-status').textContent==='Timer measurement complete.' && !el('loop-start').disabled
+                    && el('loop-stop').disabled && el('stop').disabled
+                    && el('frame-result').textContent.endsWith('n=24')
+                    && document.querySelectorAll('#lab-history li').length===1
+                    && window.fixtureLabTimerBaseline===JSON.stringify(unchanged.map(id=>el(id).textContent)); })()"#))
         ]),
         "queue"|"queue-reopen"=>p.extend(queue::plan(phase,url)),
         "decision"|"decision-reopen"=>p.extend(decision::plan(phase,title,url)),
