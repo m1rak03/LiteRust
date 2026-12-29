@@ -19,13 +19,15 @@ function phasesFor(name='all'){
   if(name==='all')return Object.values(choices).flat();
   if(name==='layout')return ['layout'];
   if(name==='performance-lab')return ['performance-lab']; // Manual, never implicitly part of all.
-  if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, checkpoint-copy, layout, evidence, live, performance-lab or all');
+  if(name==='performance-lab-many')return ['performance-lab-many']; // Separate manual owned fixture.
+  if(!Object.hasOwn(choices,name))throw new Error('Expected decision, work, goal, smart, checkpoint, checkpoint-copy, layout, evidence, live, performance-lab, performance-lab-many or all');
   return choices[name];
 }
 async function fixtureServer(nonce,phase,decisionOpen=()=>false,liveConsent=()=>null){
   if(!/^[a-f0-9]{32}$/.test(nonce))throw new Error('Invalid nonce');
   const allowed=phase==='decision'?['decision-a','decision-b']:({goal:['goal'],smart:['form'],checkpoint:['scroll'],'context-copy':['scroll'],evidence:['evidence']})[phase]||[],hits=[];
   const s=http.createServer((req,res)=>{
+    if(phase==='performance-lab-many'){if(!hits.length)hits.push('unexpected');res.writeHead(404).end();return;}
     if(livePhases.includes(phase)){
       const domain='revisit-'+nonce+'.fixture.invalid';
       if(req.headers.host!==domain||req.url!=='/live-story'||req.method!=='GET'){res.writeHead(404).end();return;}
@@ -75,13 +77,13 @@ async function run(){
     if(phase==='decision-reopen')openReceipt=path.join(root,'decision-open.receipt');
     const goal=phase==='goal'||phase==='goal-reopen';
     if(phase==='goal')goalHost=await fixtureServer(nonce,'goal');
-    const live=livePhases.includes(phase);
+    const live=livePhases.includes(phase),many=phase==='performance-lab-many';
     const consent=()=>fs.existsSync(path.join(root,'live-navigate.receipt'))?'navigate':fs.existsSync(path.join(root,'live-reload.receipt'))?'reload':null;
     const host=decision?decisionHost:goal?goalHost:await fixtureServer(nonce,phase,()=>false,consent);
     const priorGoalHits=goal?host.hits.length:0;
     try {
       const env={...process.env};
-      for(const key of Object.keys(env))if(/^WEBVIEW2_|^LITERUST_|^LOCALAPPDATA$/i.test(key)||(live&&/^(https?|all|no|ftp)_proxy$/i.test(key)))delete env[key];
+      for(const key of Object.keys(env))if(/^WEBVIEW2_|^LITERUST_|^LOCALAPPDATA$/i.test(key)||((live||many)&&/^(https?|all|no|ftp)_proxy$/i.test(key)))delete env[key];
       Object.assign(env,{LOCALAPPDATA:root,LITERUST_WF_NONCE:nonce,LITERUST_WF_PHASE:phase,LITERUST_WF_PORT:String(host.port)});
       const child=spawn(exe,['--session-self-test','navigation-workflows'],{env,stdio:['pipe','ignore','pipe'],windowsHide:false});
       // Only the first verified, bounded, primary snapshot from THIS run. No user-supplied input path.
@@ -89,24 +91,26 @@ async function run(){
       if(phase==='decision')firstDecisionPid=child.pid;
       if(phase==='goal')firstGoalPid=child.pid;
       let stderr='';child.stderr.on('data',v=>{stderr=(stderr+v).slice(-4096);});
-      const timer=setTimeout(()=>child.kill(),150000);
+      const timer=setTimeout(()=>child.kill(),many?240000:150000);
       let code;try{[code]=await once(child,'close')}finally{clearTimeout(timer)}
       const report=path.join(root,'workflow.log'),log=fs.existsSync(report)?fs.readFileSync(report,'utf8'):'No native report';
-      assert.equal(code,0,phase+' failed; owned HTTP routes: '+JSON.stringify(host.hits)+'\n'+log+'\n'+stderr);
+      assert.equal(code,0,many?'many-Lab failed; owned HTTP requests: '+host.hits.length+'\n'+log:phase+' failed; owned HTTP routes: '+JSON.stringify(host.hits)+'\n'+log+'\n'+stderr);
       assert.ok(log.trimEnd().endsWith('PASS '+phase),log);
       if(phase==='decision-reopen')assert.notEqual(child.pid,firstDecisionPid,'Expected a distinct native process');
       if(phase==='goal-reopen')assert.notEqual(child.pid,firstGoalPid,'Expected distinct native goal process');
       if(goal)assert.deepEqual(host.hits.slice(priorGoalHits),phase==='goal'?['goal','goal']:['goal'],'Unexpected owned goal loads');
       else if(live)assert.deepEqual(host.hits,['initial','reload','navigate'],'Unexpected live bookmark document loads');
       else if(phase==='layout')verifyLayoutHits(host.hits);
-      else assert.deepEqual(host.hits,({'performance-lab':[],decision:[],'decision-reopen':['decision-b'],work:[],reopen:[],smart:['form'],checkpoint:['scroll','scroll','scroll'],'context-copy':['scroll','scroll'],evidence:['evidence','evidence','evidence']})[phase],'Unexpected actual document loads for '+phase);
+      else assert.deepEqual(host.hits,({'performance-lab':[],'performance-lab-many':[],decision:[],'decision-reopen':['decision-b'],work:[],reopen:[],smart:['form'],checkpoint:['scroll','scroll','scroll'],'context-copy':['scroll','scroll'],evidence:['evidence','evidence','evidence']})[phase],'Unexpected actual document loads for '+phase);
       if(phase==='work'||phase==='decision'||phase==='goal'){
         const file=path.join(root,'LiteRustBrowser','browser-data.json');
         assert.equal(fs.realpathSync(file),file);
         assert.ok(fs.statSync(file).size>0&&fs.statSync(file).size<1024*1024);
         const bytes=fs.readFileSync(file);if(phase==='work')snapshot=bytes;else if(phase==='goal')goalSnapshot=bytes;else decisionSnapshot=bytes;assert.ok(bytes.subarray(0,15).equals(Buffer.from('LiteRustDPAPI1\0')));
       }
-      console.log(log.trimEnd()+'; owned HTTP documents: '+host.hits.length);
+      const reportLine=log.trimEnd()+'; owned HTTP documents: '+host.hits.length;
+      if(many) require('./lab-many-native-receipt.cjs').parseMany(reportLine);
+      console.log(reportLine);
     }finally{
       if(!decision&&!goal)await host.close();
       if(fs.realpathSync(root)!==root||path.dirname(root)!==parent||!path.basename(root).startsWith(prefix))throw new Error('Refusing unexpected cleanup');

@@ -10,11 +10,20 @@ on:
       - 'src/storage.rs'
       - 'src/navigation_workflow_test.rs'
       - 'src/navigation_workflow_test/lab_receipt.rs'
+      - 'src/navigation_workflow_test/lab_many.rs'
+      - 'src/navigation_workflow_test/lab_many_contract.rs'
       - 'src/session_self_test.rs'
       - 'src/session_self_test/split_lab_gate.rs'
       - 'tests/lab_native_receipt.rs'
+      - 'tests/lab_many_contract.rs'
       - 'tests/split_lab_representative_gate.rs'
       - 'tools/lab-native-read.js'
+      - 'tools/lab-many-native-read.js'
+      - 'tools/lab-many-native-receipt.cjs'
+      - 'tools/test-lab-many-native.cjs'
+      - 'tools/test-lab-many-display.cjs'
+      - 'tools/test-lab-many-intl-rounding.cjs'
+      - 'tools/test-lab-many-home-offline.cjs'
       - 'tools/test-lab-native-receipt.cjs'
       - 'tools/test-split-windows.cjs'
       - 'tools/test-split-lab-representatives.cjs'
@@ -80,8 +89,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bounded Lab receipt parser test failed' }
           node tools/test-split-lab-representatives.cjs 2>&1 | Tee-Object -Append performance-lab-evidence/launcher.log
           if ($LASTEXITCODE -ne 0) { throw 'Representative gate parser test failed' }
-          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service --test lab_native_receipt --test performance_lab_overhead --test split_lab_representative_gate 2>&1 | Tee-Object performance-lab-evidence/model.log
+          node tools/test-lab-many-native.cjs 2>&1 | Tee-Object -Append performance-lab-evidence/launcher.log
+          if ($LASTEXITCODE -ne 0) { throw 'Many-Lab fixture receipt parser test failed' }
+          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service --test lab_native_receipt --test performance_lab_overhead --test split_lab_representative_gate --test lab_many_contract 2>&1 | Tee-Object performance-lab-evidence/model.log
           if ($LASTEXITCODE -ne 0) { throw 'Lab model failed' }
+          $env:LITERUST_MANY_ROUNDING_VECTORS = '1'
+          try {
+            cargo test --locked --no-default-features --test lab_many_contract intl_engine_rounding_vectors -- --nocapture > performance-lab-evidence/many-rounding-vectors.log
+            if ($LASTEXITCODE -ne 0) { throw 'Many-Lab synthetic rounding vectors failed' }
+            node tools/test-lab-many-intl-rounding.cjs performance-lab-evidence/many-rounding-vectors.log 2>&1 | Tee-Object -Append performance-lab-evidence/launcher.log
+            if ($LASTEXITCODE -ne 0) { throw 'Many-Lab exact Intl differential failed' }
+          } finally {
+            Remove-Item Env:LITERUST_MANY_ROUNDING_VECTORS -ErrorAction SilentlyContinue
+          }
       - name: Build candidate and record pinned x64 loader
         shell: pwsh
         run: |
@@ -145,6 +165,22 @@ jobs:
           "representatives_split_exit=$code" | Add-Content performance-lab-evidence/representatives-source.txt
           if ($code -ne 0) { throw 'Ordinary/private COM representative proof NOT verified' }
           'Split receipts verify the representative identity invariant on synthetic loopback fixture content, not resource savings or another Lab measurement.' | Write-Output
+      - name: Verify one manual Lab sample with 24 actual global live pages
+        id: native-lab-many
+        if: success() && github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/dot/0.23-performance-preview'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          Copy-Item performance-lab-evidence/source.txt performance-lab-evidence/many-source.txt
+          node tools/test-nav-workflows-windows.cjs $exe performance-lab-many 2>&1 | Tee-Object performance-lab-evidence/many-native.log
+          $code = $LASTEXITCODE
+          "native_many_exit=$code" | Add-Content performance-lab-evidence/many-source.txt
+          if ($code -ne 0) { throw 'Exact 24-global-live-page fixture NOT verified' }
+          node tools/test-lab-many-native.cjs performance-lab-evidence/many-native.log
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid structured many-Lab receipt' }
+          '24 global actual live controllers: 23 current ordinary Home + 1 parked Home; Lab is toolbar-only. One explicit Lab sample, not a memory-savings experiment.' | Write-Output
       - name: Retain only bounded verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -169,5 +205,16 @@ jobs:
             performance-lab-evidence/representatives-source.txt
             performance-lab-evidence/hashes.txt
             performance-lab-evidence/representatives-split.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain separate many-Lab native fixture evidence
+        if: always() && (steps.native-lab-many.outcome == 'success' || steps.native-lab-many.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-lab-many-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            performance-lab-evidence/many-source.txt
+            performance-lab-evidence/hashes.txt
+            performance-lab-evidence/many-native.log
           if-no-files-found: error
           retention-days: 7

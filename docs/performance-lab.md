@@ -114,3 +114,39 @@ default for historical launchers and produces a separate Split fixture
 log. It must run on actual Windows/WebView2 before claiming these native
 identity assertions passed; the synthetic differential counts alone
 establish no CPU, RAM or latency improvement.
+
+
+The separate hosted-only `performance-lab-many` fixture is opt-in and
+excluded from the default launcher's `all`. It seeds a fresh isolated
+profile with one named Home, and ordinary workspace 23 Home tabs plus
+the toolbar-only Lab service. Only normal owner-queued workspace/tab
+selection loads actual controllers; each readiness callback is tied to
+its full document owner. The 24 global page controllers (23 current + 1
+parked) are required, not 24 current ordinary tabs. The fixture checks the
+actual cached COM identity and selected representatives, then one
+hit-tested manual refresh on the existing Lab. Exactly one typed request
+and matching completed native result, complete coverage, bounded rounded
+display values matching the native sample, exact current counts (23
+loaded, 0 unloaded, 1 service) and a quiet post-result interval must
+pass. No additional Lab, synthetic sample, direct sampler, timer/frame
+test or served HTTP document. Incomplete or unavailable native data
+fails without retry; it is not converted to 0 or a smaller success.
+This is a test-only additional preview gate after the previous Lab and
+Split fixtures, with separate evidence. Actual native execution is
+required; it proves an ownership/count/display invariant, not RAM,
+CPU, or latency improvement.
+
+
+The many-Lab fresh fixture explicitly stores an empty valid local Dashboard
+(shared by its named and ordinary workspaces). It must not inherit
+the legacy default site's remote favicon tiles, wallpaper or custom
+icons. This is fixture seed only; browser defaults remain unchanged.
+The independent local generated-Home test uses a guard on remote image
+source assignments and aborts every browser request: the empty fixture
+homes must produce zero assignments and requests, while legacy fallback
+is the deliberately intercepted negative control. No external content is
+fetched. The complete-display oracle uses the unscaled decimal half
+threshold, not rounded multiplication of a binary64, and requires exact
+nearest-tenth agreement (not tolerance). The portable synthetic vectors
+are cross-checked against actual Intl EN/RU in Node; the same runner can
+also check local Chromium. These are test data, not extra Lab samples.

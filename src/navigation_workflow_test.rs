@@ -3,6 +3,8 @@
 //! No remote debugging listener, injected IPC, OS-wide input or existing profile.
 mod decision;
 mod goal;
+mod lab_many;
+mod lab_many_contract;
 mod lab_receipt;
 #[path = "navigation_checkpoint_layout_fixture.rs"]
 mod layout;
@@ -72,6 +74,7 @@ fn seed(phase: &str, url: &str) -> BrowserData {
         return data.clean();
     }
     match phase {
+        "performance-lab-many" => lab_many_contract::seed(&mut data),
         "decision" => decision::seed_allocator(&mut data, url),
         "goal" => goal::seed_goal(&mut data, url),
         "smart" => {
@@ -196,6 +199,7 @@ pub(super) fn run() -> Result<()> {
                 phase.as_str(),
                 "work"
                     | "performance-lab"
+                    | "performance-lab-many"
                     | "reopen"
                     | "smart"
                     | "checkpoint"
@@ -215,6 +219,9 @@ pub(super) fn run() -> Result<()> {
     }
     if phase == "pencil" && !pencil::hosted() {
         return Err("pencil native fixture requires hosted Windows and explicit action".into());
+    }
+    if phase == "performance-lab-many" && !lab_many::hosted() {
+        return Err("Many-Lab fixture requires the exact isolated hosted x64 preview".into());
     }
     let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing isolated profile root")?);
     let parent = env::temp_dir().canonicalize()?;
@@ -298,6 +305,7 @@ pub(super) fn run() -> Result<()> {
         plan,
         i: 0,
         layout: layout::State::default(),
+        lab_many: lab_many::State::default(),
         live: live::State::default(),
         snapshot: snapshot::State::default(),
         pencil: pencil::State::default(),
@@ -343,6 +351,7 @@ enum Check {
 #[derive(Clone)]
 enum Op {
     Layout(layout::Step),
+    LabMany(lab_many::Stage),
     Live(live::Step),
     Snapshot(snapshot::Step),
     Queue(queue::Action),
@@ -359,6 +368,9 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
     let wait = |view, s: &str| Op::Wait(view, s.into());
     let click = |view, s| Op::Click(view, s, 1);
     let ty = |view, s, text: &str| Op::Type(view, s, text.into());
+    if phase == "performance-lab-many" {
+        return lab_many::plan();
+    }
     if phase == "pencil" {
         return pencil::plan();
     }
@@ -830,6 +842,7 @@ enum Input<'a> {
 }
 pub(super) struct Driver {
     layout: layout::State,
+    lab_many: lab_many::State,
     live: live::State,
     snapshot: snapshot::State,
     pencil: pencil::State,
@@ -855,6 +868,10 @@ impl Driver {
     }
 
     pub(super) fn observe(&mut self, e: &AppEvent) {
+        if self.phase == "performance-lab-many" {
+            self.lab_many.observe(e);
+            return;
+        }
         if self.phase == "pencil" {
             self.pencil.observe(e);
             return;
@@ -1416,7 +1433,12 @@ impl Driver {
         Ok(true)
     }
     fn advance(&mut self, w: &[Browser]) -> Result<bool> {
-        if self.start.elapsed() > Duration::from_secs(125) {
+        let timeout = if self.phase == "performance-lab-many" {
+            210
+        } else {
+            125
+        };
+        if self.start.elapsed() > Duration::from_secs(timeout) {
             return Err(format!(
                 "Timed out waiting for exact native condition ({})",
                 self.io.waiting.unwrap_or("no actionable hit sample")
@@ -1425,6 +1447,9 @@ impl Driver {
         }
         let (label, op) = self.plan[self.i].clone();
         let done = match op {
+            Op::LabMany(stage) => self
+                .lab_many
+                .advance(stage, w, &mut self.io, &mut self.log)?,
             Op::Layout(step) => {
                 self.layout
                     .advance(step, w, &self.url, &self.path, &mut self.io)?
@@ -1529,6 +1554,16 @@ impl Driver {
         match self.advance(w) {
             Ok(finished) => finished,
             Err(e) => {
+                if self.phase == "performance-lab-many" {
+                    let _ = writeln!(
+                        self.log,
+                        "FAIL {}: {}",
+                        self.plan[self.i].0,
+                        self.lab_many.failure(w, e.as_ref())
+                    );
+                    let _ = self.log.flush();
+                    std::process::exit(1)
+                }
                 if self.phase == "pencil" {
                     let phase = self
                         .plan
