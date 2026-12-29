@@ -270,6 +270,25 @@ class Transport(unittest.TestCase):
             with self.assertRaises(RuntimeError) as result:
                 driver.Reports(root,Live()).step(r'PENCIL_BASELINE (\d+) (\d+) (\d+)',.08)
             self.assertNotIn('secret-key-123',str(result.exception))
+    def test_review_and_finished_waits_report_only_closed_categories(self):
+        categories=('review-driver-receipt-pending','review-page-witness-pending',
+                    'review-page-witness-not-ready','finished-command-pending',
+                    'finished-model-retiring')
+        with tempfile.TemporaryDirectory() as root:
+            log=Path(root)/'workflow.log'
+            for label in categories:
+                with self.subTest(label=label):
+                    log.write_text('pencil-draw-wait: draw-cdp-verify draw-awaiting\n'
+                                   'pencil-wait: '+label+'\n')
+                    with self.assertRaisesRegex(RuntimeError,'deadline') as err:
+                        driver.Reports(root,Live()).step(r'PASS pencil',.06)
+                    self.assertIn('readiness='+label,str(err.exception))
+                    log.write_text('pencil-wait: '+label+'\nPASS pencil\n')
+                    self.assertEqual(driver.Reports(root,Live()).step(r'PASS pencil',.1),())
+                log.write_text('pencil-wait: '+label+'-unknown\nPASS pencil\n')
+                with self.assertRaisesRegex(RuntimeError,'Invalid readiness category') as err:
+                    driver.Reports(root,Live()).step(r'PASS pencil',.1)
+                self.assertNotIn(label,str(err.exception))
     def test_draw_stage_and_fault_are_independent_closed_categories_not_a_child(self):
         with tempfile.TemporaryDirectory() as root:
             log=Path(root)/'workflow.log'

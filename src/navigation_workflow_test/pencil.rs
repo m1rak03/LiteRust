@@ -330,11 +330,15 @@ impl State {
                     return Ok(false);
                 }
                 if !received(path, "pencil-review.receipt")? {
-                    return Ok(false);
+                    return self.wait(log, "review-driver-receipt-pending");
                 }
                 // Read only an exact, trusted-input witness in the synthetic HTML.
                 let script="document.querySelector('#target')?.dataset.click==='yes' && document.querySelector('#target')?.dataset.digits==='8264'";
-                Ok(io.evaluate(&p.view, script)? == Some(Value::Bool(true)))
+                match io.evaluate(&p.view, script)? {
+                    Some(Value::Bool(true)) => Ok(true),
+                    None => self.wait(log, "review-page-witness-pending"),
+                    Some(_) => self.wait(log, "review-page-witness-not-ready"),
+                }
             }
             Step::Revoked => {
                 let old = self.owner.as_ref().ok_or("missing original owner")?;
@@ -386,13 +390,13 @@ impl State {
                     return Err("unexpected trusted pencil command order".into());
                 }
                 if self.seen != sequence {
-                    return Ok(false);
+                    return self.wait(log, "finished-command-pending");
                 }
                 if b.pencil_fixture_surface().is_some() {
                     return Err("native child recreated after review".into());
                 }
                 if model.is_some() {
-                    return Ok(false);
+                    return self.wait(log, "finished-model-retiring");
                 } // current lease quarantined/retired
                 let ack = b.pencil_fixture_acks();
                 if let Some(error) = super::pencil_failure::final_ack_issue(

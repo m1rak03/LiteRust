@@ -41,3 +41,8 @@ draw-child-unavailable
 draw-model-pending
 undo-count-pending
 review-model-pending
+review-driver-receipt-pending
+review-page-witness-pending
+review-page-witness-not-ready
+finished-command-pending
+finished-model-retiring
