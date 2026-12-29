@@ -9,6 +9,10 @@ on:
       - 'src/main.rs'
       - 'src/storage.rs'
       - 'src/navigation_workflow_test.rs'
+      - 'src/navigation_workflow_test/lab_receipt.rs'
+      - 'tests/lab_native_receipt.rs'
+      - 'tools/lab-native-read.js'
+      - 'tools/test-lab-native-receipt.cjs'
       - 'tests/performance_lab_*.rs'
       - 'tools/test-performance-lab-launcher.cjs'
       - 'tools/test-performance-lab-timers.cjs'
@@ -66,7 +70,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Node unavailable' }
           node tools/test-performance-lab-launcher.cjs 2>&1 | Tee-Object performance-lab-evidence/launcher.log
           if ($LASTEXITCODE -ne 0) { throw 'Explicit owned Lab phase unavailable' }
-          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service 2>&1 | Tee-Object performance-lab-evidence/model.log
+          node tools/test-lab-native-receipt.cjs 2>&1 | Tee-Object -Append performance-lab-evidence/launcher.log
+          if ($LASTEXITCODE -ne 0) { throw 'Bounded Lab receipt parser test failed' }
+          cargo test --locked --no-default-features --test performance_lab_pid --test performance_lab_service --test lab_native_receipt 2>&1 | Tee-Object performance-lab-evidence/model.log
           if ($LASTEXITCODE -ne 0) { throw 'Lab model failed' }
       - name: Build candidate and record pinned x64 loader
         shell: pwsh
@@ -104,10 +110,13 @@ jobs:
             'ok: finish exactly 24 frame intervals',
             'ok: no unsolicited timer measurement',
             'ok: start timer lateness through the owned toolbar',
-            'ok: finish exactly 24 bounded timer callbacks'
+            'ok: finish exactly 24 bounded timer callbacks',
+            'ok: record bounded observed Lab display values'
           )
           $stages = @($lines | Where-Object { $_ -clike 'ok:*' })
           if (($stages -join "`n") -cne ($expected -join "`n") -or $lines[-1] -cne 'PASS performance-lab; owned HTTP documents: 0' -or @($lines | Where-Object { $_ -clike 'PASS*' }).Count -ne 1) { throw 'Missing or ambiguous native Lab acceptance receipts' }
+          node tools/test-lab-native-receipt.cjs performance-lab-evidence/native.log
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid structured native Lab receipt' }
           'Native Lab passed only on this isolated hosted fixture. Not a per-site or customer-PC measurement, memory saving, input latency or full benchmark result.' | Write-Output
       - name: Retain only bounded verification evidence
         if: always()

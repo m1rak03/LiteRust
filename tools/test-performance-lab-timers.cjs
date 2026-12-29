@@ -94,6 +94,18 @@ function localize(source,lang){
      assert(!(await accepts(done)),'idle must not satisfy completion');
      await loop.click();await page.waitForFunction(()=>document.querySelector('#lab-loop-result').textContent.includes('n=24'));
      assert(await accepts(done),'actual timer result must satisfy the fixture expression');
+     // Real toolbar DOM reader; memory/CPU values here are deliberately
+     // injected test data, not hosted native evidence.
+     const read=fs.readFileSync('tools/lab-native-read.js','utf8');
+     const readReceipt=()=>page.evaluate(code=>eval(code),read);
+     const fields=await readReceipt();
+     assert.deepEqual(Object.keys(fields),['private_commit_mib','sum_working_set_mib','cpu_percent','process_count','memory_coverage','cpu_coverage','environment','frame_intervals','timer_lateness']);
+     assert.equal(fields.private_commit_mib,'20 MiB');assert.equal(fields.cpu_percent,'0%');
+     assert.match(fields.frame_intervals,/n=24$/);assert.match(fields.timer_lateness,/n=24$/);
+     const previousMemory=await el('private').textContent();
+     await el('private').evaluate(n=>n.textContent='—');
+     assert.equal((await readReceipt()).private_commit_mib,null,'current unavailable display is null, not the prior sample');
+     await el('private').evaluate((n,v)=>n.textContent=v,previousMemory);
      for(const [id,value] of [
        ['loop-result','median 2 ms · p95 1 ms · n=24'],
        ['loop-result','median 0 ms · p95 5000 ms · n=24'],
@@ -107,7 +119,8 @@ function localize(source,lang){
        const accepted=await accepts(done);await e.evaluate((n,v)=>n.textContent=v,before);
        assert(!accepted,'strict native fixture refused tampered '+id+' / '+value);
      }
-     await page.evaluate(()=>{browserUpdate(base);browserUpdate(lab);});
+     await page.evaluate(()=>browserUpdate(base));assert.equal(await readReceipt(),null,'retired Lab scope cannot return a receipt');
+     await page.evaluate(()=>browserUpdate(lab));
      console.log('Native acceptance predicate: actual DOM, synthetic resource data, seven negative controls PASS');
    }
    const nativeBefore=await page.evaluate(()=>sent.filter(y=>y.action==='performance_lab_sample').length);
@@ -186,7 +199,7 @@ function localize(source,lang){
    console.log(lang+': actual toolbar, 390px, keyboard/Stop, on-time median/p95 0, injected 4×40 ms late p95 40, 8 lifecycle cancellations, bounded timeout, no extra native IPC or network PASS');
   }
   const oldReceipts=['owned foreground and initial model','open Settings in the owned toolbar','select Performance category','open the separate lab tab','no unsolicited memory sampling','explicitly measure real Win32 resource inventory','render complete observed private commit, working set and CPU','sample frame intervals of this toolbar only','finish exactly 24 frame intervals'];
-  const addedReceipts=['no unsolicited timer measurement','start timer lateness through the owned toolbar','finish exactly 24 bounded timer callbacks'];
+  const addedReceipts=['no unsolicited timer measurement','start timer lateness through the owned toolbar','finish exactly 24 bounded timer callbacks','record bounded observed Lab display values'];
   const workflow=fs.readFileSync('.github/workflows/performance-lab-native-gate.yml','utf8');
   const receipts=[...workflow.matchAll(/'ok: ([^']+)'/g)].map(m=>m[1]);
   assert.deepEqual(receipts,[...oldReceipts,...addedReceipts],'native gate keeps the nine historical receipts and requires all timer receipts');
@@ -195,6 +208,6 @@ function localize(source,lang){
   for(const receipt of [...oldReceipts.slice(1),...addedReceipts]){const i=native.indexOf('("'+receipt+'",');assert(i>last,'ordered native stage '+receipt);last=i;}
   assert.match(workflow,/PASS performance-lab; owned HTTP documents: 0/);
   assert(fs.readFileSync('.github/workflows/windows-build.yml','utf8').includes('node tools/test-performance-lab-timers.cjs'));
-  console.log('Native gate source and old nine plus three required new receipts: PASS (portable contract, not runtime)');
+  console.log('Native gate source and old twelve plus one required structured receipt: PASS (portable contract, not runtime)');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

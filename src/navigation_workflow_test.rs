@@ -3,6 +3,7 @@
 //! No remote debugging listener, injected IPC, OS-wide input or existing profile.
 mod decision;
 mod goal;
+mod lab_receipt;
 #[path = "navigation_checkpoint_layout_fixture.rs"]
 mod layout;
 mod live;
@@ -337,6 +338,7 @@ enum Check {
     Preview,
     Saved,
     QuoteReturned,
+    LabReceipt,
 }
 #[derive(Clone)]
 enum Op {
@@ -419,7 +421,8 @@ fn plan(phase: &str, title: &str, url: &str) -> Vec<Step> {
                     && el('loop-stop').disabled && el('stop').disabled
                     && el('frame-result').textContent.endsWith('n=24')
                     && document.querySelectorAll('#lab-history li').length===1
-                    && window.fixtureLabTimerBaseline===JSON.stringify(unchanged.map(id=>el(id).textContent)); })()"#))
+                    && window.fixtureLabTimerBaseline===JSON.stringify(unchanged.map(id=>el(id).textContent)); })()"#)),
+            ("record bounded observed Lab display values",Op::Host(Check::LabReceipt))
         ]),
         "queue"|"queue-reopen"=>p.extend(queue::plan(phase,url)),
         "decision"|"decision-reopen"=>p.extend(decision::plan(phase,title,url)),
@@ -956,6 +959,43 @@ impl Driver {
             return Err("No synthetic window".into());
         };
         match check {
+            Check::LabReceipt => {
+                // This stage follows the twelve existing successful receipts.
+                // Never sample again or inspect the URL/title of other tabs.
+                if self.phase != "performance-lab"
+                    || windows.len() != 1
+                    || !b.ready
+                    || b.initial_page_pending
+                    || b.private_mode
+                    || b.workspace_id() != 0
+                    || b.current_url() != literust_browser::storage::PERFORMANCE_LAB
+                    || !b.appearance_open
+                    || b.panel.as_deref() != Some("performance-lab")
+                    || !b.smart_close_foreground()
+                    || !fixture_enabled(&b.toolbar)?
+                {
+                    return Err("Lab receipt owner is not the completed isolated fixture".into());
+                }
+                self.io.bind((
+                    b.print_window_instance,
+                    b.active_id(),
+                    u64::from(b.workspace_id()),
+                    0,
+                ))?;
+                let Some(raw) = self
+                    .io
+                    .evaluate(&b.toolbar, include_str!("../tools/lab-native-read.js"))?
+                else {
+                    return Ok(false);
+                };
+                let report = lab_receipt::parse(&raw, env!("CARGO_PKG_VERSION"))
+                    .ok_or("Invalid bounded Lab display receipt")?;
+                let encoded = serde_json::to_string(&report)?;
+                if encoded.len() > 2048 {
+                    return Err("Oversized Lab display receipt".into());
+                }
+                writeln!(self.log, "LAB_SAMPLE {encoded}")?;
+            }
             Check::Begin => {
                 if windows.len() != 1 || b.private_mode {
                     return Err("Unexpected initial window session".into());

@@ -80,3 +80,19 @@ with finite nonnegative median <= p95 < 5000 ms. The memory history and
 frame result must remain unchanged. This checks actual panel callback
 timing in the fixture, not native input latency, CPU oracle, or website FPS.
 The ordinary UI workflow also runs the separate RU/EN timer regression.
+
+After the twelve successful native Lab stages an additional read-only
+test fixture saves one bounded `LAB_SAMPLE` JSON line in the existing
+native evidence log. It reads only the still-owned Lab's displayed
+private commit and summed working sets (rounded MiB), CPU percentage,
+process count and observed coverage, build/runtime versions, and the
+two panel-only n=24 timing observations (median/p95). Unavailable fields
+are explicit null, not zero or copied values. Unexpected units, malformed
+or partial complete-fixture values, inconsistent coverage, or scope loss
+fail the receipt; the preceding acceptance conditions are not relaxed.
+The line contains no tab names, URLs, process IDs, profile paths, or raw
+page data. A separate portable parser in the existing workflow validates
+the single receipt, its schema and ordering before the unchanged terminal
+PASS and zero owned fixture documents. These are observed display
+values (rounded, not exact raw bytes), not a new resource sample, Windows
+benchmark baseline, memory-savings claim, or user-PC measurement.
