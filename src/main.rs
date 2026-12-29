@@ -1813,6 +1813,10 @@ impl Browser {
         self.sync_lineage();
         let url = self.current_url();
         let goal_mark = literust_browser::goal_session::active_mark(&self.data, self.private_mode);
+        #[cfg(windows)]
+        // Lazy: the first strip read happens inside the pure tab iteration,
+        // after any preceding native ToolbarState fields have been computed.
+        let link_preview = self.toolbar_link_previews();
         let state = ToolbarState {
             #[cfg(windows)]
             pencil_toolbar: self.pencil_toolbar_model(),
@@ -1892,7 +1896,7 @@ impl Browser {
                     TabSummary {
                         goal_marked: goal_mark.is_some() && t.goal_mark == goal_mark,
                         #[cfg(windows)]
-                        link_group: self.link_preview(t.id),
+                        link_group: link_preview(t.id),
                         id: t.id,
                         group: t.group,
                         title,

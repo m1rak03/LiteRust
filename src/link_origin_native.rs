@@ -10,7 +10,7 @@ use literust_browser::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
 };
 use webview2_com::{
@@ -388,7 +388,21 @@ impl Browser {
         );
         self.sync_toolbar();
     }
+    pub(super) fn toolbar_link_previews(&self) -> impl Fn(u64) -> Option<Preview> + '_ {
+        // One lazy strip for one synchronous toolbar tab iteration. No state
+        // is read until a known edge actually needs it, and no cache survives
+        // the caller's sync. The confirmation path below always reads anew.
+        let strip = OnceCell::new();
+        move |id| self.link_preview_with_strip(id, &strip)
+    }
     pub(super) fn link_preview(&self, id: u64) -> Option<Preview> {
+        self.link_preview_with_strip(id, &OnceCell::new())
+    }
+    fn link_preview_with_strip(
+        &self,
+        id: u64,
+        cached_strip: &OnceCell<Option<Vec<u64>>>,
+    ) -> Option<Preview> {
         let scope = self.lineage_scope()?;
         if !self
             .link_origin
@@ -398,16 +412,18 @@ impl Browser {
         {
             return None;
         }
-        let strip = self.data.tabs.iter().map(|t| t.id).collect::<Vec<_>>();
-        // The existing strip uses JS Numbers for tab ids. Never preview ambiguous labels.
-        if strip.iter().any(|&id| id > (1u64 << 53) - 1) {
-            return None;
-        }
+        let strip = cached_strip
+            .get_or_init(|| {
+                let strip = self.data.tabs.iter().map(|t| t.id).collect::<Vec<_>>();
+                // The existing strip uses JS Numbers for tab ids. Never preview ambiguous labels.
+                (!strip.iter().any(|&id| id > (1u64 << 53) - 1)).then_some(strip)
+            })
+            .as_ref()?;
         let members = self
             .link_origin
             .edges
             .borrow()
-            .members(TabKey { scope, tab: id }, &strip);
+            .members(TabKey { scope, tab: id }, strip);
         if members.is_empty() {
             return None;
         }
