@@ -5602,6 +5602,7 @@ fn main() {
                 "extensions" => session_self_test::extensions(),
                 "downloads" => session_self_test::downloads(),
                 "vpn-switch" => vpn_switch_self_test::run(),
+                "hint-transition" => session_self_test::hint_transition::run(),
                 "split" => session_self_test::split(false),
                 "split-private" => session_self_test::split(true),
                 "office" => office_self_test::run(),

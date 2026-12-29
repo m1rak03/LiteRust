@@ -19,6 +19,9 @@ on:
       - 'tools/cold-restore-native-receipt.cjs'
       - 'src/session_self_test.rs'
       - 'src/session_self_test/split_lab_gate.rs'
+      - 'src/session_self_test/hint_transition.rs'
+      - 'tools/test-hint-native-contract.cjs'
+      - 'tools/test-native-hint-transition-windows.cjs'
       - 'tests/lab_native_receipt.rs'
       - 'tests/lab_many_contract.rs'
       - 'tests/split_lab_representative_gate.rs'
@@ -263,6 +266,55 @@ jobs:
           git diff --quiet HEAD --
           if ($LASTEXITCODE -ne 0) { throw 'Tracked preview sources changed during cold restore' }
           'Only actual factory call order and sampled visible local Home readiness of two content controllers in one isolated cold Split window. Not continuous observation, OS network proof, all restore scenarios, first paint or performance.' | Write-Output
+      - name: Verify same-controller foreground target property separately
+        id: native-hint-transition
+        if: success() && steps.native-split.outcome == 'success' && steps.native-lab-many.outcome == 'success' && steps.native-cold-restore.outcome == 'success' && github.repository == 'm1rak03/LiteRust' && github.ref == 'refs/heads/dot/0.23-performance-preview'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          LITERUST_HINT_GATE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'm1rak03/LiteRust' -or $env:GITHUB_REF -cne 'refs/heads/dot/0.23-performance-preview' -or $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch')) { throw 'Exact isolated hosted preview required' }
+          $head = (git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong hint transition source' }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing source tree' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview source changed' }
+          $prior = [ordered]@{
+            'performance-lab-evidence/source.txt' = @('native_exit=0')
+            'performance-lab-evidence/representatives-source.txt' = @('representatives_split_exit=0')
+            'performance-lab-evidence/many-source.txt' = @('native_many_exit=0')
+            'cold-restore-evidence/source.txt' = @('native.log exit=0','receipt.log exit=0')
+          }
+          foreach ($check in $prior.GetEnumerator()) {
+            if ((Get-Item -LiteralPath $check.Key).Length -gt 32768) { throw 'Oversized prior evidence' }
+            $receipt = @(Get-Content -LiteralPath $check.Key)
+            if ($receipt -cnotcontains "head=$head" -or $receipt -cnotcontains "tree=$tree") { throw 'Prior source evidence differs' }
+            foreach ($value in $check.Value) { if ($receipt -cnotcontains $value) { throw 'Prior native fixture not verified' } }
+          }
+          $report = 'performance-lab-evidence/hint-transition-source.txt'
+          @("head=$head","tree=$tree","ref=$($env:GITHUB_REF)","run=$($env:GITHUB_RUN_ID)","attempt=$($env:GITHUB_RUN_ATTEMPT)","prior_lab13_split_many_cold=passed") | Set-Content -LiteralPath $report
+          $buildRecord = (Get-FileHash -LiteralPath 'performance-lab-evidence/hashes.txt' -Algorithm SHA256).Hash
+          "original_build_record_sha256=$buildRecord" | Add-Content -LiteralPath $report
+          $exe = (Resolve-Path target/release/literust-browser.exe).Path
+          $loader = (Resolve-Path target/release/WebView2Loader.dll).Path
+          node tools/test-native-hint-transition-windows.cjs --verify-built $exe $loader performance-lab-evidence/hashes.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Missing or mismatched original build/loader' }
+          'initial_build_hashes=matched' | Add-Content -LiteralPath $report
+          node tools/test-hint-native-contract.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid bounded test contract' }
+          node tools/test-native-hint-transition-windows.cjs $exe 2>&1 | Tee-Object performance-lab-evidence/hint-transition.log
+          $code = $LASTEXITCODE
+          "native_hint_exit=$code" | Add-Content -LiteralPath $report
+          if ($code -ne 0) { throw 'Native memory target not verified' }
+          node tools/test-native-hint-transition-windows.cjs --verify-built $exe $loader performance-lab-evidence/hashes.txt
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath 'performance-lab-evidence/hashes.txt' -Algorithm SHA256).Hash -cne $buildRecord) { throw 'Original build/loader or build record changed during the check' }
+          'final_build_hashes=matched' | Add-Content -LiteralPath $report
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked preview source changed' }
+          'Observed target property only. Not physical RAM, savings, user latency or injected failure recovery.' | Write-Output
       - name: Retain only bounded verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -313,5 +365,16 @@ jobs:
             cold-restore-evidence/model.log
             cold-restore-evidence/native.log
             cold-restore-evidence/receipt.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain bounded memory-target transition evidence
+        if: always() && (steps.native-hint-transition.outcome == 'success' || steps.native-hint-transition.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: memory-hint-transition-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            performance-lab-evidence/hint-transition-source.txt
+            performance-lab-evidence/hashes.txt
+            performance-lab-evidence/hint-transition.log
           if-no-files-found: error
           retention-days: 7

@@ -1,4 +1,5 @@
 //! Explicit CI-only WebView2 storage test with synthetic data and loopback origin.
+pub(super) mod hint_transition;
 mod save_as;
 mod split_lab_gate;
 
