@@ -44,6 +44,23 @@ pub(super) fn final_ack_issue<M: Copy + Eq>(
     None
 }
 
+/// A complete negative ACK is append-only in this synthetic fixture. Report it
+/// even while the old Review model is live. On a partial receipt we can wait;
+/// neither a successful ACK nor an unavailable model alone ever grants PASS.
+pub(super) fn finished_witness<M: Copy + Eq>(
+    live: bool,
+    acks: Option<&[(u64, bool, M)]>,
+    expected: [M; 4],
+) -> Result<Option<&'static str>, &'static str> {
+    if live && acks.is_none_or(|a| a.len() < expected.len()) {
+        return Ok(Some("finished-acks-pending"));
+    }
+    if let Some(e) = final_ack_issue(acks, expected) {
+        return Err(e);
+    }
+    Ok(live.then_some("finished-model-retiring"))
+}
+
 pub(super) fn cause(message: &str) -> Option<&'static str> {
     Some(match message {
         "fixture root missing" | "no profile root" => "receipt-scope",

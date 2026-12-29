@@ -42,6 +42,9 @@ def channel_delta(a,b):
     return max(abs(((a>>i)&255)-((b>>i)&255)) for i in (0,8,16))
 
 
+BASELINE_POINTS=((92,112),(140,116),(202,154),(242,170))
+
+
 class PencilDesktop(base.Desktop):
     def __init__(self, *args):
         self.canvas = None
@@ -93,6 +96,33 @@ class PencilDesktop(base.Desktop):
         check(0 <= color <= 0xffffff,'Invalid compositor pixel')
         return color
 
+    def baseline_owners(self):
+        return self.root,self.parent
+
+    def page_stamp(self):
+        # A local document READY receipt does not prove desktop composition.
+        # Bind all four physical probe locations and hit HWNDs; never adjust
+        # a coordinate, pick a different target, or regain lost focus.
+        check(self.canvas is None and self.focus is not None,'Baseline requires original page focus')
+        focus=self.guard();u=self.u
+        check(u.IsWindowVisible(self.root) and u.GetDpiForWindow(self.parent)==self.dpi,
+              'Baseline visibility or DPI changed')
+        rects=[]
+        owners=self.baseline_owners()
+        for hwnd in owners:
+            r=w.RECT()
+            check(u.GetWindowRect(hwnd,c.byref(r)) and r.right>r.left and r.bottom>r.top,
+                  'Baseline geometry unavailable')
+            rects.append((r.left,r.top,r.right,r.bottom))
+        hits=[]
+        for xy in BASELINE_POINTS:
+            p=self.at(xy,'page');hit=u.WindowFromPoint(p)
+            check((hit==self.parent or u.IsChild(self.parent,hit)) and u.GetAncestor(hit,2)==self.root,
+                  'Baseline point no longer hits the exact page')
+            hits.append((p.x,p.y,hit))
+        self.guard()
+        return (owners,focus,self.dpi,tuple(rects),tuple(hits))
+
     def click_at(self, xy, kind):
         p = self.at(xy,kind)
         check(self.u.SetCursorPos(p.x,p.y),'Cannot position cursor at owned synthetic point')
@@ -130,6 +160,36 @@ class PencilDesktop(base.Desktop):
             time.sleep(.025)
 
 
+def wait_page_baseline(desktop,deadline):
+    # One budget for ALL four samples, within the original startup deadline.
+    # Only presentation may settle. Never repeat input or accept a tolerance.
+    end=min(deadline,time.monotonic()+3)
+    last='not-sampled'
+    def on_time():
+        check(time.monotonic()<end,'Baseline paint deadline; no input sent; probes='+last)
+    on_time();stamp=desktop.page_stamp()
+    def frame():
+        on_time()
+        check(desktop.page_stamp()==stamp,'Baseline identity changed before samples; no input sent')
+        colors=[]
+        for xy in BASELINE_POINTS:
+            color=desktop.color(xy,'page')
+            check(isinstance(color,int) and 0<=color<=0xffffff,'Baseline invalid pixel; no input sent')
+            colors.append(color)
+        check(desktop.page_stamp()==stamp,'Baseline identity changed during samples; no input sent')
+        return tuple(colors)
+    required=(BLUE,)*len(BASELINE_POINTS)
+    kinds={BLUE:'blue',0xffffff:'white',0:'black',0x211410:'host-background'}
+    while True:
+        colors=frame();last=','.join(kinds.get(c,'other') for c in colors);on_time()
+        if colors==required:
+            # Second complete read immediately before granting the receipt; if
+            # blue regresses, stop rather than retry an unstable acceptance.
+            check(frame()==required,'Baseline regressed before receipt; no input sent')
+            on_time();return
+        time.sleep(min(.025,max(0,end-time.monotonic())))
+
+
 def drive(exe):
     check(base.hosted(os.environ,sys.platform),'Requires disposable GitHub-hosted Windows')
     check(exe == Path('target/release/examples/pencil_draw_fixture.exe').resolve(strict=True),
@@ -146,10 +206,11 @@ def drive(exe):
                 finally: lines.put(None)
             threading.Thread(target=reader,daemon=True).start()
             def step(label,pattern): return base.expect(lines,proc,label,pattern)
+            startup_deadline=time.monotonic()+20  # shared with the existing READY wait
             root,parent = (int(n) for n in step('local document readiness',r'READY (\d+) (\d+)'))
             d = PencilDesktop(proc,root,parent)
-            a1, a2, b1, b2 = (92,112), (140,116), (202,154), (242,170)
-            for p in (a1,a2,b1,b2): check(d.color(p,'page') == BLUE,'Baseline is not the exact local page')
+            a1, a2, b1, b2 = BASELINE_POINTS
+            wait_page_baseline(d,startup_deadline)
             d.click_at((52,27),'control')
             h,focus,challenge=step('draw surface',r'SHOWN (\d+) (\d+) (\d{4})')
             d.canvas,d.focus=int(h),int(focus)

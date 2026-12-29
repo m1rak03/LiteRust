@@ -46,4 +46,59 @@ class Gestures(unittest.TestCase):
         for points,cancel in ((draw.FIRST,True),(draw.SCRATCH,False),(((1,1),(2,2),(3,3)),False)):
             with self.assertRaises(RuntimeError):d.drag(points,cancel)
         self.assertEqual(len(batches),1)
+class Baseline(unittest.TestCase):
+    def test_standalone_stamp_binds_only_its_root_and_original_page(self):
+        from unittest.mock import Mock
+        d=object.__new__(draw.PencilDesktop)
+        d.root,d.parent,d.focus,d.dpi,d.canvas=1,2,3,96,None
+        d.guard=Mock(return_value=3);d.u=Mock()
+        d.u.IsWindowVisible.return_value=True;d.u.GetDpiForWindow.return_value=96
+        d.at=lambda xy,kind: draw.w.POINT(*xy)
+        rects={1:(0,0,600,400),2:(0,0,580,380)}
+        def rect(hwnd,out):
+            r=out._obj;r.left,r.top,r.right,r.bottom=rects[hwnd];return True
+        d.u.GetWindowRect.side_effect=rect
+        d.u.WindowFromPoint.return_value=3
+        d.u.IsChild.side_effect=lambda parent,hit:parent==2 and hit in (3,4)
+        d.u.GetAncestor.return_value=1
+        original=d.page_stamp()
+        self.assertEqual(d.baseline_owners(),(1,2))
+        d.u.WindowFromPoint.return_value=4
+        self.assertNotEqual(original,d.page_stamp())
+        d.u.WindowFromPoint.return_value=3;rects[2]=(8,8,588,388)
+        self.assertNotEqual(original,d.page_stamp())
+        d.u.WindowFromPoint.return_value=5
+        with self.assertRaisesRegex(RuntimeError,'exact page'):d.page_stamp()
+        d.u.SendInput.assert_not_called()
+    def test_standalone_does_not_click_on_first_frame_or_retry_input(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock, patch
+        from pathlib import Path
+        exe=Path('synthetic.exe');desktop=Mock();proc=Mock()
+        blue=draw.BLUE
+        # Two differently incomplete frames, then one exact + one exact reread.
+        frames=[[0xffffff,blue,blue,blue],[blue,blue,blue,0],[blue]*4,[blue]*4]
+        desktop.color.side_effect=[v for frame in frames for v in frame]
+        desktop.page_stamp.return_value=('fixed-owner',)
+        class StopBeforeInput(Exception):pass
+        def finished(*_):
+            self.assertEqual(desktop.color.call_count,16)
+            raise StopBeforeInput()
+        desktop.click_at.side_effect=finished
+        elapsed=[0.]
+        with ExitStack() as stack:
+            for obj,key,val in (
+                (draw.base,'hosted',Mock(return_value=True)),(Path,'resolve',Mock(return_value=exe)),
+                (draw.tempfile,'mkdtemp',Mock(return_value='synthetic')),
+                (draw.subprocess,'Popen',Mock(return_value=proc)),(draw.threading,'Thread',Mock()),
+                (draw.base,'expect',Mock(return_value=('12','13'))),
+                (draw,'PencilDesktop',Mock(return_value=desktop)),(draw.base,'cleanup_profile',Mock()),
+                (draw.base,'stop_process',Mock()),(draw.time,'monotonic',Mock(side_effect=lambda:elapsed[0])),
+                (draw.time,'sleep',Mock(side_effect=lambda s:elapsed.__setitem__(0,elapsed[0]+s)))):
+                stack.enter_context(patch.object(obj,key,val))
+            with self.assertRaises(StopBeforeInput):draw.drive(exe)
+        desktop.click_at.assert_called_once_with((52,27),'control')
+        desktop.send.assert_not_called()
+        self.assertEqual(elapsed[0],.05)
+
 if __name__=='__main__': unittest.main()

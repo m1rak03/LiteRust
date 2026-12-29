@@ -117,3 +117,65 @@ fn finished_ack_failure_preserves_exact_oracle_and_categorizes_ordinal() {
         }
     }
 }
+
+#[test]
+fn finished_witness_does_not_hide_terminal_ack_behind_live_model() {
+    use pencil_failure::finished_witness;
+    // Generic labels mirror Drawing/Drawing/Review/Idle; no Win32 calls.
+    let expected = [1u8, 1, 2, 0];
+    let valid = [(1, true, 1), (2, true, 1), (3, true, 2), (4, true, 0)];
+    let mut refused = valid;
+    refused[3] = (4, false, 2); // ordinary refusal may keep Review alive
+    assert_eq!(
+        finished_witness(true, Some(&refused), expected),
+        Err("final ack action refused")
+    );
+    for n in 0..4 {
+        assert_eq!(
+            finished_witness(true, Some(&valid[..n]), expected),
+            Ok(Some("finished-acks-pending"))
+        );
+        assert!(finished_witness(false, Some(&valid[..n]), expected).is_err());
+    }
+    assert_eq!(
+        finished_witness(true, None, expected),
+        Ok(Some("finished-acks-pending"))
+    );
+    assert_eq!(
+        finished_witness(false, None, expected),
+        Err("final ack witness missing")
+    );
+    assert_eq!(
+        finished_witness(true, Some(&valid), expected),
+        Ok(Some("finished-model-retiring"))
+    );
+    assert_eq!(finished_witness(false, Some(&valid), expected), Ok(None));
+    let mut extra = valid.to_vec();
+    extra.push((5, true, 0));
+    assert_eq!(
+        finished_witness(true, Some(&extra), expected),
+        Err("final ack count surplus")
+    );
+    // A pending lease, bad receipt, wrong mode or request order must never
+    // become an acceptance as a consequence of the new failure priority.
+    for live in [false, true] {
+        for bits in 0..16 {
+            for code in 0..81 {
+                for requests in [[1, 2, 3, 4], [1, 2, 2, 4], [2, 1, 3, 4]] {
+                    let mut m = code;
+                    let ack: [(u64, bool, u8); 4] = std::array::from_fn(|i| {
+                        let mode = m % 3;
+                        m /= 3;
+                        (requests[i], bits & (1 << i) != 0, mode)
+                    });
+                    let old_pass =
+                        !live && pencil_failure::final_ack_issue(Some(&ack), expected).is_none();
+                    assert_eq!(
+                        finished_witness(live, Some(&ack), expected) == Ok(None),
+                        old_pass
+                    );
+                }
+            }
+        }
+    }
+}

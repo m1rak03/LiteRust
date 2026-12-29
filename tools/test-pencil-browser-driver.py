@@ -273,7 +273,7 @@ class Transport(unittest.TestCase):
     def test_review_and_finished_waits_report_only_closed_categories(self):
         categories=('review-driver-receipt-pending','review-page-witness-pending',
                     'review-page-witness-not-ready','finished-command-pending',
-                    'finished-model-retiring')
+                    'finished-acks-pending','finished-model-retiring')
         with tempfile.TemporaryDirectory() as root:
             log=Path(root)/'workflow.log'
             for label in categories:

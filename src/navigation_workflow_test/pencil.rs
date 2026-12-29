@@ -395,22 +395,23 @@ impl State {
                 if b.pencil_fixture_surface().is_some() {
                     return Err("native child recreated after review".into());
                 }
-                if model.is_some() {
-                    return self.wait(log, "finished-model-retiring");
-                } // current lease quarantined/retired
                 let ack = b.pencil_fixture_acks();
-                if let Some(error) = super::pencil_failure::final_ack_issue(
+                match super::pencil_failure::finished_witness(
+                    model.is_some(),
                     ack.as_deref(),
                     [Mode::Drawing, Mode::Drawing, Mode::Review, Mode::Idle],
                 ) {
-                    // The exact fixture permit already keeps this bounded
-                    // trace across teardown. No additional native probe; a
-                    // diagnostic write failure cannot soften the rejection.
-                    if let Some((stage, cause)) = b.pencil_fixture_begin_trace() {
-                        let _ = writeln!(log, "pencil-draw-wait: {stage} {cause}");
-                        let _ = log.flush();
+                    Ok(Some(reason)) => return self.wait(log, reason),
+                    Ok(None) => {}
+                    Err(error) => {
+                        // No extra native probe. Never weaken the rejection if
+                        // writing the already-bounded diagnostic trace fails.
+                        if let Some((stage, cause)) = b.pencil_fixture_begin_trace() {
+                            let _ = writeln!(log, "pencil-draw-wait: {stage} {cause}");
+                            let _ = log.flush();
+                        }
+                        return Err(error.into());
                     }
-                    return Err(error.into());
                 }
                 if save() {
                     let f = sidecar(path)?;
