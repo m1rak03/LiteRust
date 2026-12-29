@@ -1,0 +1,148 @@
+name: "Standalone Pencil staged-object identity probe (test-only)"
+on:
+  push:
+    branches: ['dot/pencil-save-stage-probe']
+    paths:
+      - '.github/workflows/pencil-stage-identity-probe.yml'
+      - 'tools/pencil-stage-identity-fixture/**'
+permissions:
+  contents: read
+concurrency:
+  group: pencil-save-stage-probe-only
+  cancel-in-progress: false
+jobs:
+  native-stage-feasibility:
+    if: github.repository == 'm1rak03/LiteRust' && github.event_name == 'push' && github.ref == 'refs/heads/dot/pencil-save-stage-probe' && !github.event.deleted
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Enforce exact owned branch, C103 parent and fixture-only changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Parent = '9bb185f6660625ba317d511c339589ef1d863fa3'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -ne 'm1rak03/LiteRust' -or
+              $env:GITHUB_REF -ne 'refs/heads/dot/pencil-save-stage-probe' -or
+              $env:GITHUB_EVENT_NAME -ne 'push') { throw 'fixture scope refused' }
+          $Head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $Head -ne $env:GITHUB_SHA) { throw 'unexpected checkout' }
+          $Parents = (git rev-list --parents -n 1 HEAD).Trim().Split(' ')
+          if ($LASTEXITCODE -ne 0 -or $Parents.Count -ne 2 -or $Parents[1] -ne $Parent) {
+            throw 'unexpected C103 parent'
+          }
+          $Expected = @(
+            'A@@t.github/workflows/pencil-stage-identity-probe.yml',
+            'A@@ttools/pencil-stage-identity-fixture/Cargo.toml',
+            'A@@ttools/pencil-stage-identity-fixture/Cargo.lock',
+            'A@@ttools/pencil-stage-identity-fixture/src/lib.rs',
+            'A@@ttools/pencil-stage-identity-fixture/src/native.rs'
+          ) | ForEach-Object { $_.Replace('@@t', [string][char]9) }
+          $Actual = @(git diff --name-status --no-renames $Parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $Actual.Count -ne $Expected.Count -or
+              @(Compare-Object $Expected $Actual -CaseSensitive).Count -ne 0) {
+            throw 'non-fixture changes refused'
+          }
+          # Enforce exact source bytes even if hosted Git defaults to autocrlf.
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'checkout normalization failed' }
+          $Hashes = [ordered]@{
+            'tools/pencil-stage-identity-fixture/Cargo.toml' = 'ff052183bdaca52ffa67076f88bf5581b8be2e2a5ed60f8a2c1bda3715cc2d79'
+            'tools/pencil-stage-identity-fixture/Cargo.lock' = '88f64ce24924218c76872aab8c1b79b9ec7e3c87290802811793e19082ffde5d'
+            'tools/pencil-stage-identity-fixture/src/lib.rs' = '5c3acf64d8dea4ae70e6d90f5d8f83a077e6378cdd8490a03bcb6685441da3e7'
+            'tools/pencil-stage-identity-fixture/src/native.rs' = '95e6bc064b96f953d325af0baa0a2f0e3ce206a7f9034e517334193421c44641'
+          }
+          foreach ($Path in $Hashes.Keys) {
+            git checkout-index --force -- $Path
+            if ($LASTEXITCODE -ne 0) { throw 'fixture source normalization failed' }
+            $Observed = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($Observed -ne $Hashes[$Path]) { throw 'fixture checksum mismatch' }
+            Write-Host ("source-sha256 " + [IO.Path]::GetFileName($Path) + " " + $Observed)
+          }
+          $Tree = (git rev-parse 'HEAD^{tree}').Trim()
+          $WorkflowBlob = (git rev-parse 'HEAD:.github/workflows/pencil-stage-identity-probe.yml').Trim()
+          if ($LASTEXITCODE -ne 0 -or $Tree -notmatch '^[0-9a-f]{40}$' -or
+              $WorkflowBlob -notmatch '^[0-9a-f]{40}$') { throw 'source provenance unavailable' }
+          Write-Host "parent=$Parent head=$Head tree=$Tree workflow-blob=$WorkflowBlob"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: '1.101.0'
+          components: rustfmt, clippy
+      - name: Isolated native identity, replacement and cleanup matrix
+        shell: pwsh
+        working-directory: tools/pencil-stage-identity-fixture
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $Compiler = @(rustc -Vv)
+          if ($LASTEXITCODE -ne 0 -or
+              $Compiler -notcontains 'release: 1.101.0' -or
+              $Compiler -notcontains 'commit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25' -or
+              $Compiler -notcontains 'host: x86_64-pc-windows-msvc') {
+            throw 'unexpected compiler'
+          }
+          Write-Host 'rustc 1.101.0 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25 x86_64-pc-windows-msvc'
+          $Run = Join-Path $env:RUNNER_TEMP ('pencil-stage-only-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $Run -ErrorAction Stop
+          $FixtureRoot = Join-Path $Run 'owned-fixture-temp'
+          $null = New-Item -ItemType Directory -Path $FixtureRoot -ErrorAction Stop
+          $env:LITERUST_PENCIL_FIXTURE_ROOT = $FixtureRoot
+          $env:CARGO_TARGET_DIR = Join-Path $Run 'build'
+          function Invoke-FixtureCargo {
+            param([string] $Name, [string[]] $CargoArgs)
+            $Log = Join-Path $Run ($Name + '.log')
+            & cargo @CargoArgs *> $Log
+            $Code = $LASTEXITCODE
+            # No full raw logs, filesystem paths, descriptors or identities in CI.
+            # Only bounded, whitelisted synthetic test status lines.
+            $Lines = @(Get-Content -LiteralPath $Log | Where-Object {
+              $_ -match '^test (native|reference_model)::[a-z0-9_]+ \.\.\. (ok|FAILED|ignored.*)$' -or
+              $_ -match '^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored;' -or
+              $_ -match '^fixture-stage case=(missing|present|busy|readonly) phase=(baseline-rename|retained-rename|retained-destination-identity) result=(start|ok|error-[0-9a-f]{8})$'
+            } | Select-Object -First 48)
+            foreach ($Line in $Lines) {
+              if ($Line.Length -le 200) { Write-Host $Line }
+            }
+            Write-Host "$Name exit=$Code"
+            if ($Code -ne 0) { throw "synthetic gate $Name failed" }
+          }
+          # Fetch only locked build dependencies, then all checks run offline.
+          Invoke-FixtureCargo -Name 'locked-dependencies' -CargoArgs @('fetch','--locked')
+          Invoke-FixtureCargo -Name 'fmt' -CargoArgs @('fmt','--all','--check')
+          Invoke-FixtureCargo -Name 'strict-clippy' -CargoArgs @('clippy','--locked','--offline','--all-targets','--','-D','warnings')
+          Invoke-FixtureCargo -Name 'pure-default' -CargoArgs @('test','--locked','--offline')
+          Invoke-FixtureCargo -Name 'native-only' -CargoArgs @('test','--locked','--offline','--','--ignored','--show-output','--test-threads=1')
+          # Actual native checks must have run; no empty/filtered "success".
+          $NativeLog = Join-Path $Run 'native-only.log'
+          $NativeExpected = @(
+            'absent_and_existing_target_match_synchronous_baseline',
+            'busy_and_readonly_target_do_not_silently_change_old_semantics',
+            'exact_handle_cleanup_before_rename_and_changed_prior_refusal',
+            'possible_publication_after_later_proof_failure_never_deletes_committed_object'
+          )
+          foreach ($Test in $NativeExpected) {
+            $Pattern = '^test native::' + $Test + ' \.\.\. ok$'
+            if (-not (Select-String -Quiet -LiteralPath $NativeLog -Pattern $Pattern)) {
+              throw 'missing exact native fixture evidence'
+            }
+          }
+          if (-not (Select-String -Quiet -LiteralPath $NativeLog -Pattern '^test result: ok\. 4 passed; 0 failed; 0 ignored;')) {
+            throw 'unexpected native count'
+          }
+          $PureLog = Join-Path $Run 'pure-default.log'
+          if (-not (Select-String -Quiet -LiteralPath $PureLog -Pattern '^test result: ok\. 2 passed; 0 failed; 4 ignored;')) {
+            throw 'unexpected default fixture count'
+          }
+          $Residue = @(Get-ChildItem -LiteralPath $FixtureRoot -Force)
+          if ($Residue.Count -ne 0) { throw 'unexpected disposable fixture residue' }
+          Write-Host 'fixture-only native 4/4, pure 2/2, disposable residue 0 (not product admission)'
+          Write-Host 'owner/DACL scope: inherited/default ACL only; distinct explicit ACL remains unqualified (no permissions changed)'
