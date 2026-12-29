@@ -410,7 +410,11 @@ impl State {
                             let _ = writeln!(log, "pencil-draw-wait: {stage} {cause}");
                             let _ = log.flush();
                         }
-                        return Err(error.into());
+                        return Err(super::pencil_failure::final_refusal_detail(
+                            error,
+                            b.pencil_fixture_final_refusal(),
+                        )
+                        .into());
                     }
                 }
                 if save() {

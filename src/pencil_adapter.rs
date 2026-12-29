@@ -81,6 +81,9 @@ pub struct FixturePermit {
     // Shared by the owning hosted fixture only. Survives adapter teardown;
     // do not recreate a lease, repeat a native probe, or retain native data.
     begin: Rc<Cell<(&'static str, &'static str)>>,
+    // First produced negative final-action receipt; fixture scope only.
+    // Never stores request IDs, owner data, or storage/host error strings.
+    final_refusal: Rc<Cell<Option<&'static str>>>,
 }
 impl FixturePermit {
     pub fn admit(lock: &crate::profile::ProfileLock, source: &str) -> Option<Self> {
@@ -132,6 +135,7 @@ impl FixturePermit {
         Some(Self {
             source: source.into(),
             begin: Rc::new(Cell::new(("draw-begin-not-dispatched", "draw-awaiting"))),
+            final_refusal: Rc::new(Cell::new(None)),
             lock: std::sync::Arc::downgrade(lock.pencil_token()),
         })
     }
@@ -143,6 +147,14 @@ impl FixturePermit {
     }
     pub fn fixture_begin_trace(&self) -> (&'static str, &'static str) {
         self.begin.get()
+    }
+    pub fn fixture_final_refusal(&self) -> Option<&'static str> {
+        self.final_refusal.get()
+    }
+    fn final_refused(&self, ack: Option<&Ack>, category: &'static str) {
+        if ack.is_some_and(|a| !a.ok) && self.final_refusal.get().is_none() {
+            self.final_refusal.set(Some(category));
+        }
     }
     fn failed(&self, cause: &'static str) {
         let (stage, old) = self.begin.get();
@@ -610,13 +622,25 @@ impl Adapter {
             self.teardown();
             return Err(Error::Owner);
         }
-        let action = match self.state.accept(command.clone()) {
-            Ok(a) => a,
-            Err(_) => {
-                self.fixture_error(Error::State);
-                return self.state.refuse(&command).map(Some).ok_or(Error::State);
-            }
-        };
+        let action =
+            match self.state.accept(command.clone()) {
+                Ok(a) => a,
+                Err(_) => {
+                    self.fixture_error(Error::State);
+                    return self
+                        .state
+                        .refuse(&command)
+                        .inspect(|ack| {
+                            if let Some(f) = self.fixture.as_ref().filter(|_| {
+                                matches!(command.command, Action::Save | Action::Dismiss)
+                            }) {
+                                f.final_refused(Some(ack), "command-refused");
+                            }
+                        })
+                        .map(Some)
+                        .ok_or(Error::State);
+                }
+            };
         let result = self.command_inner(action, live);
         if let Err(e) = &result {
             self.fixture_error(*e);
@@ -738,7 +762,13 @@ impl Adapter {
                         Ok(None)
                     }
                     // Busy poll may be in flight; no implicit retry.
-                    Err(host::Error::Busy) => ack(&mut self.state, Completion::Refused),
+                    Err(host::Error::Busy) => {
+                        ack(&mut self.state, Completion::Refused).inspect(|ack| {
+                            if let Some(f) = &self.fixture {
+                                f.final_refused(ack.as_ref(), "save-host-busy");
+                            }
+                        })
+                    }
                     Err(_) => Err(Error::Owner),
                 }
             }
@@ -997,6 +1027,11 @@ impl Adapter {
                                     .complete(Completion::Refused)
                                     .map(Some)
                                     .map_err(|_| Error::State)
+                                    .inspect(|ack| {
+                                        if let Some(f) = &self.fixture {
+                                            f.final_refused(ack.as_ref(), "save-storage-refused");
+                                        }
+                                    })
                             }
                             Err(_) => Err(Error::Storage),
                         }

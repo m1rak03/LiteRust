@@ -179,3 +179,42 @@ fn finished_witness_does_not_hide_terminal_ack_behind_live_model() {
         }
     }
 }
+
+#[test]
+fn exact_final_refusal_witness_is_categorical_and_does_not_overwrite_other_failures() {
+    use pencil_failure::{cause, final_refusal_detail, finished_witness};
+    let expected = [1u8, 1, 2, 0];
+    let accepted = [(1, true, 1), (2, true, 1), (3, true, 2), (4, true, 0)];
+    let mut refused = accepted;
+    refused[3] = (4, false, 2);
+    let issue = finished_witness(true, Some(&refused), expected).unwrap_err();
+    assert_eq!(issue, "final ack action refused");
+    for (witness, expected_category) in [
+        (Some("command-refused"), "final-ack-action-command-refused"),
+        (Some("save-host-busy"), "final-ack-action-save-host-busy"),
+        (
+            Some("save-storage-refused"),
+            "final-ack-action-save-storage-refused",
+        ),
+        (Some("save-storage-unchanged"), "final-ack-action-refused"),
+        (Some("unknown raw secret"), "final-ack-action-refused"),
+        (None, "final-ack-action-refused"),
+    ] {
+        assert_eq!(
+            cause(final_refusal_detail(issue, witness)),
+            Some(expected_category)
+        );
+        for other in [
+            "final ack count zero",
+            "final ack done refused",
+            "final ack order",
+        ] {
+            assert_eq!(final_refusal_detail(other, witness), other);
+        }
+        assert_eq!(
+            finished_witness(true, Some(&accepted), expected),
+            Ok(Some("finished-model-retiring"))
+        );
+        assert_eq!(finished_witness(false, Some(&accepted), expected), Ok(None));
+    }
+}

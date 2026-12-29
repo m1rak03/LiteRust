@@ -340,6 +340,10 @@ impl Browser {
         let state = self.pencil_window.try_borrow().ok()?;
         Some(state.fixture.as_ref()?.fixture_begin_trace())
     }
+    pub(super) fn pencil_fixture_final_refusal(&self) -> Option<&'static str> {
+        let state = self.pencil_window.try_borrow().ok()?;
+        state.fixture.as_ref()?.fixture_final_refusal()
+    }
     pub(super) fn pencil_fixture_count(&self) -> Option<usize> {
         let state = self.pencil_window.try_borrow().ok()?;
         state.fixture.as_ref()?;

@@ -61,6 +61,23 @@ pub(super) fn finished_witness<M: Copy + Eq>(
     Ok(live.then_some("finished-model-retiring"))
 }
 
+/// Explain only a proved final-action refusal. The source is the fixture's
+/// first negative-ACK witness, never a raw host or storage error. This cannot
+/// change the oracle or turn an incomplete/failed receipt into a PASS.
+pub(super) fn final_refusal_detail(
+    error: &'static str,
+    witness: Option<&'static str>,
+) -> &'static str {
+    match (error, witness) {
+        ("final ack action refused", Some("command-refused")) => "final ack action command refused",
+        ("final ack action refused", Some("save-host-busy")) => "final ack action save host busy",
+        ("final ack action refused", Some("save-storage-refused")) => {
+            "final ack action save storage refused"
+        }
+        _ => error,
+    }
+}
+
 pub(super) fn cause(message: &str) -> Option<&'static str> {
     Some(match message {
         "fixture root missing" | "no profile root" => "receipt-scope",
@@ -75,6 +92,9 @@ pub(super) fn cause(message: &str) -> Option<&'static str> {
         "final ack undo refused" => "final-ack-undo-refused",
         "final ack done refused" => "final-ack-done-refused",
         "final ack action refused" => "final-ack-action-refused",
+        "final ack action command refused" => "final-ack-action-command-refused",
+        "final ack action save host busy" => "final-ack-action-save-host-busy",
+        "final ack action save storage refused" => "final-ack-action-save-storage-refused",
         "final ack begin mode" => "final-ack-begin-mode",
         "final ack undo mode" => "final-ack-undo-mode",
         "final ack done mode" => "final-ack-done-mode",

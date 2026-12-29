@@ -462,7 +462,9 @@ class Transport(unittest.TestCase):
         labels=('final-ack-witness-missing','final-ack-count-zero','final-ack-count-one',
                 'final-ack-count-two','final-ack-count-three','final-ack-count-surplus',
                 'final-ack-begin-refused','final-ack-undo-refused','final-ack-done-refused',
-                'final-ack-action-refused','final-ack-begin-mode','final-ack-undo-mode',
+                'final-ack-action-refused','final-ack-action-command-refused',
+                'final-ack-action-save-host-busy','final-ack-action-save-storage-refused',
+                'final-ack-begin-mode','final-ack-undo-mode',
                 'final-ack-done-mode','final-ack-action-mode','final-ack-order')
         with tempfile.TemporaryDirectory() as root:
             log=Path(root)/'workflow.log'
@@ -476,6 +478,9 @@ class Transport(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'Invalid') as caught:
                 driver.Reports(root,Live()).step(r'PASS pencil',.05)
             self.assertNotIn('private-key',str(caught.exception))
+            log.write_text('pencil-fail: finished final-ack-action-save-storage-unchanged\n')
+            with self.assertRaisesRegex(RuntimeError,'Invalid'):
+                driver.Reports(root,Live()).step(r'PASS pencil',.05)
 
     def test_fatal_vocabulary_matches_rust_and_stage_is_not_raw(self):
         import re
