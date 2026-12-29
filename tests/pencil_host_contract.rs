@@ -577,3 +577,342 @@ fn save_probe_reports_first_denial_without_reobserving_or_relaxing_deadline() {
         assert_eq!(accepted, accepted_expected, "case {case}");
     }
 }
+
+#[test]
+fn explicit_save_serializes_after_only_a_live_poll_and_uses_fresh_proof() {
+    let n = native();
+    let t = Instant::now();
+    for arrival in 0..4 {
+        let mut h = Host::default();
+        ready(&mut h, &n, t);
+        let at = t + Duration::from_millis(250);
+        let mut c = h.poll(Some(&n), at).unwrap().unwrap();
+        let epoch = c.ticket.epoch();
+        let mut accepted = at;
+        for (i, v) in [root(), metrics(), sample(0, 100), root()]
+            .into_iter()
+            .enumerate()
+        {
+            let now = at + Duration::from_millis(i as u64);
+            if i == arrival {
+                accepted = now;
+                // Actual C101 conflict: a read-only poll owns the one flight.
+                assert!(matches!(h.verify_save(Some(&n), now), Err(Error::Busy)));
+                let before = h.deadline();
+                assert!(matches!(
+                    h.request_explicit_save(Some(&n), now, now, (1u64 << 53) - 1),
+                    Ok(None)
+                ));
+                assert_eq!(h.deadline(), before);
+                assert!(matches!(
+                    h.request_explicit_save(Some(&n), now, now, 18),
+                    Err(Error::Busy)
+                ));
+                assert!(h.take_save_authorization(Some(&n), now).is_none());
+            }
+            let poll_ticket = c.ticket;
+            let result = reply(&mut h, &n, now, c, v).unwrap();
+            if i == 3 {
+                c = match result {
+                    Progress::SaveAfterPoll { call, request } => {
+                        assert_eq!(request, (1u64 << 53) - 1);
+                        assert_eq!(call.ticket.epoch(), epoch);
+                        assert_ne!(call.ticket, poll_ticket);
+                        call
+                    }
+                    _ => panic!("original explicit Save must start once after exact Poll reply"),
+                };
+            } else {
+                c = match result {
+                    Progress::Next(call) => call,
+                    _ => panic!("Poll must finish its own proof first"),
+                };
+            }
+        }
+        assert_eq!(c.method, "Page.getFrameTree");
+        let now = at + Duration::from_millis(4);
+        assert!(h.deadline().unwrap() <= accepted + Duration::from_secs(4));
+        assert!(h.take_save_authorization(Some(&n), now).is_none());
+        assert!(matches!(
+            h.request_explicit_save(Some(&n), now, now, 18),
+            Err(Error::Busy)
+        ));
+        assert!(h.poll(Some(&n), now).unwrap().is_none());
+        c = next(&mut h, &n, now, c, root());
+        assert_eq!(c.method, "Page.getLayoutMetrics");
+        c = next(&mut h, &n, now, c, metrics());
+        assert_eq!(c.method, "Runtime.callFunctionOn");
+        c = next(&mut h, &n, now, c, sample(0, 100));
+        assert_eq!(c.method, "Page.getFrameTree");
+        assert!(h.take_save_authorization(Some(&n), now).is_none());
+        assert!(matches!(
+            reply(&mut h, &n, now, c, root()),
+            Ok(Progress::SaveReady)
+        ));
+        let boundary = now + Duration::from_millis(50);
+        assert!(h.take_save_authorization(Some(&n), boundary).is_some());
+        assert!(h.take_save_authorization(Some(&n), boundary).is_none());
+    }
+}
+
+#[test]
+fn queued_explicit_save_fails_closed_on_revocation_stale_owner_timeout_wrong_ticket_and_old_epoch()
+{
+    let n = native();
+    let t = Instant::now();
+    let at = t + Duration::from_millis(250);
+    for case in 0..5 {
+        let mut h = Host::default();
+        ready(&mut h, &n, t);
+        let mut poll = h.poll(Some(&n), at).unwrap().unwrap();
+        let first = poll.ticket;
+        assert!(matches!(
+            h.request_explicit_save(Some(&n), at, at, 17),
+            Ok(None)
+        ));
+        match case {
+            0 => {
+                h.revoker().unwrap().revoke();
+            }
+            1 => {}
+            2 => {}
+            3 => poll = next(&mut h, &n, at, poll, root()),
+            4 => {
+                h.revoke();
+                let cleanup = h.take_cleanup().unwrap();
+                h.acknowledge_cleanup(cleanup.epoch, true).unwrap();
+                ready(&mut h, &n, at);
+                assert!(matches!(
+                    h.reply(Some(&n), at, first, Some(&root().to_string())),
+                    Ok(Progress::Ignored)
+                ));
+                assert!(h.take_save_authorization(Some(&n), at).is_none());
+                continue;
+            }
+            _ => unreachable!(),
+        }
+        let mut changed = n.clone();
+        changed.navigation += 1;
+        let (owner, time, ticket) = match case {
+            1 => (&changed, at, poll.ticket),
+            2 => (&n, at + Duration::from_millis(901), poll.ticket),
+            3 => (&n, at, first),
+            _ => (&n, at, poll.ticket),
+        };
+        assert!(h
+            .reply(Some(owner), time, ticket, Some(&root().to_string()))
+            .is_err());
+        assert!(h.take_save_authorization(Some(&n), time).is_none());
+        assert!(h.poll(Some(&n), time).is_err());
+    }
+}
+
+#[test]
+fn explicit_save_waits_for_poll_only_and_rejects_invalid_timestamp() {
+    let n = native();
+    let t = Instant::now();
+    let mut h = Host::default();
+    let begin_call = h.begin(&n, t).unwrap();
+    assert!(matches!(
+        h.request_explicit_save(Some(&n), t, t, 17),
+        Err(Error::Busy)
+    ));
+    h.revoke();
+    let cleanup = h.take_cleanup().unwrap();
+    h.acknowledge_cleanup(cleanup.epoch, true).unwrap();
+    ready(&mut h, &n, t);
+    assert!(matches!(
+        h.reply(Some(&n), t, begin_call.ticket, Some(&root().to_string())),
+        Ok(Progress::Ignored)
+    ));
+    assert!(matches!(
+        h.request_explicit_save(Some(&n), t, t + Duration::from_millis(1), 17),
+        Err(Error::Timeout)
+    ));
+    let call = h
+        .request_explicit_save(Some(&n), t, t, 17)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        h.request_explicit_save(Some(&n), t, t, 18),
+        Err(Error::Busy)
+    ));
+    assert!(h.take_save_authorization(Some(&n), t).is_none());
+    let call = next(&mut h, &n, t, call, root());
+    let call = next(&mut h, &n, t, call, metrics());
+    let call = next(&mut h, &n, t, call, sample(0, 100));
+    assert!(matches!(
+        reply(&mut h, &n, t, call, root()),
+        Ok(Progress::SaveReady)
+    ));
+    assert!(h.take_save_authorization(Some(&n), t).is_some());
+    assert!(h.take_save_authorization(Some(&n), t).is_none());
+}
+
+#[test]
+fn waiting_for_poll_cannot_renew_original_explicit_save_deadline() {
+    let n = native();
+    let accepted = Instant::now();
+    // Synthetic aged accepted intent; deliberately separate from the fresh
+    // owner proof time, to exercise the absolute command cap.
+    let ready_at = accepted + Duration::from_millis(3500);
+    let at = accepted + Duration::from_millis(3750);
+    let cap = accepted + Duration::from_secs(4);
+    let mut h = Host::default();
+    ready(&mut h, &n, ready_at);
+    let poll = h.poll(Some(&n), at).unwrap().unwrap();
+    assert!(matches!(
+        h.request_explicit_save(Some(&n), at, accepted, 17),
+        Ok(None)
+    ));
+    let poll = next(&mut h, &n, at, poll, root());
+    let poll = next(&mut h, &n, at, poll, metrics());
+    let poll = next(&mut h, &n, at, poll, sample(0, 100));
+    let fresh = match reply(&mut h, &n, at, poll, root()).unwrap() {
+        Progress::SaveAfterPoll { call, request } => {
+            assert_eq!(request, 17);
+            call
+        }
+        _ => panic!("expected first Save proof"),
+    };
+    // Fresh step (900ms) and verified age (1200ms) would permit this
+    // callback if the absolute accepted-command cap had been reset.
+    assert_eq!(h.deadline(), Some(cap));
+    assert!(matches!(
+        reply(&mut h, &n, cap, fresh, root()),
+        Err(Error::Timeout)
+    ));
+    assert!(h.take_save_authorization(Some(&n), cap).is_none());
+}
+
+#[test]
+fn waiting_and_final_authorization_both_respect_accepted_time_cap() {
+    let n = native();
+    let accepted = Instant::now();
+    let cap = accepted + Duration::from_secs(4);
+    let ready_at = accepted + Duration::from_millis(3600);
+    let at = accepted + Duration::from_millis(3850);
+    for finish_poll in [false, true] {
+        let mut h = Host::default();
+        ready(&mut h, &n, ready_at);
+        let poll = h.poll(Some(&n), at).unwrap().unwrap();
+        assert!(matches!(
+            h.request_explicit_save(Some(&n), at, accepted, 17),
+            Ok(None)
+        ));
+        assert_eq!(h.deadline(), Some(cap));
+        if !finish_poll {
+            assert!(matches!(
+                reply(&mut h, &n, cap, poll, root()),
+                Err(Error::Timeout)
+            ));
+            assert!(h.take_save_authorization(Some(&n), cap).is_none());
+            continue;
+        }
+        let poll = next(&mut h, &n, at, poll, root());
+        let poll = next(&mut h, &n, at, poll, metrics());
+        let poll = next(&mut h, &n, at, poll, sample(0, 100));
+        let c = match reply(&mut h, &n, at, poll, root()).unwrap() {
+            Progress::SaveAfterPoll { call, request } => {
+                assert_eq!(request, 17);
+                call
+            }
+            _ => panic!("waiting Save did not start first proof"),
+        };
+        let proof_at = cap - Duration::from_millis(1);
+        let c = next(&mut h, &n, proof_at, c, root());
+        let c = next(&mut h, &n, proof_at, c, metrics());
+        let c = next(&mut h, &n, proof_at, c, sample(0, 100));
+        assert!(matches!(
+            reply(&mut h, &n, proof_at, c, root()),
+            Ok(Progress::SaveReady)
+        ));
+        let auth = h.take_save_authorization(Some(&n), proof_at).unwrap();
+        let (accepted, reason) = auth.with_probe_report(
+            || (Some(n.clone()), cap + Duration::from_millis(1)),
+            |current| current().is_some(),
+        );
+        assert!(!accepted);
+        assert_eq!(
+            reason,
+            Some(literust_browser::pencil_host::SaveProbeDenial::Expired)
+        );
+    }
+}
+
+#[test]
+fn direct_save_retains_original_dispatch_relative_50_and_250ms_boundaries() {
+    let n = native();
+    let accepted = Instant::now();
+    // Artificially aged request time makes a deferred-only deadline visible.
+    // The direct path must still use the original actual dispatch timestamp.
+    let at = accepted + Duration::from_millis(3800);
+    for ms in [50, 51] {
+        let mut h = Host::default();
+        ready(&mut h, &n, at);
+        let c = h
+            .request_explicit_save(Some(&n), at, accepted, 17)
+            .unwrap()
+            .unwrap();
+        let proof_at = at + Duration::from_millis(300);
+        let c = next(&mut h, &n, proof_at, c, root());
+        let c = next(&mut h, &n, proof_at, c, metrics());
+        let c = next(&mut h, &n, proof_at, c, sample(0, 100));
+        assert!(matches!(
+            reply(&mut h, &n, proof_at, c, root()),
+            Ok(Progress::SaveReady)
+        ));
+        assert_eq!(
+            h.take_save_authorization(Some(&n), proof_at + Duration::from_millis(ms))
+                .is_some(),
+            ms == 50
+        );
+    }
+    // All earlier deadlines are still live. The sample (dispatched at
+    // sample_at), NOT the later root verification, sets this shorter cap.
+    for (verify_ms, take_ms, can_take) in [(249, 250, true), (249, 251, false), (250, 250, false)] {
+        let mut h = Host::default();
+        ready(&mut h, &n, at);
+        let sample_at = at + Duration::from_millis(300);
+        let c = h
+            .request_explicit_save(Some(&n), at, accepted, 17)
+            .unwrap()
+            .unwrap();
+        let c = next(&mut h, &n, sample_at, c, root());
+        let c = next(&mut h, &n, sample_at, c, metrics());
+        let c = next(&mut h, &n, sample_at, c, sample(0, 100));
+        let result = reply(
+            &mut h,
+            &n,
+            sample_at + Duration::from_millis(verify_ms),
+            c,
+            root(),
+        );
+        if verify_ms == 250 {
+            assert!(matches!(result, Err(Error::Timeout)));
+            assert!(h.revoker().unwrap().revoked());
+        } else {
+            assert!(matches!(result, Ok(Progress::SaveReady)));
+        }
+        let auth = h.take_save_authorization(Some(&n), sample_at + Duration::from_millis(take_ms));
+        assert_eq!(auth.is_some(), can_take);
+        if let Some(auth) = auth {
+            let mut observations = 0;
+            let (granted, denial) = auth.with_probe_report(
+                || {
+                    observations += 1;
+                    (
+                        Some(n.clone()),
+                        sample_at + Duration::from_millis(249 + observations),
+                    )
+                },
+                |current| [current().is_some(), current().is_some()],
+            );
+            assert_eq!(granted, [true, false]);
+            assert_eq!(
+                denial,
+                Some(literust_browser::pencil_host::SaveProbeDenial::Expired)
+            );
+        }
+    }
+}

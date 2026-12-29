@@ -181,3 +181,29 @@ fn normal_test_process_has_no_hosted_fixture_authority_even_with_owned_lock() {
     assert!(!root.0.join("pencil-drawings.json").exists());
     drop(lock);
 }
+
+#[test]
+fn pending_save_identity_cannot_be_replaced_while_waiting_or_survive_retirement() {
+    let mut st = session();
+    st.accept(request(&st, Action::Begin, 1)).unwrap();
+    assert_eq!(st.pending_save_request(), None);
+    st.complete(Completion::Began).unwrap();
+    st.stroke(1).unwrap();
+    st.accept(request(&st, Action::Done, 2)).unwrap();
+    st.complete(Completion::Reviewed {
+        remaining: 1,
+        child_destroyed: true,
+    })
+    .unwrap();
+    let req = request(&st, Action::Save, 3);
+    st.accept(req.clone()).unwrap();
+    assert_eq!(st.pending_save_request(), Some(3));
+    assert!(st.accept(req).is_err());
+    let replacement = request(&st, Action::Save, 4);
+    assert!(st.accept(replacement.clone()).is_err());
+    assert!(st.refuse(&replacement).is_none());
+    assert_eq!(st.pending_save_request(), Some(3));
+    st.retire();
+    assert_eq!(st.pending_save_request(), None);
+    assert!(st.complete(Completion::Saved).is_err());
+}

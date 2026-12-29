@@ -622,6 +622,9 @@ impl Adapter {
             self.teardown();
             return Err(Error::Owner);
         }
+        // Conservative timestamp immediately before accepting the command.
+        // Waiting behind a Poll must never extend this accepted-time budget.
+        let accepted_at = Instant::now();
         let action =
             match self.state.accept(command.clone()) {
                 Ok(a) => a,
@@ -641,14 +644,19 @@ impl Adapter {
                         .ok_or(Error::State);
                 }
             };
-        let result = self.command_inner(action, live);
+        let result = self.command_inner(action, live, accepted_at);
         if let Err(e) = &result {
             self.fixture_error(*e);
             self.teardown();
         }
         result
     }
-    fn command_inner(&mut self, action: Action, live: &Live<'_>) -> Result<Option<Ack>> {
+    fn command_inner(
+        &mut self,
+        action: Action,
+        live: &Live<'_>,
+        accepted_at: Instant,
+    ) -> Result<Option<Ack>> {
         let ack = |st: &mut State, c| st.complete(c).map(Some).map_err(|_| Error::State);
         match action {
             Action::Begin => {
@@ -756,12 +764,21 @@ impl Adapter {
                 if self.surface.is_some() || self.draft.is_none() {
                     return Err(Error::State);
                 }
-                match self.host.verify_save(live.checked(), Instant::now()) {
-                    Ok(call) => {
+                let request = self.state.pending_save_request().ok_or(Error::State)?;
+                match self.host.request_explicit_save(
+                    live.checked(),
+                    Instant::now(),
+                    accepted_at,
+                    request,
+                ) {
+                    Ok(Some(call)) => {
                         self.submit(call)?;
                         Ok(None)
                     }
-                    // Busy poll may be in flight; no implicit retry.
+                    // The same pending toolbar command awaits an already
+                    // owned Poll. No Save proof/write has been attempted.
+                    Ok(None) => Ok(None),
+                    // Any other busy state remains refused; never retry a Save.
                     Err(host::Error::Busy) => {
                         ack(&mut self.state, Completion::Refused).inspect(|ack| {
                             if let Some(f) = &self.fixture {
@@ -884,6 +901,19 @@ impl Adapter {
                 {
                     Progress::Ignored => Ok(None),
                     Progress::Next(call) => {
+                        self.submit(call)?;
+                        Ok(None)
+                    }
+                    Progress::SaveAfterPoll { call, request } => {
+                        if self.state.pending_save_request() != Some(request)
+                            || self.surface.is_some()
+                            || self.draft.is_none()
+                        {
+                            return Err(Error::State);
+                        }
+                        // Owner, native focus/geometry and the ORIGINAL lease
+                        // still have to be live before the fresh Save proof.
+                        self.live(live)?;
                         self.submit(call)?;
                         Ok(None)
                     }

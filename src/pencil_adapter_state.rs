@@ -182,6 +182,17 @@ impl State {
     pub fn pending(&self) -> Option<Action> {
         self.pending.as_ref().map(|p| p.command)
     }
+    /// Only an accepted, still-pending explicit Save. A retired state or a
+    /// different pending action cannot authorize continuation after a Poll.
+    pub fn pending_save_request(&self) -> Option<u64> {
+        if self.dead {
+            return None;
+        }
+        self.pending
+            .as_ref()
+            .filter(|p| p.command == Action::Save)
+            .map(|p| p.request)
+    }
     fn bump(&mut self) -> Result<(), Error> {
         let Some(r) = self.revision.checked_add(1).filter(|r| *r <= JS_MAX) else {
             self.retire();

@@ -160,6 +160,12 @@ pub enum Progress {
     Next(Call),
     Ready,
     SaveReady,
+    /// An explicitly accepted Save waited behind an existing Poll. The
+    /// adapter must revalidate the SAME pending request before dispatch.
+    SaveAfterPoll {
+        call: Call,
+        request: u64,
+    },
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -252,6 +258,10 @@ struct Metrics {
     layout: [u32; 2],
     visual: [u32; 2],
 }
+struct DeferredSave {
+    request: u64,
+    accepted_at: Instant,
+}
 struct Lease {
     epoch: u64,
     native: NativeSnapshot,
@@ -268,6 +278,10 @@ struct Lease {
     last_seen: Instant,
     sample_dispatched: Option<Instant>,
     save_until: Option<Instant>,
+    // One accepted Save intent, deferred only behind this same lease's Poll.
+    // Retained until the fresh Save proof completes, solely to bound its
+    // accepted-time budget. Never holds proof, draft, or write permission.
+    deferred_save: Option<DeferredSave>,
 }
 /// Explicit cleanup to the ORIGINAL controller only (not the current page).
 /// Execute in order, wait for real completion and then acknowledge. Even if
@@ -368,6 +382,7 @@ impl Host {
             last_seen: now,
             sample_dispatched: None,
             save_until: None,
+            deferred_save: None,
         };
         let c = lease.start(Intent::Begin, now)?;
         self.lease = Some(lease);
@@ -441,6 +456,10 @@ impl Host {
             .as_ref()
             .is_some_and(|f| now >= f.deadline || now.duration_since(f.start) >= FLIGHT_TIMEOUT)
             || l.last_ok.is_some_and(|x| now.duration_since(x) >= MAX_AGE)
+            || l.deferred_save.as_ref().is_some_and(|s| {
+                now.checked_duration_since(s.accepted_at)
+                    .is_none_or(|age| age >= FLIGHT_TIMEOUT)
+            })
         {
             Err(Error::Timeout)
         } else {
@@ -465,8 +484,13 @@ impl Host {
         } else {
             l.last_ok?.checked_add(PROBE_INTERVAL)?
         };
-        Some(if let Some(t) = l.last_ok {
+        let next = if let Some(t) = l.last_ok {
             next.min(t.checked_add(MAX_AGE)?)
+        } else {
+            next
+        };
+        Some(if let Some(waiting) = &l.deferred_save {
+            next.min(waiting.accepted_at.checked_add(FLIGHT_TIMEOUT)?)
         } else {
             next
         })
@@ -534,6 +558,47 @@ impl Host {
             return Err(Error::Unavailable);
         }
         l.start(Intent::Save, now)
+    }
+    /// The adapter has accepted a unique explicit Save in passive Review.
+    /// A periodic Poll may already own the sole flight; keep that one request
+    /// pending until the Poll completes successfully. Never retry a failed
+    /// Save, interrupt a flight, or reuse a Poll result as Save authority.
+    pub fn request_explicit_save(
+        &mut self,
+        n: Option<&NativeSnapshot>,
+        now: Instant,
+        accepted_at: Instant,
+        request: u64,
+    ) -> Result<Option<Call>, Error> {
+        let l = self.live(n, now)?;
+        // Same valid JS integer range used by the accepted toolbar Command.
+        if request == 0 || request >= (1u64 << 53) {
+            return Err(Error::Invalid);
+        }
+        if accepted_at > now {
+            return Err(Error::Timeout);
+        }
+        if l.deferred_save.is_some() {
+            return Err(Error::Busy);
+        }
+        if let Some(f) = &l.flight {
+            if f.intent != Intent::Poll || l.baseline.is_none() {
+                return Err(Error::Busy);
+            }
+            if now.duration_since(accepted_at) >= FLIGHT_TIMEOUT {
+                return Err(Error::Timeout);
+            }
+            l.deferred_save = Some(DeferredSave {
+                request,
+                accepted_at,
+            });
+            return Ok(None);
+        }
+        if l.baseline.is_none() {
+            return Err(Error::Unavailable);
+        }
+        // Same immediate start and proof lifetime as verify_save.
+        l.start(Intent::Save, now).map(Some)
     }
     /// Take the one-use save/delete lease. The proof is not a bare Copy Owner
     /// that can accidentally remain current after an asynchronous revocation.
@@ -770,6 +835,19 @@ impl Lease {
         });
         self.call(Step::Root, now)
     }
+    fn start_deferred_save(&mut self, accepted_at: Instant, now: Instant) -> Result<Call, Error> {
+        if now
+            .checked_duration_since(accepted_at)
+            .is_none_or(|age| age >= FLIGHT_TIMEOUT)
+        {
+            return Err(Error::Timeout);
+        }
+        let call = self.start(Intent::Save, now)?;
+        // Retain the original accepted-command deadline. Individual CDP
+        // dispatch/sample timestamps still come from the actual new flight.
+        self.flight.as_mut().ok_or(Error::Changed)?.start = accepted_at;
+        Ok(call)
+    }
     fn call(&mut self, step: Step, now: Instant) -> Result<Call, Error> {
         let f = self.flight.as_mut().ok_or(Error::Changed)?;
         self.serial = self.serial.checked_add(1).ok_or(Error::Exhausted)?;
@@ -906,10 +984,32 @@ impl Lease {
                     if now >= from_sample {
                         return Err(Error::Timeout);
                     }
-                    Some(from_sample.min(now.checked_add(SAVE_AGE).ok_or(Error::Exhausted)?))
+                    let until = from_sample.min(now.checked_add(SAVE_AGE).ok_or(Error::Exhausted)?);
+                    Some(if let Some(deferred) = self.deferred_save.take() {
+                        until.min(
+                            deferred
+                                .accepted_at
+                                .checked_add(FLIGHT_TIMEOUT)
+                                .ok_or(Error::Exhausted)?,
+                        )
+                    } else {
+                        until
+                    })
                 } else {
                     None
                 };
+                if let Some(waiting) = self.deferred_save.as_ref() {
+                    if intent != Intent::Poll {
+                        return Err(Error::Changed);
+                    }
+                    // First Save proof, not a retry after a Save refusal.
+                    // Clearing old sample/authorization state is mandatory.
+                    // Keep the deferred intent's timestamp through SaveReady
+                    // so its final permission cannot outlive the accepted cap.
+                    let (request, accepted_at) = (waiting.request, waiting.accepted_at);
+                    let call = self.start_deferred_save(accepted_at, now)?;
+                    return Ok(Progress::SaveAfterPoll { call, request });
+                }
                 return Ok(if intent == Intent::Save {
                     Progress::SaveReady
                 } else {
