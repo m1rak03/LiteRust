@@ -49,6 +49,23 @@ const apply=async(p,data)=>{for(const s of data.batches) await p.evaluate(s);};
       assert.deepEqual(requests,['tree','list','tree'].map(mode=>'literust://history-mode/18446744073709551615/'+mode));
       console.log('PASS history modes',lang,width); await p.close();
     }
+    // Independently exercise the receiver: a raw string may fit but its
+    // canonical href can exceed the actual navigation limit.
+    {
+      const p=await browser.newPage();
+      const token='98';
+      await p.setContent(payload('en','normal',token).shell);
+      const over='https://fixture.test/'+'あ'.repeat(1000);
+      const valid='https://fixture.test/あ';
+      assert(over.length<8192 && new URL(over).href.length>8192);
+      await p.evaluate(({token,over,valid})=>window.historyPageAppend(token,0,[
+        ['l',over,'Cannot reopen'], ['l',valid,'Can reopen']
+      ],true),{token,over,valid});
+      assert.equal(await p.locator('.entry').count(),1);
+      assert.equal(await p.locator('.entry strong').textContent(),'Can reopen');
+      await p.close();
+      console.log('PASS receiver rejects URLs whose normalized href cannot be reopened');
+    }
     // Opening a *new document* must restore only the chosen view, not a search.
     {
       const p = await browser.newPage();
