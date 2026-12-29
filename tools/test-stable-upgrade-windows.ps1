@@ -1,11 +1,12 @@
 # Real installer upgrade/reinstall/uninstall gate on disposable GitHub Windows runners.
-# The historical .16 upgrade (or the .19 fixture before -Alpha9) must have finished first; never operate on a live user profile.
+# The preceding synthetic uninstall must have finished first; never operate on a live user profile.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$CandidateExecutable,
     [Parameter(Mandatory)][string]$ExpectedVersion,
-    [switch]$Alpha9
+    [switch]$Alpha9,
+    [switch]$Stable22
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
@@ -14,14 +15,27 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     -not $env:RUNNER_TEMP -or -not $env:LOCALAPPDATA) {
     throw 'Stable upgrade test requires a disposable LiteRust GitHub Windows runner'
 }
+if ($Stable22 -and ($Alpha9 -or
+    $ExpectedVersion -cnotmatch '^0\.22\.1-alpha\.[1-5]$' -or
+    $env:GITHUB_REF -cne 'refs/heads/main' -or
+    $env:GITHUB_WORKFLOW_REF -cne 'm1rak03/LiteRust/.github/workflows/literust-release.yml@refs/heads/main' -or
+    $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch'))) {
+    throw '0.22.0 fixture is only for the checked official five-alpha release cycle'
+}
 $installer = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 $candidate = (Resolve-Path -LiteralPath $CandidateExecutable).Path
+if ($Stable22 -and ($env:TESTED_INSTALLER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+    $env:TESTED_BROWSER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+    (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_INSTALLER_SHA256 -or
+    (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256)) {
+    throw '0.22.0 fixture inputs differ from tested official release bytes'
+}
 $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
 $profile = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser'
 $profileFile = Join-Path $profile 'browser-data.json'
 $marker = Join-Path $profile 'upgrade-marker.txt'
-$previousMarker = if ($Alpha9) { 'stable-0.19-fixture' } else { 'preserve-profile' }
-$fixtureMarker = if ($Alpha9) { 'alpha.9-fixture' } else { 'stable-0.19-fixture' }
+$previousMarker = if ($Stable22) { 'alpha.9-fixture' } elseif ($Alpha9) { 'stable-0.19-fixture' } else { 'preserve-profile' }
+$fixtureMarker = if ($Stable22) { 'stable-0.22-fixture' } elseif ($Alpha9) { 'alpha.9-fixture' } else { 'stable-0.19-fixture' }
 $log = Join-Path $profile 'diagnostics\startup.log'
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust'
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -46,13 +60,15 @@ if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne $previousMarker) {
     throw 'Historical fixture preservation failed'
 }
 
-# Pin both published payloads. Never choose "latest" or an arbitrary version.
-$stableVersion = if ($Alpha9) { '0.20.0-alpha.9' } else { '0.19.0' }
+# Pin published payloads. Never choose "latest" or an arbitrary version.
+$stableVersion = if ($Stable22) { '0.22.0' } elseif ($Alpha9) { '0.20.0-alpha.9' } else { '0.19.0' }
 $fixturePreference = if ($Alpha9) { 'bing' } else { 'duckduckgo' }
 $fixtureBookmarkTitle = "Upgrade $stableVersion bookmark"
 $fixtureHistoryTitle = "Upgrade $stableVersion history"
 $stableName = "LiteRust-$stableVersion-Setup-x64.exe"
-$stableSha = if ($Alpha9) {
+$stableSha = if ($Stable22) {
+    'f7bd6460dc9b65a7ca6ab53e50f87df843d62e6683f259dbf6b84149d6aee22f'
+} elseif ($Alpha9) {
     'ff0aee16d8f254379d13653a07d8d1d8085cf4664b84547b023b5559cb84a2eb'
 } else {
     'bb2a545a3f63469d827c227427ef95e1af7c799d168b38df7687b4649a0e2491'
@@ -60,6 +76,9 @@ $stableSha = if ($Alpha9) {
 & gh release download "v$stableVersion" --repo $env:GITHUB_REPOSITORY --pattern $stableName --dir $caseRoot
 if ($LASTEXITCODE -ne 0) { throw 'Stable installer download failed' }
 $stableInstaller = Join-Path $caseRoot $stableName
+if ($Stable22 -and (Get-Item -LiteralPath $stableInstaller).Length -ne 334494054) {
+    throw '0.22.0 installer size does not match the pinned official release'
+}
 if ((Get-FileHash -LiteralPath $stableInstaller -Algorithm SHA256).Hash.ToLowerInvariant() -cne $stableSha) {
     throw 'Stable installer SHA256 does not match the pinned official release'
 }
@@ -91,7 +110,24 @@ function Wait-BrowserReady([System.Diagnostics.Process]$Process) {
 }
 function Assert-FixtureProfile {
     Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
-    [byte[]]$bytes = [IO.File]::ReadAllBytes($profileFile)
+    # Stable 0.22.0 may be atomically rewriting its synthetic owned fixture.
+    # Retry only bounded sharing/lock failures, retaining every content check.
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [byte[]]$bytes = [IO.File]::ReadAllBytes($profileFile)
+            break
+        } catch {
+            $failure = $_.Exception
+            while (($failure -is [Management.Automation.MethodInvocationException] -or
+                    $failure -is [Reflection.TargetInvocationException]) -and $null -ne $failure.InnerException) {
+                $failure = $failure.InnerException
+            }
+            if (-not $Stable22 -or $attempt -ge 50 -or
+                ($failure -isnot [IO.IOException] -and $failure -isnot [UnauthorizedAccessException]) -or
+                $failure.HResult -notin @(0x80070005,0x80070020,0x80070021)) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
     [byte[]]$magic = [Text.Encoding]::ASCII.GetBytes("LiteRustDPAPI1`0")
     if ($bytes.Length -le $magic.Length -or
         [Text.Encoding]::ASCII.GetString($bytes,0,$magic.Length) -cne "LiteRustDPAPI1`0") {
@@ -106,6 +142,21 @@ function Assert-FixtureProfile {
         @($saved.history | Where-Object { $_.url -ceq 'https://history-upgrade.invalid/' -and $_.title -ceq $fixtureHistoryTitle }).Count -ne 1 -or
         (Get-Content -LiteralPath $marker -Raw).Trim() -cne $fixtureMarker) {
         throw 'Stable profile preference, bookmark, history or marker was lost'
+    }
+    if ($Stable22) {
+        $items = @($saved.work_items.entries)
+        if ($saved.browser_settings.startup -cne 'new_tab' -or
+            $saved.work_items.high_water -ne 17 -or $items.Count -ne 1 -or
+            $items[0].id -ne 17 -or $items[0].revision -ne 3 -or
+            $items[0].done -ne $false -or $items[0].data.kind -cne 'task' -or
+            $items[0].data.title -cne 'Synthetic upgrade task' -or
+            @($items[0].data.checklist).Count -ne 2 -or
+            $items[0].data.checklist[0].text -cne 'Keep checked step' -or
+            $items[0].data.checklist[0].checked -ne $true -or
+            $items[0].data.checklist[1].text -cne 'Keep unchecked step' -or
+            $items[0].data.checklist[1].checked -ne $false) {
+            throw '0.22.0 task identity, revision, or checklist was lost during upgrade lifecycle'
+        }
     }
 }
 function Assert-CandidateExecutable {
@@ -124,10 +175,23 @@ try {
     if (Test-Path -LiteralPath $profileFile) { throw 'Stable fixture profile was not virgin before seeding' }
     New-Item -ItemType Directory -Path $profile -Force | Out-Null
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    @{search_engine=$fixturePreference; account_prompt_seen=$true;
+    $seed = @{search_engine=$fixturePreference; account_prompt_seen=$true;
       bookmarks=@(@{url='https://stable-upgrade.invalid/'; title=$fixtureBookmarkTitle; added_at=$now});
-      history=@(@{url='https://history-upgrade.invalid/'; title=$fixtureHistoryTitle; visited_at=$now})} |
-        ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
+      history=@(@{url='https://history-upgrade.invalid/'; title=$fixtureHistoryTitle; visited_at=$now})}
+    if ($Stable22) {
+        # An app-only clean tab is the supported graceful-close path. Do not
+        # bypass or dismiss smart-close for any live web document.
+        $seed.browser_settings = @{startup='new_tab'; language='en'}
+        $seed.work_items = @{high_water=17; entries=@(
+            @{id=17; revision=3; done=$false; data=@{
+                kind='task'; title='Synthetic upgrade task'; checklist=@(
+                    @{text='Keep checked step'; checked=$true}
+                    @{text='Keep unchecked step'; checked=$false}
+                )
+            }}
+        )}
+    }
+    $seed | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
     $fixtureMarker | Set-Content -LiteralPath $marker
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     $oldApp = Start-Process (Join-Path $folder 'literust-browser.exe') -PassThru

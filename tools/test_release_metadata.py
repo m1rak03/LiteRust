@@ -141,6 +141,36 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("if: always()", publish)
         self.assertIn("Verified build manifest does not match the transferred files", publish)
 
+    def test_pinned_stable22_upgrade_cycle_preserves_previous_gates(self):
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        script = (ROOT / "tools/test-stable-upgrade-windows.ps1").read_text(encoding="utf-8")
+        previous = workflow.index("name: Verify upgrade from immediately preceding alpha.9")
+        stable = workflow.index("name: Verify upgrade from pinned navigation stable in five-alpha cycle")
+        self.assertLess(previous, stable)
+        self.assertLess(stable, workflow.index("name: Stage only the successful release candidate"))
+        step = workflow[stable:workflow.index("name: Preserve installer under test")]
+        for n in range(1, 6):
+            self.assertIn(f"endsWith(needs.plan.outputs.version, '.{n}')", step)
+        self.assertIn("startsWith(needs.plan.outputs.version, '0.22.1-alpha.')", step)
+        self.assertIn(r"^0\.22\.1-alpha\.[1-5]$", script)
+        self.assertIn("needs.plan.outputs.version", step)
+        self.assertIn("-ExpectedVersion $env:LITERUST_VERSION -Stable22", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertIn("github-hosted", script)
+        self.assertIn("refs/heads/main", script)
+        self.assertIn("literust-release.yml@refs/heads/main", script)
+        self.assertIn("if ($Stable22) { 'alpha.9-fixture' }", script)
+        self.assertIn("334494054", script)
+        self.assertIn("f7bd6460dc9b65a7ca6ab53e50f87df843d62e6683f259dbf6b84149d6aee22f", script)
+        for var in ("TESTED_INSTALLER_SHA256", "TESTED_BROWSER_SHA256"):
+            self.assertLess(script.index(var), script.index("[IO.Directory]::Move"))
+        self.assertLess(script.index("Stable installer SHA256 does not match"), script.index("Invoke-VerifiedInstaller $stableInstaller"))
+        self.assertIn("startup='new_tab'", script)
+        self.assertIn("0.22.0 task identity, revision, or checklist was lost", script)
+        self.assertGreaterEqual(script.count("Assert-FixtureProfile"), 4)
+        self.assertIn("Reinstallation altered the closed browser profile", script)
+        self.assertIn("Uninstall did not gracefully close", script)
+
     def test_native_release_gate_before_packaging_and_sealing(self):
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         candidate = (ROOT / ".github/workflows/office-candidate-installer.yml").read_text(encoding="utf-8")

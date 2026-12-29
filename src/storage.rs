@@ -3340,6 +3340,55 @@ mod explicit_work_persistence_tests {
     }
 
     #[test]
+    fn damaged_work_identity_cannot_be_reissued_after_profile_save_and_reopen() {
+        use crate::work_items::WorkError;
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let lock = crate::profile::ProfileLock::acquire(&dir).unwrap();
+        let path = dir.join("browser-data.json");
+        let mut original = BrowserData::default();
+        original.record_visit("https://fixture.example/retained", "Retained");
+        let task = || WorkData::Task {
+            title: "New task".into(),
+            checklist: vec![],
+        };
+        let legacy = serde_json::to_value(&original).unwrap();
+        for damaged in [
+            json!({"high_water":0}),
+            json!({"high_water":0,"entries":null}),
+            json!({"high_water":0,"entries":"unreadable"}),
+            json!({"high_water":0,"entries":[{"id":u64::MAX}]}),
+        ] {
+            let mut wire = legacy.clone();
+            wire["work_items"] = damaged;
+            fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
+            let mut state = BrowserData::load(&path).unwrap();
+            assert!(state.work_items.entries().is_empty());
+            assert_eq!(state.history[0].title, "Retained");
+            assert_eq!(state.work_items.create(task()), Err(WorkError::Exhausted));
+            PendingHistoryClear::default()
+                .save_explicit(&state, &path)
+                .unwrap();
+            let mut reopened = BrowserData::load(&path).unwrap();
+            assert_eq!(reopened.history[0].title, "Retained");
+            assert_eq!(
+                reopened.work_items.create(task()),
+                Err(WorkError::Exhausted)
+            );
+        }
+
+        // A missing whole field in a genuinely old profile is still pristine.
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut state = BrowserData::load(&path).unwrap();
+        assert_eq!(state.work_items.create(task()), Ok(1));
+
+        drop(lock);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn optional_work_model_roundtrips_without_displacing_legacy_fields() {
         let old = BrowserData::default();
         let json = serde_json::to_value(&old).unwrap();
