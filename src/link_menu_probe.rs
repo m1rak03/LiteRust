@@ -1,4 +1,4 @@
-//! Bounded, diagnostic-only observations in the independently scoped UIA fixture.
+//! Bounded observations and admission for independently scoped Windows fixtures.
 //! Ordinary launches never arm it. No label, URL, PID, HWND or command ID is logged.
 use std::{
     path::Path,
@@ -34,7 +34,11 @@ fn fixture_args(args: &[String], root: &Path, tmp: &Path) -> bool {
     {
         return false;
     }
-    let Some(nonce) = route.strip_suffix("/replacement") else {
+    let (nonce, prefix) = if let Some(nonce) = route.strip_suffix("/replacement") {
+        (nonce, "literust-l22-uia-")
+    } else if let Some(nonce) = route.strip_suffix("/source") {
+        (nonce, "literust-l22-")
+    } else {
         return false;
     };
     if nonce.len() != 32
@@ -51,7 +55,7 @@ fn fixture_args(args: &[String], root: &Path, tmp: &Path) -> bool {
         && root
             .file_name()
             .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_prefix(&format!("literust-l22-uia-{nonce}-")))
+            .and_then(|s| s.strip_prefix(&format!("{prefix}{nonce}-")))
             .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
         && root.read_dir().is_ok_and(|mut d| d.next().is_none())
 }
@@ -65,12 +69,37 @@ pub(super) fn arm(args: &[String]) {
     if !fixture_args(args, Path::new(&root), &std::env::temp_dir()) {
         return;
     }
-    if let Some(base) = args[3].strip_suffix("replacement") {
+    if let Some(base) = args[3]
+        .strip_suffix("replacement")
+        .or_else(|| args[3].strip_suffix("source"))
+    {
         if FIXTURE_BASE.set(base.to_owned()).is_ok() {
             REMAINING.store(MAX_NOTES, Ordering::Relaxed);
         }
     }
 }
+// Stable 0.22.0 has no ordinary/native link-origin admission. The explicit
+// diagnostic process may still exercise the exact owned loopback paths.
+// The budget is deliberately not consulted: exhausting logs cannot alter
+// a fixture's behavior or change the independent positive acceptance.
+pub(super) fn fixture_enabled() -> bool {
+    FIXTURE_BASE.get().is_some()
+}
+fn fixture_route(base: &str, url: &str, allowed: &[&str]) -> bool {
+    url.strip_prefix(base)
+        .is_some_and(|route| allowed.contains(&route))
+}
+pub(super) fn fixture_source(url: &str) -> bool {
+    FIXTURE_BASE
+        .get()
+        .is_some_and(|base| fixture_route(base, url, &["source", "replacement"]))
+}
+pub(super) fn fixture_target(url: &str) -> bool {
+    FIXTURE_BASE
+        .get()
+        .is_some_and(|base| fixture_route(base, url, &["a", "b", "dismissed", "stale-child"]))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     Armed,
@@ -237,6 +266,31 @@ mod tests {
         observe_not_main(true, false, || panic!("unarmed diagnostic read"));
     }
     #[test]
+    fn stable_launch_has_no_fixture_admission_and_routes_are_exact() {
+        let base = "http://127.0.0.1:54001/0123456789abcdef0123456789abcdef/";
+        assert!(!fixture_enabled());
+        assert!(!fixture_source(&format!("{base}source")));
+        assert!(!fixture_target(&format!("{base}a")));
+        assert!(fixture_route(
+            base,
+            &format!("{base}source"),
+            &["source", "replacement"]
+        ));
+        assert!(fixture_route(base, &format!("{base}a"), &["a", "b"]));
+        for suffix in ["a?secret", "a#frag", "a/../b", "popup"] {
+            assert!(!fixture_route(
+                base,
+                &format!("{base}{suffix}"),
+                &["a", "b"]
+            ));
+        }
+        assert!(!fixture_route(
+            base,
+            "https://example.invalid/a",
+            &["a", "b"]
+        ));
+    }
+    #[test]
     fn finite_diagnostics_never_resume_or_underflow() {
         let budget = AtomicU8::new(MAX_NOTES);
         assert_eq!(
@@ -272,6 +326,13 @@ mod tests {
                 "exact positive fixture must arm"
             );
             assert!(!fixture_args(&good[..4], &root, &tmp));
+            let operator_root = tmp.join(format!("literust-l22-{nonce}-AB03z9"));
+            fs::create_dir(&operator_root).unwrap();
+            let operator_args = args(&url.replace("/replacement", "/source"));
+            assert!(fixture_args(&operator_args, &operator_root, &tmp));
+            assert!(!fixture_args(&operator_args, &root, &tmp));
+            assert!(!fixture_args(&good, &operator_root, &tmp));
+            assert!(!fixture_args(&operator_args[..4], &operator_root, &tmp));
             assert!(!fixture_args(
                 &good,
                 &root,

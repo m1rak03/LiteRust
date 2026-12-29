@@ -108,6 +108,7 @@ impl Callbacks {
     // WebView2 properties only. No script injection, text, DOM, referrer, or new request.
     unsafe fn source(&self) -> Option<String> {
         let url = history_runtime::read_native_string(8192, |p| self.core.Source(p))?;
+        crate::link_menu_probe::fixture_source(&url).then_some(())?;
         self.history
             .upgrade()?
             .try_borrow()
@@ -166,14 +167,16 @@ impl Callbacks {
             .ok_or(Stage::UnreadableTargetUri)?;
         let dest = history_runtime::read_native_string(8192, |p| target.LinkUri(p))
             .ok_or(Stage::UnreadableTargetUri)?;
-        if !eligible_target(
-            main.as_bool(),
-            editable.as_bool(),
-            link.as_bool(),
-            &page,
-            &source,
-            &dest,
-        ) {
+        if !crate::link_menu_probe::fixture_target(&dest)
+            || !eligible_target(
+                main.as_bool(),
+                editable.as_bool(),
+                link.as_bool(),
+                &page,
+                &source,
+                &dest,
+            )
+        {
             return Err(Stage::IneligibleTarget);
         }
         let label: Vec<u16> = gate
@@ -292,6 +295,7 @@ impl Guard {
 }
 impl Browser {
     fn lineage_scope(&self) -> Option<Scope> {
+        crate::link_menu_probe::fixture_enabled().then_some(())?;
         (self.link_origin.epoch != u64::MAX).then_some(())?;
         Scope::normal(
             self.print_window_instance,
@@ -320,6 +324,7 @@ impl Browser {
             || page.loading
             || !page.foreground
             || page.allow_internal_navigation.get()
+            || !crate::link_menu_probe::fixture_source(self.current_url())
             || page._link_menu.is_none()
             || page.navigation_serial.get() == 0
             || !page
@@ -363,6 +368,7 @@ impl Browser {
         if doc != selected.gate.doc
             || self.link_origin.gate.get() != Some(selected.gate)
             || !crate::valid_web_url(&selected.target)
+            || !crate::link_menu_probe::fixture_target(&selected.target)
         {
             return;
         }
@@ -432,6 +438,9 @@ impl Browser {
         })
     }
     pub(super) fn confirm_link_group(&mut self, preview: Preview, title: String, color: Color) {
+        if !crate::link_menu_probe::fixture_enabled() {
+            return;
+        }
         let selected = preview.selected.parse::<u64>().ok();
         if !self.ready
             || self.restart_requested

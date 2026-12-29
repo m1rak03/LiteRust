@@ -79,12 +79,23 @@ const {chromium}=require('playwright');
     console.log('PASS: RU/EN at 390/690/1120px: separate body and Close, mouse/keyboard actions, Ctrl grouping state, context-focus restore.');
     await page.evaluate(()=>{document.documentElement.lang='ru';});
     await page.setViewportSize({width:690,height:450});
-    await init(tabs);
+    // Stable native state has no previews at all; ordinary manual grouping
+    // remains available and neither context-menu clicks nor stale redraws
+    // expose the experimental related-source action.
+    await init(tabs.map(t=>({...t,link_group:null})));
     const tab=id=>page.locator('[data-tab-id="'+id+'"]');
     const action=page.locator('#group-related');
     const members=page.locator('#group-related-members');
     const approvals=()=>page.evaluate(()=>sent.filter(m=>m.action==='confirm_link_group'));
     assert.equal(await action.count(),1,'native sibling preview control');
+    await tab(2).click({button:'right'});
+    assert(await action.isHidden());
+    assert(await page.locator('#group-create').isVisible());
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await approvals(),[]);
+    // The following synthetic fixture tests remain unchanged: they exercise
+    // the same renderer when the native diagnostic process emits a preview.
+    await init(tabs);
     await tab(4).click({button:'right'});assert(await action.isHidden());await page.keyboard.press('Escape');
     await tab(2).click({button:'right'});await action.click();
     assert.deepEqual(await members.locator('li').allTextContents(), ['<em>Third</em>','Second']);

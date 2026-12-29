@@ -49,7 +49,7 @@ async function run() {
     const env={...process.env};
     for (const k of Object.keys(env)) if (/^WEBVIEW2_|^LITERUST_|^LOCALAPPDATA$/i.test(k)) delete env[k];
     env.LOCALAPPDATA=root;
-    child=spawn(exe,['--profile','main','--open-url',host.base+'source'],{env,windowsHide:false,stdio:'ignore'});
+    child=spawn(exe,['--profile','main','--open-url',host.base+'source','--l22-menu-evidence'],{env,windowsHide:false,stdio:'ignore'});
     closed=once(child,'close'); closed.catch(()=>{});
     await once(child,'spawn');
     rl=readline.createInterface({input:process.stdin,output:process.stdout});

@@ -1,12 +1,24 @@
 # 0.22.0 navigation candidate: evidence, upgrade and README plan
 
-Draft only. Do not move either [Russian](navigation-0.22-candidate.ru.md) or [English](navigation-0.22-candidate.en.md) guide to `docs/releases/` yet. Do not change the default download, tag the candidate or publish it. This checklist distinguishes a planned gate from evidence that it passed.
+This checklist records historical candidate evidence and the remaining distribution gates. The owner selected the reduced stable scope on 29 December 2026: stable 0.22.0 without experimental features, followed by five sequential QA alphas. The [Russian](navigation-0.22-candidate.ru.md) and [English](navigation-0.22-candidate.en.md) candidate guides remain historical tester material; [bilingual stable-scope release notes](../releases/0.22.0.md) are prepared separately. Scope approval is not proof of final-build acceptance or publication.
 
-## Exact-head evidence, 29 December 2026
+## Stable scope decision
+
+- Exclude #22 native link-source attribution and automatic grouping from ordinary user operation; a failing receipt must not be reinterpreted as successful provenance. Ordinary browser-owned tab grouping remains available.
+- Include #24 explicit manual heading alignment and paired heading steps only; exclude automatic ordinary-wheel synchronization.
+- Include #27 separate local text annotations only; exclude ordinary pencil drawing, passive on-page drawing overlay and reopening drawing sessions. A synthetic positive fixture must not set the product admission or adapter-conformance flags.
+- Verify that excluded entry points are unavailable to ordinary users and reject unsupported backend commands; keep the diagnostic fixtures and their strict acceptance criteria independent. Do not count the incomplete roadmap promises as delivered.
+- The reduced scope still requires the mandatory Windows/Core/UI, native navigation and Office, exact packaged EXE and upgrade/reinstall/uninstall gates below. Read-only experimental diagnostics may continue to fail without establishing product admission; the accepted product functionality and the exclusion itself must pass. Do not change the default download, tag or publish before the final distribution checks pass. No earlier SHA establishes that a later candidate is safe to distribute.
+
+## Subsequent candidate evidence, 29 December 2026
+
+At commit `ff0dec7a45f599b2abf5bb63ff213023a1f5317b`, the [PR Windows/Core/UI run](https://github.com/m1rak03/LiteRust/actions/runs/52577093245) passed, and the [push installer job](https://github.com/m1rak03/LiteRust/actions/runs/52577085816/job/162692744251) completed the packaged regression, live upgrade/reinstall/uninstall and sealed artifact gates. The [#22 native menu](https://github.com/m1rak03/LiteRust/actions/runs/52577093105) and [#24 ordinary-wheel feasibility](https://github.com/m1rak03/LiteRust/actions/runs/52577093031) diagnostics still did not establish the required behavior. The [#27 browser-pencil fixture](https://github.com/m1rak03/LiteRust/actions/runs/52577093216) passed its synthetic test; that neither resolves the closed-shadow nested scroll, precise isolated-world cleanup and explicit saved-drawing reopening limitations nor establishes ordinary product readiness. These results precede the reduced-scope changes; the exact final commit and its packaged lifecycle must be independently checked.
+
+## Earlier exact-head evidence, 29 December 2026
 
 At commit `9fc5f573d6a52b49a4f32b40c71d4fdb70ede9ce` (tree `7aa2b3a9bdc754599bf8e275fd62e786fa555da8`), [push](https://github.com/m1rak03/LiteRust/actions/runs/52565678726) and [PR](https://github.com/m1rak03/LiteRust/actions/runs/52565693206) passed Windows, core and UI. The [push installer job](https://github.com/m1rak03/LiteRust/actions/runs/52565678726/job/162653014933) passed the packaged navigation/Office checks, NSIS, live upgrade from pinned 0.21.0, byte-exact closed-profile reinstall and live uninstall preserving the profile. It sealed [the artifact-only candidate, attempt 1](https://github.com/m1rak03/LiteRust/actions/runs/52565678726/artifacts/18166177281); this supersedes the older installer status below. Verify the inner manifest and provenance before use. A positive installer gate does not approve the release.
 
-The same head still failed [#22 native menu](https://github.com/m1rak03/LiteRust/actions/runs/52565693297), [#24 ordinary-wheel feasibility](https://github.com/m1rak03/LiteRust/actions/runs/52565693233) and [#27 browser-pencil conformance](https://github.com/m1rak03/LiteRust/actions/runs/52565693219). Retest all gates on the final distribution commit; an older successful probe is not a newer product pass.
+The same head still failed [#22 native menu](https://github.com/m1rak03/LiteRust/actions/runs/52565693297), [#24 ordinary-wheel feasibility](https://github.com/m1rak03/LiteRust/actions/runs/52565693233) and [#27 browser-pencil conformance](https://github.com/m1rak03/LiteRust/actions/runs/52565693219). Retest all mandatory stable-scope gates on the final distribution commit and preserve the separate experimental diagnostics; an older successful probe is not a newer product pass.
 
 ## Earlier evidence
 
@@ -61,5 +73,5 @@ Required hosted test: start with the downloaded and pinned official stable insta
 ## README edits to make only after acceptance
 
 1. Add a short Navigation/Навигация section in README.md and README.en.md beside Office Center: History → Tree, Tools → Work center, Tools → Quotes and snapshots. Preserve the existing Ctrl+P and Office documentation.
-2. Link to the two guides, with actual accepted scope and known limitations. In both languages describe #24 as manual alignment and #27 as a separate note unless new code **and** its native evidence justify more.
+2. Link to the bilingual stable-scope notes, with actual accepted scope and known limitations; the historical tester guides can remain linked from the acceptance document. In both languages describe #24 as manual alignment and #27 as a separate note unless new code **and** its native evidence justify more.
 3. Only after an approved published release, link its actual release, installer and matching checksum manifest; include the real upgrade baseline, commit and verified run. Check both README links from the final source tree. Do not count unaccepted tasks or substitute a roadmap prototype for shipped behavior.

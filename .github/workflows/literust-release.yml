@@ -53,7 +53,8 @@ jobs:
       manifest-sha256: ${{ steps.seal.outputs.manifest-sha256 }}
       run-identity: ${{ steps.seal.outputs.run-identity }}
     runs-on: windows-latest
-    timeout-minutes: 40
+    # Include the packaged native navigation and Office gates in this bounded job.
+    timeout-minutes: 55
     env:
       GH_TOKEN: ${{ github.token }}
       LITERUST_VERSION: ${{ needs.plan.outputs.version }}
@@ -98,6 +99,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
           python -B tools/check-windows-manifest.py target/release/literust-browser.exe
           if ($LASTEXITCODE -ne 0) { throw 'Browser compatibility manifest verification failed' }
+          $browserHash = (Get-FileHash -LiteralPath target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $loader = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0.39.1.*[\\/]x64[\\/]' } | Select-Object -First 1
           if (-not $loader) { throw 'Loader DLL missing' }
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile runtime-installer.exe
@@ -273,10 +275,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
           node tools/test-split-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native split view, workspace, tools, resource or diagnostics test failed' }
+          # Use the same executable that NSIS will package, with the candidate's
+          # isolated loopback/profile fixtures. Experimental native probes are
+          # deliberately not product requirements, and no print job is submitted.
+          python -m pip install pypdf==6.21.4
+          if ($LASTEXITCODE -ne 0) { throw 'Independent PDF parser unavailable' }
+          $nativeExe = (Resolve-Path target/release/literust-browser.exe).Path
+          foreach ($test in @(
+            'test-office-windows.cjs','test-office-browser-windows.cjs','test-office-pdf-reader-windows.cjs',
+            'test-history-tree-windows.cjs','test-history-cross-window-windows.cjs',
+            'test-nav-workflows-windows.cjs','test-snapshot-windows.cjs','test-queues-windows.cjs'
+          )) {
+            node "tools/$test" $nativeExe
+            if ($LASTEXITCODE -ne 0) { throw "Packaged native release gate failed: $test" }
+          }
+          node tools/test-office-dialog-cancel-windows.cjs $nativeExe files
+          if ($LASTEXITCODE -ne 0) { throw 'Actual file dialog cancellation not verified' }
+          node tools/test-office-dialog-cancel-windows.cjs $nativeExe print
+          if ($LASTEXITCODE -ne 0) { throw 'Actual owned system print cancellation not verified' }
           & ./tools/test-window-lifecycle.ps1 -Exe (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Window lifecycle test failed' }
           & ./tools/test-sessions-windows.ps1 -Exe (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Session storage test failed' }
           Copy-Item "$env:LOCALAPPDATA/LiteRustSessionTest/results.log" target/release/session-self-test.log
+          if ($browserHash -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -LiteralPath target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $browserHash) {
+            throw 'Native tests changed the built executable'
+          }
           Copy-Item $loader.FullName packaging/WebView2Loader.dll
           rustc --edition=2021 -O -C target-feature=+crt-static -C strip=symbols tools/installer-close.rs -o packaging/close-browser.exe
           if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper build failed' }
@@ -287,6 +312,9 @@ jobs:
           & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" "/DLITERUST_VERSION=$env:LITERUST_VERSION" packaging/setup.nsi
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
           $exe = Join-Path packaging $env:INSTALLER_NAME
+          $installerHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "TESTED_INSTALLER_SHA256=$installerHash" >> $env:GITHUB_ENV
+          "TESTED_BROWSER_SHA256=$browserHash" >> $env:GITHUB_ENV
           $baselineInstaller = "LiteRust-$env:UPGRADE_BASELINE-Setup-x64.exe"
           gh release download "v$env:UPGRADE_BASELINE" --repo $env:GITHUB_REPOSITORY --pattern $baselineInstaller --dir previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
@@ -424,6 +452,12 @@ jobs:
         run: |
           $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/literust-candidate"
           $exe = Join-Path packaging $env:INSTALLER_NAME
+          if ($env:TESTED_INSTALLER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_INSTALLER_SHA256 -or
+              $env:TESTED_BROWSER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -LiteralPath target/release/literust-browser.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256) {
+            throw 'Verified installer or executable changed before sealing'
+          }
           $zip = Join-Path "$env:RUNNER_TEMP/literust-source" $env:SOURCE_ARCHIVE
           $archiveManifest = (Get-Content -LiteralPath "${zip}.sha256" -Raw).TrimEnd([char]10,[char]13)
           $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -2641,21 +2641,26 @@ impl Browser {
             }
         };
         #[cfg(windows)]
-        let link_menu =
-            if !self.private_mode && history_source.is_some() && history_observer.is_some() {
-                link_origin_native::Guard::install(
-                    &view,
-                    &self.link_origin,
-                    &history,
-                    &navigation_serial,
-                    tab_id,
-                    generation,
-                    self.proxy.clone(),
-                )
-                .ok()
-            } else {
-                None
-            };
+        // The stable release does not install experimental native link
+        // origin handlers except in an explicitly owned diagnostic process.
+        let link_menu = if link_menu_probe::fixture_enabled()
+            && !self.private_mode
+            && history_source.is_some()
+            && history_observer.is_some()
+        {
+            link_origin_native::Guard::install(
+                &view,
+                &self.link_origin,
+                &history,
+                &navigation_serial,
+                tab_id,
+                generation,
+                self.proxy.clone(),
+            )
+            .ok()
+        } else {
+            None
+        };
         Ok(LivePage {
             #[cfg(windows)]
             pencil_owner,

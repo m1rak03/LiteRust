@@ -141,6 +141,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("if: always()", publish)
         self.assertIn("Verified build manifest does not match the transferred files", publish)
 
+    def test_native_release_gate_before_packaging_and_sealing(self):
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        candidate = (ROOT / ".github/workflows/office-candidate-installer.yml").read_text(encoding="utf-8")
+        build = workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        packaged = build.split("      - name: Extract sources and build", 1)[1].split("makensis.exe", 1)[0]
+        self.assertIn("$nativeExe = (Resolve-Path target/release/literust-browser.exe).Path", packaged)
+        self.assertIn('node "tools/$test" $nativeExe', packaged)
+        self.assertIn('if ($LASTEXITCODE -ne 0) { throw "Packaged native release gate failed: $test" }', packaged)
+        for test in ("test-office-windows.cjs", "test-office-browser-windows.cjs",
+                     "test-office-pdf-reader-windows.cjs", "test-history-tree-windows.cjs",
+                     "test-history-cross-window-windows.cjs", "test-nav-workflows-windows.cjs",
+                     "test-snapshot-windows.cjs", "test-queues-windows.cjs",
+                     "test-office-dialog-cancel-windows.cjs"):
+            self.assertIn(test, candidate)
+            self.assertIn(test, packaged)
+            self.assertTrue((ROOT / "tools" / test).is_file())
+        for mode in ("files", "print"):
+            self.assertIn(f"node tools/test-office-dialog-cancel-windows.cjs $nativeExe {mode}", packaged)
+        self.assertIn("python -m pip install pypdf==6.21.4", packaged)
+        # Exact build bytes must survive tests and packaging; installer bytes
+        # must survive the existing upgrade tests and be checked before transfer.
+        self.assertLess(packaged.index("$browserHash ="), packaged.index('node "tools/$test"'))
+        self.assertIn("Native tests changed the built executable", packaged)
+        self.assertIn('"TESTED_INSTALLER_SHA256=$installerHash" >> $env:GITHUB_ENV', build)
+        self.assertIn('"TESTED_BROWSER_SHA256=$browserHash" >> $env:GITHUB_ENV', build)
+        seal = build.split("      - name: Stage only the successful release candidate", 1)[1]
+        for name in ("TESTED_INSTALLER_SHA256", "TESTED_BROWSER_SHA256"):
+            self.assertIn(name, seal.split("python -B tools/release_checksums.py", 1)[0])
+        self.assertLess(seal.index("Verified installer or executable changed before sealing"),
+                        seal.index("python -B tools/release_checksums.py"))
+
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 required")
     def test_publisher_checks_payloads_without_executing_or_publishing_them(self):
         import textwrap

@@ -1,5 +1,7 @@
 # LiteRust 0.22.0: navigation and picking up where you left off
 
+**Stable scope decision (29 December 2026):** #22 is excluded from ordinary operation; #24 is limited to manual alignment, and #27 to separate text notes. Experimental scenarios below are historical tester material, not instructions for the stable release. See the [prepared bilingual 0.22.0 notes](../releases/0.22.0.md); the final candidate still requires separate verification.
+
 **Tester draft, not a release announcement.** At commit `9fc5f573` the [installer job](https://github.com/m1rak03/LiteRust/actions/runs/52565678726/job/162653014933) passed the live upgrade from 0.21.0 with profile preservation, reinstall and uninstall. This evidence is specific to that candidate. Native checks for #22, #24 and #27 failed; the full set of 16 objectives has not been accepted. These tools are not in stable 0.21.0. Three of the 71 roadmap ideas have shipped in stable releases; the limitations of each feature are noted below.
 
 In a regular window, open **Tools → Work center**. Switch between **Tasks and reading** and **Task checkpoints**. To keep text from a page, use **Tools → Quotes and snapshots**. Regular work records are unavailable in private windows.
