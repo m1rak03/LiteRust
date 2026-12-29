@@ -324,6 +324,9 @@ impl From<serde_json::Value> for WorkItems {
             entries: Vec::new(),
         };
         let Some(rows) = v.get_mut("entries").and_then(|r| r.as_array_mut()) else {
+            // With a damaged collection the recorded allocator may be stale.
+            // Unlike an absent legacy field, this cannot prove IDs are unused.
+            s.high_water = MAX_SAFE;
             return s;
         };
         let id_of = |row: &serde_json::Value| {
@@ -333,8 +336,13 @@ impl From<serde_json::Value> for WorkItems {
         };
         let mut seen = HashSet::new();
         let mut ambiguous = HashSet::new();
-        for id in rows.iter().filter_map(id_of) {
-            s.high_water = s.high_water.max(id);
+        for row in rows.iter() {
+            // Reserve even a numerically identifiable but out-of-range ID.
+            // It is not a valid row, and cannot justify reissuing a lower ID.
+            if let Some(id) = row.get("id").and_then(|v| v.as_u64()) {
+                s.high_water = s.high_water.max(id.min(MAX_SAFE));
+            }
+            let Some(id) = id_of(row) else { continue };
             if !seen.insert(id) {
                 ambiguous.insert(id);
             }
@@ -721,6 +729,25 @@ mod tests {
                 Err(WorkError::Exhausted)
             );
         }
+    }
+
+    #[test]
+    fn oversized_identity_preserves_valid_siblings_but_exhausts_allocator() {
+        let mut s = WorkItems::default();
+        let id = s.create(task("still readable")).unwrap();
+        let mut wire = serde_json::to_value(&s).unwrap();
+        wire["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":u64::MAX}));
+        let mut restored: WorkItems = serde_json::from_value(wire).unwrap();
+        assert_eq!(restored.entries(), s.entries());
+        assert_eq!(
+            restored.create(task("no reused ID")),
+            Err(WorkError::Exhausted)
+        );
+        restored.set_done(id, 1, true).unwrap();
+        assert!(restored.get(id).unwrap().done);
     }
 
     #[test]

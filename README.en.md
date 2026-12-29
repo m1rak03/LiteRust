@@ -29,9 +29,17 @@ Open Tools → Office Center to work in a separate, local service tab rather tha
 
 Ctrl+P still targets the active ordinary webpage. Office Center does not claim full Microsoft Office compatibility and never prints automatically. [0.21.0 release notes](docs/releases/0.21.0.md) · [Acceptance scenarios (Russian)](docs/office-center-acceptance.ru.md)
 
+## Navigation and work (0.22.0)
+
+- History → Tree: branch new visits without inventing relationships between old history records.
+- Tools → Work center: goals, reading queue, deferred items, decisions and task checkpoints with separate restoration.
+- Tools → Quotes and snapshots: save exact text, compare snapshots, locate quotes and keep local notes. Bookmark checks are explicitly enabled for a revisit, not run in the background.
+
+Linked headings in Split View use explicit controls; automatic wheel synchronization, experimental source-based grouping and drawing over a page are not enabled in the stable release. [0.22.0 release notes and limitations](docs/releases/0.22.0.md).
+
 ## Install or build
 
-LiteRust targets Windows 10 and 11 x64 with Microsoft Edge WebView2 Runtime. Download the installer and checksum from the same release. Use Windows Default Apps to associate HTTP and HTTPS with LiteRust. [Releases](https://github.com/m1rak03/LiteRust/releases) · [Installation](docs/INSTALLATION.md)
+LiteRust targets Windows 10 and 11 x64 with Microsoft Edge WebView2 Runtime. Download the installer and checksum from the same release. Use Windows Default Apps to associate HTTP and HTTPS with LiteRust. [Stable 0.22.0](https://github.com/m1rak03/LiteRust/releases/tag/v0.22.0) · [All releases](https://github.com/m1rak03/LiteRust/releases) · [Installation](docs/INSTALLATION.md)
 
 Install Rust and Visual Studio Build Tools with C++ tools and the Windows SDK. From the repository root run:
 

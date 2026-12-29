@@ -428,6 +428,19 @@ jobs:
               if (Test-Path -LiteralPath $diagnostic -PathType Leaf) { Copy-Item -LiteralPath $diagnostic -Destination "target/release/alpha9-$name" -ErrorAction SilentlyContinue }
             }
           }
+      - name: Verify upgrade from pinned navigation stable in five-alpha cycle
+        if: startsWith(needs.plan.outputs.version, '0.22.1-alpha.') && (endsWith(needs.plan.outputs.version, '.1') || endsWith(needs.plan.outputs.version, '.2') || endsWith(needs.plan.outputs.version, '.3') || endsWith(needs.plan.outputs.version, '.4') || endsWith(needs.plan.outputs.version, '.5'))
+        shell: pwsh
+        run: |
+          try {
+            & ./tools/test-stable-upgrade-windows.ps1 -CandidateInstaller (Resolve-Path "packaging/$env:INSTALLER_NAME") -CandidateExecutable (Resolve-Path target/release/literust-browser.exe) -ExpectedVersion $env:LITERUST_VERSION -Stable22
+          } finally {
+            $diag = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser/diagnostics'
+            foreach ($name in @('startup.log','install-close.log','install-helper.log','uninstall-close.log','uninstall-helper.log')) {
+              $diagnostic = Join-Path $diag $name
+              if (Test-Path -LiteralPath $diagnostic -PathType Leaf) { Copy-Item -LiteralPath $diagnostic -Destination "target/release/stable22-$name" -ErrorAction SilentlyContinue }
+            }
+          }
       - name: Preserve installer under test
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
