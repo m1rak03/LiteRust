@@ -10,6 +10,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Prove the build and real VPN regressions do not need the historical tracked EXE.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/vendor/xray/xray.exe
+      - name: Assert Windows checkout has no historical Xray binary
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath vendor/xray/xray.exe) { throw 'Unexpected historical Xray binary in checkout' }
+          if (-not (Test-Path -LiteralPath vendor/xray/SOURCE.txt)) { throw 'Xray provenance is missing' }
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
@@ -20,6 +31,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
+      - run: python -B -m unittest discover -s tools -p 'test_fetch_xray.py' -v
       - run: python -B tools/test-benchmark.py
       - run: python -B tools/test-session-fixture.py
       - name: Verify release benchmark target and sample integrity (synthetic)
@@ -28,6 +40,13 @@ jobs:
       - run: node tools/test-home-save-bridge.cjs
       - run: python -B tools/test-standalone-launchers.py
       - run: pwsh -NoLogo -NoProfile -File tools/test-standalone-build.ps1
+      - name: Exercise installer on an isolated Windows fixture (no real VPN payload)
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          python -B tools/test_installer_safety.py --windows
+          if ($LASTEXITCODE -ne 0) { throw 'Native NSIS safety fixture failed' }
       - run: pwsh -NoLogo -NoProfile -File tools/test-office-candidate-profile-read.ps1
       - run: cargo fmt --all -- --check
       - run: cargo check --locked --all-targets
@@ -47,9 +66,10 @@ jobs:
             npx --no-install playwright install chromium
             if ($LASTEXITCODE -ne 0) { throw 'Chromium installation failed' }
           } finally { Pop-Location }
+      - name: Stage pinned Xray for real VPN tests and distribution
+        run: python -B tools/fetch-xray.py --output target/release/xray.exe
       - run: node tools/test-vpn-routing.cjs
       - run: |
-          Copy-Item vendor/xray/xray.exe target/release/xray.exe
           Copy-Item vendor/xray/LICENSE target/release/XRAY-LICENSE.txt
           Copy-Item vendor/xray/SOURCE.txt target/release/XRAY-SOURCE.txt
       - name: Native browser-only VPN switch with loopback fixtures

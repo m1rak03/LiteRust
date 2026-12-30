@@ -362,6 +362,11 @@ function gh {
         history = self.root / "release-source"
         history.mkdir()
         (history / "old.zip").write_bytes(b"previous source distribution")
+        xray_dir = self.root / "vendor/xray"
+        xray_dir.mkdir(parents=True)
+        (xray_dir / "xray.exe").write_bytes(b"historical payload, not source")
+        (xray_dir / "LICENSE").write_bytes(b"license")
+        (xray_dir / "SOURCE.txt").write_bytes(b"provenance")
         self.commit()
         (self.root / "local-settings.json").write_bytes(b"local only")
         (self.root / "packaging").mkdir()
@@ -374,7 +379,8 @@ function gh {
                 self.assertIsNone(z.testzip())
                 self.assertEqual(set(z.namelist()), {"literust-browser/" + p for p in
                     ["Cargo.toml", "Cargo.lock", "docs/releases/" + self.version + ".md",
-                     "tools/package-source.py", "tools/release_metadata.py", "readme.txt"]})
+                     "tools/package-source.py", "tools/release_metadata.py", "readme.txt",
+                     "vendor/xray/LICENSE", "vendor/xray/SOURCE.txt"]})
                 self.assertEqual(z.read("literust-browser/readme.txt"), b"from git\n")
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             self.assertEqual((out / (name + ".sha256")).read_bytes(), f"{digest}  {name}\n".encode())

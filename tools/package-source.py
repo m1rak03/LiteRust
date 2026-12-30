@@ -45,6 +45,7 @@ def pack(root, output):
                 mode, kind, oid = header.split()
                 path = PurePosixPath(raw_path.decode('utf-8'))
                 if (kind != b'blob' or mode not in (b'100644', b'100755')
+                        or path.as_posix().casefold() == 'vendor/xray/xray.exe'
                         or SKIP.intersection(path.parts) or path.suffix in {'.pyc', '.pending', '.log'}):
                     continue
                 for part in (*reversed(path.parents), path):

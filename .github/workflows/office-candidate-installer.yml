@@ -103,7 +103,9 @@ jobs:
           Expand-Archive sing-box.zip -DestinationPath sing-box-download
           Copy-Item sing-box-download/sing-box-1.14.4-windows-amd64/sing-box.exe vendor/sing-box/
           Copy-Item sing-box-download/sing-box-1.14.4-windows-amd64/libcronet.dll vendor/sing-box/
-          if ((Get-FileHash vendor/xray/xray.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185') { throw 'Vendored Xray differs from reviewed input' }
+          python -B tools/fetch-xray.py --output target/release/xray.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Xray verification failed' }
+          if ((Get-FileHash target/release/xray.exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185') { throw 'Staged Xray differs from reviewed input' }
           & ./packaging/system-vpn.ps1 -ProxyPort 1080 -ParentId 999 -ConfigOnly | Set-Content tun-check.json -Encoding utf8
           & ./vendor/sing-box/sing-box.exe check -c tun-check.json
           if ($LASTEXITCODE -ne 0) { throw 'TUN configuration fixture failed' }
@@ -139,7 +141,8 @@ jobs:
           Write-Output "Signed WebView2 bootstrapper returned $($runtime.ExitCode); requiring actual runtime next"
           Copy-Item $loader.FullName target/release/WebView2Loader.dll
           Copy-Item $loader.FullName packaging/WebView2Loader.dll
-          Copy-Item vendor/xray/xray.exe target/release/xray.exe
+          Copy-Item vendor/xray/LICENSE target/release/XRAY-LICENSE.txt
+          Copy-Item vendor/xray/SOURCE.txt target/release/XRAY-SOURCE.txt
           Copy-Item vendor/sing-box/sing-box.exe target/release/
           Copy-Item vendor/sing-box/libcronet.dll target/release/
           Copy-Item packaging/system-vpn.ps1 target/release/

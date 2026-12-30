@@ -44,7 +44,8 @@ class StandaloneLaunchers(unittest.TestCase):
         shutil.copytree(PACK, self.pack, ignore=shutil.ignore_patterns('*.exe', '*.dll'))
         license_dir = self.root / 'vendor' / 'xray'
         license_dir.mkdir(parents=True)
-        shutil.copyfile(PACK.parent / 'vendor/xray/LICENSE', license_dir / 'LICENSE')
+        for name in ('LICENSE', 'SOURCE.txt'):
+            shutil.copyfile(PACK.parent / 'vendor/xray' / name, license_dir / name)
         self.payload = self.root / 'fake-browser'
         self.payload.write_bytes(b'#!/bin/sh\nprintf "%s\\0" "$@" > "$LR_TEST_ARGS"\n')
         self.record = self.root / 'args.bin'

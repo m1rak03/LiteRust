@@ -17,6 +17,8 @@
 
 Приложение собирается на Windows с Rust MSVC, Visual Studio Build Tools и Windows SDK: `cargo build --locked --release`.
 
+Для браузерного VPN из корня исходников выполните `python -B tools/fetch-xray.py --output target/release/xray.exe` (Python 3.11+). Для первого получения нужен доступ к фиксированному [релизу Xray-core v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9); сверяются SHA-256 архива и извлечённого EXE. Если файл уже подготовлен, перед повторным использованием его байты проверяются. Несовпадение без возможности получить проверенную копию блокирует упаковку. NSIS и оба standalone-сборщика также вызывают этот проверяющий скрипт. Старая копия в истории и дереве Git сохранена, но не используется и не включается в новые ZIP исходников, подготовленные `tools/package-source.py`. Лицензия MPL-2.0 и ссылка на исходники остаются в `vendor/xray/` и в дистрибутиве.
+
 В дистрибутив включаются соответствующий x64 `WebView2Loader.dll`, компоненты Xray, а для системного режима VPN — `sing-box.exe`, `libcronet.dll`, `packaging/system-vpn.ps1` и лицензии. Перед NSIS соберите нативный helper закрытия браузера: `rustc --edition=2021 -O -C target-feature=+crt-static -C strip=symbols tools/installer-close.rs -o packaging/close-browser.exe`. Он не завершает процессы принудительно и не требует PowerShell для обновления. Полный установщик по `packaging/setup.nsi` требует подготовки офлайн-установщика WebView2 и остальных входных файлов. Утилиты и версии сторонних компонентов описаны в `vendor/`.
 
 Не объявляйте артефакт CI полноценным установщиком, если он содержит только EXE и Xray. Проверка компиляции не заменяет запуск установленного приложения.

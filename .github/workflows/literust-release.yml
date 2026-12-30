@@ -28,6 +28,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -B -m unittest discover -s tools -p 'test_release_metadata.py' -v
+      - run: python -B -m unittest discover -s tools -p 'test_fetch_xray.py' -v
       - run: python -B tools/test-benchmark.py
       - run: python -B tools/test-session-fixture.py
       - name: Verify release benchmark target and sample integrity (synthetic)
@@ -107,7 +108,9 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Runtime installer signature invalid' }
           Start-Process ./runtime-installer.exe -ArgumentList '/silent','/install' -Wait
           Copy-Item $loader.FullName target/release/WebView2Loader.dll
-          Copy-Item vendor/xray/xray.exe target/release/xray.exe
+          python -B tools/fetch-xray.py --output target/release/xray.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Xray verification failed' }
+          $xrayHash = (Get-FileHash -LiteralPath target/release/xray.exe -Algorithm SHA256).Hash
           Copy-Item vendor/sing-box/sing-box.exe target/release/
           Copy-Item vendor/sing-box/libcronet.dll target/release/
           Copy-Item packaging/system-vpn.ps1 target/release/
@@ -376,13 +379,14 @@ jobs:
           if ($saved.search_engine -ne 'yandex') { throw 'Upgrade lost user preference' }
           if ((Get-Content "$profile/upgrade-marker.txt").Trim() -ne 'preserve-profile') { throw 'Upgrade changed profile' }
           if ((Get-FileHash "$folder/literust-browser.exe").Hash -ne (Get-FileHash target/release/literust-browser.exe).Hash) { throw 'Installed executable was not updated' }
+          if ((Get-FileHash -LiteralPath "$folder/xray.exe" -Algorithm SHA256).Hash -cne $xrayHash) { throw 'Installed Xray differs from verified input' }
           $installedVersion = (Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/LiteRust').DisplayVersion
           if ($installedVersion -cne $env:LITERUST_VERSION) { throw "Installer registered wrong version: $installedVersion" }
           Write-Output "PASS: upgrade from running $env:UPGRADE_BASELINE, graceful close, preferences and profile preserved"
           $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
           $desktop = [Environment]::GetFolderPath('Desktop')
           $programs = [Environment]::GetFolderPath('Programs')
-          foreach ($file in @("$folder/literust-browser.exe", "$folder/xray.exe", "$folder/literust.ico", "$folder/Uninstall.exe", "$desktop/LiteRust.lnk", "$programs/LiteRust/LiteRust.lnk")) {
+          foreach ($file in @("$folder/literust-browser.exe", "$folder/xray.exe", "$folder/XRAY-LICENSE.txt", "$folder/XRAY-SOURCE.txt", "$folder/literust.ico", "$folder/Uninstall.exe", "$desktop/LiteRust.lnk", "$programs/LiteRust/LiteRust.lnk")) {
             if (-not (Test-Path $file)) { throw "Missing installed file: $file" }
           }
           $shell = New-Object -ComObject WScript.Shell

@@ -55,11 +55,14 @@ Ctrl+P по-прежнему относится к обычной активно
 
 Проект рассчитан на Windows 10 и 11 x64 с Microsoft Edge WebView2 Runtime. Скачайте установщик и контрольную сумму из одного выпуска. Чтобы открывать HTTP- и HTTPS-ссылки в LiteRust, выберите его в параметрах приложений по умолчанию Windows. [Стабильная 0.22.0](https://github.com/m1rak03/LiteRust/releases/tag/v0.22.0) · [Все выпуски](https://github.com/m1rak03/LiteRust/releases) · [Инструкция по установке](docs/INSTALLATION.md)
 
-Для сборки нужны Rust, Cargo, Visual Studio Build Tools с инструментами C++ и Windows SDK. Из корня репозитория выполните:
+Для сборки нужны Rust, Cargo, Python 3.11+, Visual Studio Build Tools с инструментами C++ и Windows SDK. Из корня репозитория выполните:
 
 ~~~powershell
 cargo test --locked
 cargo build --locked --release
+python -B tools/fetch-xray.py --output target/release/xray.exe
 ~~~
+
+Последняя команда готовит Xray-core v26.11.9 для браузерного VPN: проверяет SHA-256 архива и самого EXE. При несовпадении сборка дистрибутива останавливается; браузер не скачивает компонент при запуске.
 
 Окнами управляет Tao, встроенными веб-представлениями — Wry. Сценарии проверки интерфейса находятся в tools. Репозиторий распространяется под [лицензией MIT](LICENSE). Условия сторонних компонентов приведены в vendor. [Безопасность](SECURITY.md)

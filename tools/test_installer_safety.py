@@ -50,7 +50,11 @@ class InstallerFixture(unittest.TestCase):
                 raise ValueError('unsandboxed registry operation: ' + line)
         (cls.package / 'setup.nsi').write_text(conf, encoding='utf-8-sig')
         shutil.copyfile(ROOT / 'packaging/literust.ico', cls.package / 'literust.ico')
-        for f in ('packaging/WebView2Loader.dll', 'packaging/system-vpn.ps1', 'vendor/xray/xray.exe',
+        (cls.root / 'tools').mkdir()
+        shutil.copyfile(ROOT / 'tools/fixtures/xray-staging.py', cls.root / 'tools/fetch-xray.py')
+        (cls.root / 'target/release').mkdir(parents=True)
+        (cls.root / 'target/release/xray.exe').write_bytes(b'inert Xray fixture')
+        for f in ('packaging/WebView2Loader.dll', 'packaging/system-vpn.ps1', 'vendor/xray/SOURCE.txt',
                   'vendor/xray/LICENSE', 'vendor/sing-box/sing-box.exe', 'vendor/sing-box/libcronet.dll',
                   'vendor/sing-box/LICENSE', 'vendor/sing-box/COPYING', 'vendor/sing-box/SOURCE.txt'):
             dest = cls.root / f
@@ -88,6 +92,17 @@ class InstallerFixture(unittest.TestCase):
         enc = 'utf-16' if output.startswith((b'\xff\xfe', b'\xfe\xff')) else (
             'utf-16-le' if b'\x00' in output[:16] else 'utf-8-sig')
         return output.decode(enc, errors='replace').replace('\r\n', '\n')
+
+    def test_refuses_unverified_xray_at_packaging_time(self):
+        path = self.root / 'target/release/xray.exe'
+        original = path.read_bytes()
+        try:
+            path.write_bytes(b'not the approved fixture')
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.compile(self.package / 'setup.nsi', 'DLITERUST_VERSION=unverified')
+            self.assertFalse((self.package / 'LiteRust-unverified-Setup-x64.exe').exists())
+        finally:
+            path.write_bytes(original)
 
     def test_dependency_can_fail_before_replacing_installed_files(self):
         install = self.pp.split('Section "LiteRust"', 1)[1].split('SectionEnd', 1)[0]
@@ -161,6 +176,8 @@ class InstallerFixture(unittest.TestCase):
         self.assertEqual(registration(), old)
         run(self.setup, '/D=' + str(active), 0)
         self.assertEqual(registration(), active)
+        self.assertEqual((active / 'xray.exe').read_bytes(), b'inert Xray fixture')
+        self.assertEqual((active / 'XRAY-SOURCE.txt').read_bytes(), b'inert fixture vendor/xray/SOURCE.txt')
 
         # A copied uninstaller + _?= waits for its real exit status, unlike
         # waiting on the NSIS bootstrap process that spawns a temp executable.
