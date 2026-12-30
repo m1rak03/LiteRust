@@ -1,10 +1,9 @@
 //! Windows user-bound encrypted vault and an owned, kill-on-close Xray process.
 use crate::{
-    profile,
     vpn::{self, Vault},
+    vpn_file,
 };
 use std::{
-    fs,
     io::{self, Write},
     net::TcpListener,
     os::windows::{
@@ -68,24 +67,18 @@ pub(crate) fn crypt(bytes: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
     }
 }
 pub fn load(root: &Path) -> io::Result<Vault> {
-    let file = root.join("vpn.dpapi");
-    match fs::metadata(&file) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vault::default()),
-        Err(e) => return Err(e),
-        Ok(m) if m.len() > 2 * 1024 * 1024 => return Err(fail("VPN-профиль превышает лимит")),
-        _ => (),
-    }
-    let bytes = crypt(&fs::read(file)?, false)?;
+    let Some(stored) = vpn_file::read_ciphertext(root)? else {
+        return Ok(Vault::default());
+    };
+    let bytes = crypt(&stored, false)?;
     let vault: Vault = serde_json::from_slice(&bytes).map_err(|_| fail("Повреждён VPN-профиль"))?;
-    if vault.nodes.len() > vpn::MAX_NODES || vault.enabled && vault.active().is_err() {
-        return Err(fail("Некорректный VPN-профиль"));
-    }
+    vpn_file::validate(&vault)?;
     Ok(vault)
 }
 pub fn save(root: &Path, vault: &Vault) -> io::Result<()> {
-    fs::create_dir_all(root)?;
+    vpn_file::validate(vault)?;
     let data = serde_json::to_vec(vault).map_err(|_| fail("Не удалось сохранить VPN"))?;
-    profile::atomic_write(&root.join("vpn.dpapi"), &crypt(&data, true)?)
+    vpn_file::replace_ciphertext(root, &crypt(&data, true)?)
 }
 struct Job(HANDLE);
 impl Drop for Job {
@@ -376,5 +369,51 @@ mod listener_owner_tests {
         assert!(!owns_loopback_listeners(pid.wrapping_add(1), ports).unwrap());
         drop(b);
         assert!(!owns_loopback_listeners(pid, ports).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn rejected_save_retains_last_loadable_dpapi_vault() {
+        let root = std::env::temp_dir().join(format!(
+            "literust-dpapi-{}",
+            crate::profile::unique_id().unwrap()
+        ));
+        let original = Vault {
+            enabled: true,
+            nodes: vec![vpn::parse_link("socks5://127.0.0.1:1080").unwrap()],
+            ..Default::default()
+        };
+        save(&root, &original).unwrap();
+        let path = root.join("vpn.dpapi");
+        let original_bytes = fs::read(&path).unwrap();
+        let mut next = original.clone();
+        // A synthetic JSON payload just below the size ceiling: the native
+        // DPAPI envelope puts the actual stored file over that ceiling.
+        let limit = 2 * 1024 * 1024;
+        next.nodes[0].outbound["fixture"] = serde_json::json!("");
+        let base_len = serde_json::to_vec(&next).unwrap().len();
+        next.nodes[0].outbound["fixture"] = serde_json::json!("x".repeat(limit - base_len - 1));
+        assert_eq!(serde_json::to_vec(&next).unwrap().len(), limit - 1);
+        assert_eq!(
+            save(&root, &next).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(fs::read(&path).unwrap() == original_bytes);
+        next = original.clone();
+        next.selected = next.nodes.len();
+        assert!(save(&root, &next).is_err());
+        assert!(fs::read(&path).unwrap() == original_bytes);
+        let reopened = load(&root).unwrap();
+        assert!(reopened.enabled);
+        assert_eq!(
+            reopened.active().unwrap().outbound,
+            original.active().unwrap().outbound
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

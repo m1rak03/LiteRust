@@ -14,6 +14,8 @@ pub mod search_hints;
 pub mod security;
 pub mod storage;
 pub mod vpn;
+#[cfg(any(windows, test))]
+mod vpn_file;
 #[cfg(windows)]
 pub mod vpn_platform;
 

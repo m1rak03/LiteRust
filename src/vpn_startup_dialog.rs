@@ -97,11 +97,22 @@ pub(super) fn start(
             }
             _ => "Не удалось запустить или сохранить настройки VPN.",
         };
-        let prompt = if private {
-            "VPN не запустился. Прямое соединение заблокировано.\n\nПовторить попытку?\nДля изменения ключа откройте обычное окно LiteRust."
-        } else {
-            "VPN не запустился. Интернет через LiteRust заблокирован.\n\nДа — повторить попытку.\nНет — выбрать другой сервер или вставить новый ключ.\nОтмена — закрыть LiteRust без изменений."
-        };
+        if !retry_requested(&mut recovery, reason, private) {
+            return Ok(None);
+        }
+    }
+}
+
+// A dismissed clipboard prompt, rejected paste, or empty alternate-server
+// list is not consent to start the previous route again. Keep the same
+// error on screen until an explicit retry or a valid server choice.
+fn retry_requested(recovery: &mut Recovery<'_>, reason: &str, private: bool) -> bool {
+    let prompt = if private {
+        "VPN не запустился. Прямое соединение заблокировано.\n\nПовторить попытку?\nДля изменения ключа откройте обычное окно LiteRust."
+    } else {
+        "VPN не запустился. Интернет через LiteRust заблокирован.\n\nДа — повторить попытку.\nНет — выбрать другой сервер или вставить новый ключ.\nОтмена — закрыть LiteRust без изменений."
+    };
+    loop {
         let response = message(
             &format!("{reason}\n\n{prompt}"),
             if private {
@@ -111,33 +122,37 @@ pub(super) fn start(
             },
         );
         if response == IDYES || response == IDRETRY {
-            continue;
+            return true;
         }
         if private || response != IDNO {
-            return Ok(None);
+            return false;
         }
         match message(
             "Да — попробовать следующий сохранённый сервер VPN.\nНет — импортировать ключ из буфера обмена (не HTTPS-подписку).\nОтмена — закрыть LiteRust без изменений.\n\nСтарые ключи сохраняются даже при неудачной попытке.",
             MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3,
         ) {
             IDYES => {
-                if !recovery.next_saved() {
-                    alert("Нет другого сохранённого сервера. Можно импортировать ключ.");
+                if recovery.next_saved() {
+                    return true;
                 }
+                alert("Нет другого сохранённого сервера. Можно импортировать ключ.");
             }
             IDNO => {
                 if message(
                     "Скопируйте готовый ключ VPN в буфер обмена и нажмите «Да», чтобы LiteRust прочитал его локально.\n\nHTTPS-подписки не загружаются. Старые ключи не удаляются.",
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                 ) == IDYES
-                    && clipboard_keys()
-                        .ok()
-                        .is_none_or(|value| recovery.stage_keys(&value).is_err())
                 {
+                    if clipboard_keys()
+                        .ok()
+                        .is_some_and(|value| recovery.stage_keys(&value).is_ok())
+                    {
+                        return true;
+                    }
                     alert("Нет совместимого ключа или список VPN заполнен. Сохранённые настройки не изменены.");
                 }
             }
-            _ => return Ok(None),
+            _ => return false,
         }
     }
 }
