@@ -1568,7 +1568,6 @@ function render(){
   const activeSpace=workspaceFor(state.current_workspace);
   const profile={...prefs,...resolvedColors(prefs)};
   const display=workspaceDisplay(profile,activeSpace);
-  renderWorkspaces(activeSpace);
   document.body.classList.toggle('motion-off',!prefs.animations);document.body.classList.toggle('compact-tabs',display.compact_tabs);
   for(const key of ['animations','compact_tabs','show_clock','show_greeting','show_shortcuts','show_services','wallpaper_contain','clock_24','custom_tab_shape'])document.getElementById('pref-'+key).checked=prefs[key];
   if(document.activeElement!==document.getElementById('pref-wallpaper_dim'))document.getElementById('pref-wallpaper_dim').value=prefs.wallpaper_dim;setText(document.getElementById('dim-value'),document.getElementById('pref-wallpaper_dim').value+'%');
@@ -1591,6 +1590,7 @@ function render(){
   const profileAccent=pickerValue(profile.accent,window.themeColors.accent);
   document.getElementById('palette-accent').value=profileAccent;
   document.getElementById('pref-accent').value=profileAccent;
+  renderWorkspaces(activeSpace,profileAccent);
   renderBrowserSettings();
   updateAppearanceSelection();
   updateHub();
@@ -2286,7 +2286,7 @@ function workspaceDisplay(profile,space=workspaceFor(state.current_workspace)){
   return {...profile,accent:space?.display?.accent??profile.accent,
     compact_tabs:space?.display?.compact_tabs??profile.compact_tabs};
 }
-function renderWorkspaces(active){
+function renderWorkspaces(active,inheritedAccent=document.getElementById('pref-accent').value){
   const label=active?.name||'Пространства';
   setText(document.getElementById('workspace-label'),label);
   workspaceSwitcher.title=active?label:'Рабочие пространства';
@@ -2308,15 +2308,21 @@ function renderWorkspaces(active){
   }
   workspacePrefs.hidden=!active;
   const editorKey=active?JSON.stringify([active.id,active.name,active.display]):'';
-  if(workspaceEditorKey===editorKey)return;
-  workspaceEditorKey=editorKey;
-  if(!active)return;
-  workspaceName.value=active.name;
-  const prefs=active.display||{};
-  workspaceDensity.value=prefs.compact_tabs==null?'':(prefs.compact_tabs?'compact':'regular');
-  workspaceUseAccent.checked=prefs.accent!=null;
-  workspaceAccent.disabled=!workspaceUseAccent.checked;
-  workspaceAccent.value='#'+(prefs.accent??state.customization?.accent??0xb5a2ff).toString(16).padStart(6,'0');
+  if(workspaceEditorKey!==editorKey){
+    workspaceEditorKey=editorKey;
+    if(!active)return;
+    workspaceName.value=active.name;
+    const prefs=active.display||{};
+    workspaceDensity.value=prefs.compact_tabs==null?'':(prefs.compact_tabs?'compact':'regular');
+    workspaceUseAccent.checked=prefs.accent!=null;
+    workspaceAccent.disabled=!workspaceUseAccent.checked;
+    if(prefs.accent!=null)workspaceAccent.value=pickerValue(prefs.accent);
+  }
+  // A profile colour refresh is not a workspace edit. Only refresh the
+  // inherited swatch: leave a locally enabled colour, name or density alone.
+  if(active&&active.display?.accent==null&&!workspaceUseAccent.checked&&workspaceAccent.value!==inheritedAccent){
+    workspaceAccent.value=inheritedAccent;
+  }
 }
 workspaceSwitcher.onclick=()=>window.openPanel('workspaces');
 workspaceUseAccent.onchange=()=>{workspaceAccent.disabled=!workspaceUseAccent.checked;};

@@ -809,7 +809,7 @@ pub struct ProfileData {
     pub background_style: BackgroundStyle,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    #[serde(skip_serializing_if = "crate::notes::Notebook::is_empty")]
+    #[serde(skip_serializing_if = "crate::notes::Notebook::is_pristine")]
     pub notebook: crate::notes::Notebook,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_tools: Vec<String>,
