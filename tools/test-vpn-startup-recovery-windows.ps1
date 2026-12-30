@@ -20,7 +20,7 @@ public static class VpnRecoveryDialog {
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder b, int n);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder b, int n);
-    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool PostMessageW(IntPtr h, uint msg, UIntPtr w, IntPtr l);
     private static bool Match(IntPtr h, uint owner, string title) {
         uint p;
@@ -54,21 +54,52 @@ public static class VpnRecoveryDialog {
         },IntPtr.Zero);
         return found;
     }
-    public static void Click(long hwnd, uint owner, string title, string snippet, int id) {
+    private static List<IntPtr> VisibleButtons(IntPtr h, uint owner, int id) {
+        var matches=new List<IntPtr>();
+        EnumChildWindows(h,(child,l)=>{
+            uint p;
+            var cls=new StringBuilder(64);
+            if (GetWindowThreadProcessId(child,out p)!=0 && p==owner &&
+                GetDlgCtrlID(child)==id && IsWindowVisible(child) && IsWindowEnabled(child) &&
+                GetClassName(child,cls,cls.Capacity)!=0 &&
+                String.Equals(cls.ToString(),"Button",StringComparison.OrdinalIgnoreCase))
+                matches.Add(child);
+            return true;
+        },IntPtr.Zero);
+        return matches;
+    }
+    public static string ButtonState(long hwnd, uint owner, string title, string snippet) {
+        if (!HasPrompt(hwnd,owner,title,snippet)) return "expected prompt absent";
+        var states=new List<string>();
+        EnumChildWindows(new IntPtr(hwnd),(child,l)=>{
+            uint p;
+            var cls=new StringBuilder(64);
+            if (GetWindowThreadProcessId(child,out p)!=0 && p==owner &&
+                GetClassName(child,cls,cls.Capacity)!=0 &&
+                String.Equals(cls.ToString(),"Button",StringComparison.OrdinalIgnoreCase))
+                states.Add(String.Format("{0}:visible={1},enabled={2}",GetDlgCtrlID(child),
+                    IsWindowVisible(child),IsWindowEnabled(child)));
+            return true;
+        },IntPtr.Zero);
+        return String.Join(";",states);
+    }
+    // Never post to an unavailable control. MessageBox may expose its text
+    // before the exact control is visible and enabled; wait for both.
+    public static bool TryClick(long hwnd, uint owner, string title, string snippet, int id) {
         var h=new IntPtr(hwnd);
-        if (!HasPrompt(hwnd,owner,title,snippet)) throw new InvalidOperationException("Lost expected owned recovery prompt");
+        if (!HasPrompt(hwnd,owner,title,snippet)) return false;
         if (id!=1 && id!=2 && id!=6 && id!=7) throw new ArgumentOutOfRangeException("id");
-        var button=GetDlgItem(h,id); // IDOK/IDCANCEL/IDYES/IDNO, locale independent
-        uint p;
-        if (button==IntPtr.Zero || GetWindowThreadProcessId(button,out p)==0 || p!=owner || !IsWindowVisible(button) || !IsWindowEnabled(button))
-            throw new InvalidOperationException("Recovery control unavailable");
-        var b=new StringBuilder(64);
-        if (GetClassName(button,b,b.Capacity)==0 || !String.Equals(b.ToString(),"Button",StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Recovery control is not a native button");
-        // Invoke the standard dialog's exact button notification (WM_COMMAND,
-        // exact button ID/BN_CLICKED), not a process kill or system-global input.
-        if (!PostMessageW(h,0x111,new UIntPtr((uint)id),button))
+        var buttons=VisibleButtons(h,owner,id);
+        if (buttons.Count>1) throw new InvalidOperationException("Ambiguous owned recovery buttons");
+        if (buttons.Count==0) return false;
+        // Recheck the prompt and exact control after enumeration.
+        if (!HasPrompt(hwnd,owner,title,snippet)) return false;
+        var verified=VisibleButtons(h,owner,id);
+        if (verified.Count!=1 || verified[0]!=buttons[0]) return false;
+        // Exact owned native button notification; no foreground/global input.
+        if (!PostMessageW(h,0x111,new UIntPtr((uint)id),verified[0]))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return true;
     }
 }
 '@
@@ -122,8 +153,9 @@ try {
     [void]$app.Handle
     $title='LiteRust — восстановление VPN'
     $failureMarker='VPN startup or recovery failed; direct connection blocked'
-    function Wait-OwnedPrompt([string]$Snippet,[int]$Attempts) {
+    function Wait-OwnedPrompt([string]$Snippet,[int]$Attempts,[int]$Button=0) {
         $deadline=[DateTime]::UtcNow.AddSeconds(35)
+        $lastState='expected prompt absent'
         do {
             $app.Refresh()
             if ($app.HasExited) { throw 'Candidate exited before expected recovery prompt' }
@@ -139,15 +171,21 @@ try {
                     finally { $reader.Dispose() }
                 } finally { $stream.Dispose() }
                 if ($attemptCount -gt $Attempts) { throw 'Recovery retried a route without an explicit retry or valid selection' }
-                if ($attemptCount -eq $Attempts) { return $dialogs[0] }
+                if ($attemptCount -eq $Attempts) {
+                    if ($Button -eq 0) { return $dialogs[0] }
+                    if ([VpnRecoveryDialog]::TryClick($dialogs[0],[uint32]$app.Id,$title,$Snippet,$Button)) {
+                        Write-Host "Recovery: clicked native button $Button at attempt $Attempts ($Snippet)"
+                        return $dialogs[0]
+                    }
+                    $lastState=[VpnRecoveryDialog]::ButtonState($dialogs[0],[uint32]$app.Id,$title,$Snippet)
+                }
             }
             Start-Sleep -Milliseconds 100
         } while ([DateTime]::UtcNow -lt $deadline)
-        throw 'Expected owned recovery prompt and attempt count not observed'
+        throw "Expected owned recovery prompt/control not observed: $Snippet; attempt=$Attempts button=$Button; controls: $lastState"
     }
     function Invoke-OwnedChoice([string]$Snippet,[int]$Attempts,[int]$Button) {
-        $handle=Wait-OwnedPrompt $Snippet $Attempts
-        [VpnRecoveryDialog]::Click($handle,[uint32]$app.Id,$title,$Snippet,$Button)
+        $null=Wait-OwnedPrompt $Snippet $Attempts $Button
     }
     $failed='Да — повторить попытку.'
     $choose='Да — попробовать следующий сохранённый сервер'
@@ -171,6 +209,9 @@ try {
         throw 'Cancel changed the protected vault or saved session'
     }
     $trace=Get-Content -LiteralPath $log -Raw
+    if (([regex]::Matches($trace,[regex]::Escape($failureMarker))).Count -ne 2) {
+        throw 'Unexpected final startup attempt count'
+    }
     if ($trace -notmatch 'startup settings_loaded=' -or $trace -match 'startup (window_created|toolbar_created|interface_created|page_controller_ready|first_document_loaded)=') {
         throw 'Startup trace does not prove recovery before browser/WebView construction'
     }
