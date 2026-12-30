@@ -1934,8 +1934,8 @@ impl Browser {
             bookmarks: self.data.bookmarks.len(),
             history: self.data.history.len(),
             downloads: self.data.downloads.len(),
-            can_back: !self.data.tabs[self.data.active].back.is_empty(),
-            can_forward: !self.data.tabs[self.data.active].forward.is_empty(),
+            can_back: self.data.tabs[self.data.active].can_go_back(),
+            can_forward: self.data.tabs[self.data.active].can_go_forward(),
             live_ids: self
                 .pages
                 .iter()

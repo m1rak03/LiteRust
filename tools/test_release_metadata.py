@@ -356,6 +356,25 @@ function gh {
         os.utime(treefile, (946684800, 946684800))
         self.assertEqual(read_archive(), first)
 
+    @unittest.skipIf(os.name == "nt", "fixture requires case-sensitive checkout")
+    def test_case_colliding_source_paths_cannot_replace_verified_archive(self):
+        out = self.source_fixture()
+        archive = out / metadata(self.root)["source"]
+        checksum = archive.with_suffix(".zip.sha256")
+        self.assertEqual(self.package(out).returncode, 0)
+        verified = archive.read_bytes(), checksum.read_bytes()
+        # Git can hold differently cased directory/file names on a case-sensitive
+        # filesystem, but the Windows release ZIP must extract without collision.
+        (self.root / "Assets").mkdir()
+        (self.root / "assets").mkdir()
+        (self.root / "Assets/readme.txt").write_bytes(b"first")
+        (self.root / "assets/README.txt").write_bytes(b"second")
+        self.commit()
+        result = self.package(out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("case-colliding source paths", result.stderr)
+        self.assertEqual((archive.read_bytes(), checksum.read_bytes()), verified)
+
     def test_archive_ignores_checkout_timestamps(self):
         out = self.source_fixture()
         name = metadata(self.root)["source"]
