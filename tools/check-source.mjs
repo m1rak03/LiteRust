@@ -13,7 +13,12 @@ new Script(readFileSync(new URL('../ui/appearance.js', import.meta.url), 'utf8')
 new Script(readFileSync(new URL('../ui/cosmetic-filter.js', import.meta.url), 'utf8'), {filename:'cosmetic-filter.js'});
 new Script(readFileSync(new URL('../ui/page-activity.js', import.meta.url), 'utf8'), {filename:'page-activity.js'});
 const ui = readFileSync(new URL('../ui/toolbar.html', import.meta.url), 'utf8');
-const main = readFileSync(new URL('../src/main.rs', import.meta.url), 'utf8');
+const rust = name => readFileSync(new URL(`../src/${name}.rs`, import.meta.url), 'utf8');
+const entry = rust('main');
+const desktop = [...entry.matchAll(/^mod (desktop_\w+);$/gm)].map(([, name]) => rust(name));
+const main = [entry, ...desktop].join('\n');
+const windowSource = rust('desktop_window');
+const runtime = rust('desktop_runtime');
 const storage = readFileSync(new URL('../src/storage.rs', import.meta.url), 'utf8');
 const portal = readFileSync(new URL('../src/google_passwords.rs', import.meta.url), 'utf8');
 for(const id of ['google-passwords', 'new-private-window', 'toggle-cosmetic-filter', 'toggle-network-blocking', 'toggle-site-adblock', 'cycle-memory-mode', 'mode-badge', 'export-bookmarks', 'clear-download-history']) {
@@ -52,9 +57,12 @@ assert.match(portal, /https:\/\/passwords\.google\.com\//);
 assert.doesNotMatch(portal, /chrome:.*login.*data/i);
 // Never expose the page WebView to the privileged toolbar IPC transport.
 assert.equal((main.match(/\.with_ipc_handler\(/g)||[]).length, 2);
+assert.equal((windowSource.match(/\.with_ipc_handler\(/g)||[]).length, 2);
 
 // A missing Runtime must be detected before the native window is created.
-const runBody = main.slice(main.indexOf('fn run() ->'));
-assert(runBody.indexOf('wry::webview_version()') < runBody.indexOf('WindowBuilder::new()'));
-assert.match(runBody, /version\.trim\(\)\.is_empty\(\)/);
+const check = runtime.indexOf('wry::webview_version()');
+const firstWindow = runtime.indexOf('let mut windows = vec![create_browser_with_fixture_toolbar(');
+assert(check >= 0 && check < firstWindow);
+assert.match(windowSource, /WindowBuilder::new\(\)/);
+assert.match(runtime, /version\.trim\(\)\.is_empty\(\)/);
 console.log('LiteRust static source checks: OK');

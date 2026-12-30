@@ -6,6 +6,7 @@ on:
       - '.github/workflows/pencil-browser-gate.yml'
       - 'src/pencil*.rs'
       - 'src/main.rs'
+      - 'src/desktop_*.rs'
       - 'src/navigation_workflow_test.rs'
       - 'src/navigation_workflow_test/pencil.rs'
       - 'src/navigation_workflow_test/pencil_failure.rs'
