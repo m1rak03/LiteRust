@@ -304,6 +304,10 @@ pub fn parse_list(text: &str) -> Result<Vec<Node>> {
 }
 
 fn parse_list_body(text: &str) -> Result<Vec<Node>> {
+    parse_list_body_checked(text, false)
+}
+
+fn parse_list_body_checked(text: &str, recovery: bool) -> Result<Vec<Node>> {
     let decoded;
     let text = if !text.contains("://") {
         decoded = decode(text)?;
@@ -319,8 +323,42 @@ fn parse_list_body(text: &str) -> Result<Vec<Node>> {
     if lines.is_empty() || lines.len() > MAX_NODES {
         return Err("Нужно от 1 до 64 серверов");
     }
-    lines.into_iter().map(parse_link).collect()
+    lines
+        .into_iter()
+        .map(|line| {
+            // In offline recovery, a subscription URL must not be interpreted as
+            // a proxy address. Check the decoded list, not just the original text.
+            if recovery
+                && Url::parse(line).is_ok_and(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && (url.path() != "/" || url.query().is_some())
+                })
+            {
+                return Err("Offline recovery requires explicit VPN keys, not subscription URLs");
+            }
+            parse_link(line)
+        })
+        .collect()
 }
+
+/// Recovery never enters the network subscription path, including wrapped or
+/// encoded input. HTTP(S) proxy keys may be explicit origin addresses only.
+pub fn import_recovery_keys(text: &str) -> Result<Vec<Node>> {
+    let text = document_text(text)?.trim();
+    let unwrapped;
+    let text = if let Some(inner) = strip_ascii_prefix(text, "happ://add/") {
+        unwrapped = if inner.contains("://") {
+            inner.to_owned()
+        } else {
+            unescape(inner)?
+        };
+        unwrapped.as_str()
+    } else {
+        text
+    };
+    parse_list_body_checked(text, true)
+}
+
 #[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportKind {

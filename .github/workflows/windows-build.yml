@@ -63,6 +63,8 @@ jobs:
           if ($runtime.ExitCode -ne 0) { throw 'The native VPN test requires WebView2; not a passing smoke test' }
           node tools/test-vpn-switch-windows.cjs $exe
           if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
+          pwsh -NoProfile -File tools/test-vpn-startup-recovery-windows.ps1 -Exe $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native VPN startup recovery failed' }
       - name: Native navigation workflows (independent phases; synthetic data only)
         shell: pwsh
         run: |

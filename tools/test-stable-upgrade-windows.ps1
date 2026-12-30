@@ -16,11 +16,11 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     throw 'Stable upgrade test requires a disposable LiteRust GitHub Windows runner'
 }
 if ($Stable22 -and ($Alpha9 -or
-    $ExpectedVersion -cnotmatch '^0\.22\.1-alpha\.[1-5]$' -or
+    $ExpectedVersion -cnotmatch '^0\.22\.1(-alpha\.[1-5])?$' -or
     $env:GITHUB_REF -cne 'refs/heads/main' -or
     $env:GITHUB_WORKFLOW_REF -cne 'm1rak03/LiteRust/.github/workflows/literust-release.yml@refs/heads/main' -or
     $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch'))) {
-    throw '0.22.0 fixture is only for the checked official five-alpha release cycle'
+    throw '0.22.0 fixture is only for the checked official 0.22.1 release cycle'
 }
 $installer = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 $candidate = (Resolve-Path -LiteralPath $CandidateExecutable).Path

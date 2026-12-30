@@ -35,6 +35,8 @@ mod smart_close_host;
 #[cfg(windows)]
 mod split_heading_ui;
 mod startup_trace;
+#[cfg(windows)]
+mod vpn_startup_dialog;
 mod window_close_host;
 mod work_reminder_host;
 use startup_trace::Phase as StartupPhase;
@@ -5805,7 +5807,12 @@ fn run_browser(
     }
     #[cfg(windows)]
     let mut vpn_tunnel = if vpn_vault.enabled {
-        Some(literust_browser::vpn_platform::Tunnel::start(&vpn_vault).map_err(|_|std::io::Error::other("VPN не запустился. Прямое соединение не включено. Запустите LiteRust с --vpn-off, чтобы изменить ключ."))?)
+        let Some(tunnel) =
+            vpn_startup_dialog::start(&profile_root(), &mut vpn_vault, private_mode)?
+        else {
+            return Ok(());
+        };
+        Some(tunnel)
     } else {
         None
     };

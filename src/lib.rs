@@ -102,3 +102,4 @@ pub mod pencil_adapter;
 pub mod pencil_adapter_state;
 
 pub mod checkpoint_copy_protocol;
+pub mod vpn_startup_recovery;

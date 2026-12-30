@@ -273,6 +273,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native download manager test failed' }
           node tools/test-vpn-switch-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
+          pwsh -NoProfile -File tools/test-vpn-startup-recovery-windows.ps1 -Exe (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Native VPN startup recovery failed' }
           node tools/test-split-windows.cjs (Resolve-Path target/release/literust-browser.exe)
           if ($LASTEXITCODE -ne 0) { throw 'Native split view, workspace, tools, resource or diagnostics test failed' }
           # Use the same executable that NSIS will package, with the candidate's
@@ -429,7 +431,7 @@ jobs:
             }
           }
       - name: Verify upgrade from pinned navigation stable in five-alpha cycle
-        if: startsWith(needs.plan.outputs.version, '0.22.1-alpha.') && (endsWith(needs.plan.outputs.version, '.1') || endsWith(needs.plan.outputs.version, '.2') || endsWith(needs.plan.outputs.version, '.3') || endsWith(needs.plan.outputs.version, '.4') || endsWith(needs.plan.outputs.version, '.5'))
+        if: needs.plan.outputs.version == '0.22.1' || (startsWith(needs.plan.outputs.version, '0.22.1-alpha.') && (endsWith(needs.plan.outputs.version, '.1') || endsWith(needs.plan.outputs.version, '.2') || endsWith(needs.plan.outputs.version, '.3') || endsWith(needs.plan.outputs.version, '.4') || endsWith(needs.plan.outputs.version, '.5')))
         shell: pwsh
         run: |
           try {
