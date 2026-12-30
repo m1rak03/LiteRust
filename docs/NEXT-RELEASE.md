@@ -1,3 +1,17 @@
+# Очередь следующего обновления LiteRust
+
+План для следующего цикла после 0.22.2; задачи выполняются в указанном порядке. Пока это только очередь: реализация не начата.
+
+1. Разделить `src/main.rs` на модули без изменения поведения.
+2. Не хранить `xray.exe` в репозитории: скачивать фиксированную версию при сборке с проверкой SHA-256.
+3. Убрать `release-source/` с ZIP-архивами.
+4. Сравнить ОЗУ и размер с Edge и добавить результаты в README.
+5. VPN-хаб: понятные ошибки, почему ключ не подошёл, и проверка подключения.
+
+Пункты 2–3 пока не выполняются; существующие бинарники, архивы и история сохраняются.
+
+---
+
 # 0.13.0-alpha.1 validation notes
 
 Features: in-place upgrade with graceful browser close; independent new-tab design; background file/HTTPS URL; stable animated tabs and motion toggle; compact tabs, clock/greeting visibility and background dimming; built-in SVG icons and custom PNG icons for actions, shortcuts and Windows app identity.
