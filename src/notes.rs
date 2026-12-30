@@ -51,6 +51,12 @@ impl Notebook {
         self.entries.is_empty()
     }
 
+    /// Only an unused notebook can be omitted from the saved profile. The
+    /// last allocated ID stays reserved after the final entry is removed.
+    pub fn is_pristine(&self) -> bool {
+        self.last_id == 0 && self.is_empty()
+    }
+
     pub fn get(&self, id: u64) -> Option<&Note> {
         self.entries
             .iter()
@@ -168,6 +174,37 @@ impl Notebook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_used_notebook_reserves_ids_across_profile_save_and_reload() {
+        use crate::storage::BrowserData;
+        let mut data = BrowserData::default();
+        let pristine = serde_json::to_value(&data).unwrap();
+        assert!(pristine.get("notebook").is_none());
+        let mut legacy: BrowserData = serde_json::from_value(pristine).unwrap();
+        assert_eq!(legacy.notebook.create(1), Some(1));
+
+        let id = data.notebook.create(1).unwrap();
+        assert!(data.notebook.remove(id));
+        let dir = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("profile.json");
+        data.save(&path).unwrap();
+        let mut reloaded = BrowserData::load(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(reloaded.notebook.entries().is_empty());
+        let next = reloaded.notebook.create(2).unwrap();
+        assert_eq!(next, id + 1);
+        assert!(!reloaded.notebook.edit(
+            id,
+            Edit::Body {
+                value: "old edit".into()
+            },
+            3,
+        ));
+        assert_eq!(reloaded.notebook.get(next).unwrap().body, "");
+    }
 
     #[test]
     fn restored_notebook_obeys_entry_limit_after_rejecting_invalid_ids() {
