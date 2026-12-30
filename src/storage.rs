@@ -191,9 +191,30 @@ impl Tab {
             _ => Self::title_for(next),
         };
     }
+    pub fn can_go_back(&self) -> bool {
+        self.back.iter().any(|url| Self::can_revisit(url))
+    }
+    pub fn can_go_forward(&self) -> bool {
+        self.forward.iter().any(|url| Self::can_revisit(url))
+    }
+    fn can_revisit(url: &str) -> bool {
+        valid_tab_url(url)
+            && (!valid_web_url(url) || crate::security::safe_top_level_navigation(url))
+    }
+    fn history_target(
+        source: &mut Vec<String>,
+        opposite: &mut Vec<String>,
+        current: &str,
+    ) -> Option<String> {
+        let index = source.iter().rposition(|url| Self::can_revisit(url))?;
+        // Cross (but retain) unusable legacy entries in their original
+        // chronological order. They are never offered to the native view.
+        opposite.push(current.to_owned());
+        opposite.extend(source.drain(index + 1..).rev());
+        source.pop()
+    }
     pub fn go_back(&mut self) -> bool {
-        if let Some(previous) = self.back.pop() {
-            self.forward.push(self.url.clone());
+        if let Some(previous) = Self::history_target(&mut self.back, &mut self.forward, &self.url) {
             self.url = previous;
             self.scroll_position = None;
             self.title = Self::title_for(&self.url);
@@ -203,8 +224,7 @@ impl Tab {
         }
     }
     pub fn go_forward(&mut self) -> bool {
-        if let Some(next) = self.forward.pop() {
-            self.back.push(self.url.clone());
+        if let Some(next) = Self::history_target(&mut self.forward, &mut self.back, &self.url) {
             self.url = next;
             self.scroll_position = None;
             self.title = Self::title_for(&self.url);
@@ -2225,6 +2245,87 @@ mod tests {
         let restored: Tab = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored.back, a.back);
     }
+    #[test]
+    fn legacy_unopenable_history_does_not_block_valid_back_and_forward() {
+        let older = "https://example.test/older";
+        let current = "https://example.test/current";
+        // Legacy snapshots retained raw Unicode URLs under the raw-byte cap.
+        // The native navigation gate rejects the expanded canonical form.
+        let legacy = format!("https://example.test/{}", "界".repeat(1000));
+        assert!(valid_web_url(&legacy));
+        assert!(!crate::security::safe_top_level_navigation(&legacy));
+        let mut tab = Tab::web(current);
+        tab.back = vec![older.into(), legacy.clone()];
+        let data = BrowserData {
+            tabs: vec![tab],
+            ..BrowserData::default()
+        };
+        let saved = serde_json::to_vec(&data).unwrap();
+        let mut restored = serde_json::from_slice::<BrowserData>(&saved)
+            .unwrap()
+            .clean();
+        let tab = &mut restored.tabs[0];
+        assert_eq!(tab.back, [older, &legacy]);
+        assert!(tab.can_go_back());
+        assert!(tab.go_back());
+        assert_eq!(tab.url, older);
+        assert_eq!(tab.forward, [current, &legacy]);
+        assert!(tab.can_go_forward());
+        assert!(tab.go_forward());
+        assert_eq!(tab.url, current);
+        assert_eq!(tab.back, [older, &legacy]);
+        // If no valid target is available, leave the original state unchanged.
+        tab.back = vec![legacy.clone()];
+        assert!(!tab.can_go_back());
+        assert!(!tab.go_back());
+        assert_eq!(tab.url, current);
+        assert_eq!(tab.back.as_slice(), std::slice::from_ref(&legacy));
+        tab.forward = vec![legacy.clone()];
+        assert!(!tab.can_go_forward());
+        assert!(!tab.go_forward());
+        assert_eq!(tab.url, current);
+        assert_eq!(tab.forward, [legacy]);
+    }
+
+    #[test]
+    fn history_traversal_retains_internal_targets_and_total_entry_bound() {
+        let url = "https://example.test/now";
+        let invalid = format!("https://example.test/{}", "界".repeat(1000));
+        for internal in [
+            NEW_TAB, BOOKMARKS, HISTORY, DOWNLOADS, SETTINGS, APPEARANCE, PASSWORDS, ABOUT,
+            ACCOUNTS, OFFICE,
+        ] {
+            let mut tab = Tab::web(url);
+            // Both restored stacks may have 40 entries; traversing past an
+            // unusable target must never allocate additional history records.
+            tab.back = vec![internal.into(); 38];
+            tab.back.push(format!("{invalid}?one"));
+            tab.back.push(format!("{invalid}?two"));
+            tab.forward = vec![url.into(); 40];
+            let snapshot_back = tab.back.clone();
+            let snapshot_forward = tab.forward.clone();
+            tab.scroll_position = Some([3, 5]);
+            assert!(tab.can_go_back() && tab.go_back());
+            assert_eq!(tab.url, internal);
+            assert_eq!(tab.title, Tab::internal(internal).title);
+            assert_eq!(tab.scroll_position, None);
+            assert_eq!(tab.back.len() + tab.forward.len(), 80);
+            assert!(tab.can_go_forward() && tab.go_forward());
+            assert_eq!(tab.url, url);
+            assert_eq!(tab.back, snapshot_back);
+            assert_eq!(tab.forward, snapshot_forward);
+            assert_eq!(tab.back.len() + tab.forward.len(), 80);
+            tab.back = vec![invalid.clone()];
+            tab.forward = vec![invalid.clone()];
+            tab.title = "Original title".into();
+            tab.scroll_position = Some([4, 9]);
+            let before = serde_json::to_value(&tab).unwrap();
+            assert!(!tab.can_go_back() && !tab.can_go_forward());
+            assert!(!tab.go_back() && !tab.go_forward());
+            assert_eq!(serde_json::to_value(&tab).unwrap(), before);
+        }
+    }
+
     #[test]
     fn canonical_home_load_is_not_a_second_history_step() {
         // Home passes the accepted setting verbatim. Page callbacks supply a URL string.

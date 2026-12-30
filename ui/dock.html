@@ -36,7 +36,13 @@ const dockButtons=new Map(Array.from(nav.querySelectorAll('[data-action]'),butto
 const dockSpacer=nav.querySelector('.spacer');
 let dockOrderKey=null;
 window.dockUpdate=s=>{
-  sidebarState=s.sidebar||sidebarState;expanded=!!s.expanded;manual=!!s.manual;position=s.position||"left";
+  const nextSidebar=s.sidebar||sidebarState,nextPosition=s.position||"left",nextManual=!!s.manual;
+  // A deferred hover command belongs to the mode/side that scheduled it.
+  // Never apply it to a new policy; ordinary theme or hover snapshots still
+  // preserve a pending open/close in the current mode.
+  if(nextSidebar.mode!==sidebarState.mode||nextPosition!==position||
+     (nextSidebar.mode==='click'&&nextManual!==manual))clearTimeout(hoverTimer);
+  sidebarState=nextSidebar;expanded=!!s.expanded;manual=nextManual;position=nextPosition;
   if(document.body.dataset.side!==position)document.body.dataset.side=position;
   document.body.classList.toggle('expanded',expanded);
   const toggle=document.getElementById('drawer-toggle');

@@ -35,6 +35,10 @@ def pack(root, output):
     entries = subprocess.check_output(command + ['ls-tree', '-r', '-z', commit]).split(b'\0')
     with tempfile.TemporaryDirectory(dir=output) as temp:
         staged = Path(temp) / archive.name
+        # Reject case collisions in the included Git tree before publishing a
+        # ZIP: Windows extraction cannot represent two paths that differ only
+        # in case, even if a Linux checkout and the ZIP CRC check accept both.
+        windows_paths = {}
         with zipfile.ZipFile(staged, 'w') as z:
             for entry in filter(None, entries):
                 header, raw_path = entry.split(b'\t', 1)
@@ -43,6 +47,13 @@ def pack(root, output):
                 if (kind != b'blob' or mode not in (b'100644', b'100755')
                         or SKIP.intersection(path.parts) or path.suffix in {'.pyc', '.pending', '.log'}):
                     continue
+                for part in (*reversed(path.parents), path):
+                    if part == PurePosixPath('.'):
+                        continue
+                    spelling = part.as_posix()
+                    previous = windows_paths.setdefault(spelling.casefold(), spelling)
+                    if previous != spelling:
+                        raise ValueError(f'Cannot archive case-colliding source paths: {previous!r}, {spelling!r}')
                 info = zipfile.ZipInfo('literust-browser/' + path.as_posix())  # fixed ZIP epoch
                 info.create_system = 3  # same Unix permissions when writing on Windows
                 info.external_attr = int(mode, 8) << 16
