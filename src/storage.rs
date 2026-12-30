@@ -2279,7 +2279,7 @@ mod tests {
         assert!(!tab.can_go_back());
         assert!(!tab.go_back());
         assert_eq!(tab.url, current);
-        assert_eq!(tab.back, [legacy.clone()]);
+        assert_eq!(tab.back.as_slice(), std::slice::from_ref(&legacy));
         tab.forward = vec![legacy.clone()];
         assert!(!tab.can_go_forward());
         assert!(!tab.go_forward());
