@@ -64,7 +64,10 @@ async function run() {
         assert.match(report, /PASS: process metrics, edited and pinned tab protection, manual release and scroll restoration/);
         assert.match(report, /PASS: real WebView2 background policy, protected tabs and continued page scripts/);
         assert.match(report, /PASS: diagnostic report, private log isolation and exact preview export/);
-        if (phase === 'split') assert.match(report, /PASS: VPN route changes are refused before vault write or restart while another window downloads or prints/);
+        if (phase === 'split') {
+          assert.match(report, /PASS: VPN route changes are refused before vault write or restart while another window downloads or prints/);
+          assert.match(report, /PASS: locked VPN vault preserves scope, selection and routing; retry persists only scope/);
+        }
         console.log(phase + '\n' + report.trimEnd());
       } finally {
         clearTimeout(timeout);

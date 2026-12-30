@@ -65,6 +65,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native browser-only VPN switch failed' }
           pwsh -NoProfile -File tools/test-vpn-startup-recovery-windows.ps1 -Exe $exe
           if ($LASTEXITCODE -ne 0) { throw 'Native VPN startup recovery failed' }
+      - name: Native split and locked VPN vault regressions (isolated fixtures)
+        shell: pwsh
+        run: |
+          node tools/test-split-windows.cjs (Resolve-Path target/release/literust-browser.exe)
+          if ($LASTEXITCODE -ne 0) { throw 'Native split or locked VPN vault regression failed' }
       - name: Native navigation workflows (independent phases; synthetic data only)
         shell: pwsh
         run: |

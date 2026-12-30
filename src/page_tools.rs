@@ -23,31 +23,46 @@ pub fn hidden_tools(keys: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+const DOWNLOAD_LABEL_CHARS: usize = 240;
+
+fn visible_filename_char(c: char) -> char {
+    if c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        c
+    }
+}
+
+/// Additional local search text for native-length filenames that are longer
+/// than the displayed caption. Never search directory names or raw URLs.
+pub fn download_search_name(path: &str) -> Option<String> {
+    let name = path.rsplit(['\\', '/']).next()?;
+    if !(DOWNLOAD_LABEL_CHARS + 1..=255).contains(&name.chars().take(256).count())
+        || name.contains([':', '?'])
+        || path.contains("://")
+    {
+        return None;
+    }
+    Some(name.chars().map(visible_filename_char).collect())
+}
+
 /// Only a presentation label; never use this to choose an on-disk path.
 pub fn download_label(path: &str) -> String {
-    fn visible(c: char) -> char {
-        if c.is_control()
-            || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            char::REPLACEMENT_CHARACTER
-        } else {
-            c
-        }
-    }
-
     let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
-    if name.chars().nth(240).is_none() {
-        return name.chars().map(visible).collect();
+    if name.chars().nth(DOWNLOAD_LABEL_CHARS).is_none() {
+        return name.chars().map(visible_filename_char).collect();
     }
     // Keep both recognizable leading text and the actual filename suffix.
-    let mut label: String = name.chars().take(159).map(visible).collect();
+    let mut label: String = name.chars().take(159).map(visible_filename_char).collect();
     label.push('…');
     let (tail, _) = name
         .char_indices()
         .rev()
         .nth(79)
         .expect("name exceeds 240 characters");
-    label.extend(name[tail..].chars().map(visible));
+    label.extend(name[tail..].chars().map(visible_filename_char));
     label
 }
 
@@ -91,6 +106,29 @@ mod tests {
         assert!(label.chars().count() <= 240);
         assert!(!label.contains("private"));
         assert_eq!(download_label("reports/отчёт.txt"), "отчёт.txt");
+    }
+
+    #[test]
+    fn download_search_only_expands_a_bounded_sanitized_basename() {
+        let name = format!("{}отчёт\u{202e}{}.zip", "a".repeat(159), "z".repeat(82));
+        let path = format!("C:\\local\\private\\{name}");
+        assert!(!download_label(&path).contains("отчёт"));
+        assert_eq!(
+            download_search_name(&path),
+            Some(name.replace('\u{202e}', "�"))
+        );
+        assert_eq!(download_search_name("C:\\private\\short.zip"), None);
+        assert_eq!(download_search_name(&"x".repeat(240)), None);
+        assert_eq!(
+            download_search_name(&"x".repeat(255)),
+            Some("x".repeat(255))
+        );
+        assert_eq!(download_search_name(&"x".repeat(256)), None);
+        assert_eq!(
+            download_search_name(&format!("https://example.test/{name}")),
+            None
+        );
+        assert_eq!(download_search_name(&format!("C:{name}")), None);
     }
 
     #[test]

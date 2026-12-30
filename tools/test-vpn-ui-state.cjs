@@ -67,6 +67,23 @@ async function secretDraftInvalidation(page,blocked){
   await open.click();
   assert.equal(await field.inputValue(),'','reopening must not restore the retired secret');
 }
+// A rejected native save may only show a notice: unchanged snapshots are deduplicated.
+async function savedScope(page){
+  await show(page,{...base,vpn_enabled:false,vpn_running:false,vpn_system_scope:false});
+  const scope=page.locator('#vpn-scope');
+  for(const [from,to] of [['browser','system'],['system','browser']]){
+    await scope.selectOption(to);
+    assert.deepEqual(await page.evaluate(()=>sent.at(-1)),{action:'vpn_scope',system:to==='system'});
+    assert.equal(await scope.inputValue(),from,'an unacknowledged write must not appear saved');
+    await update(page,{vpn_system_scope:to==='system'});
+    assert.equal(await scope.inputValue(),to,'a committed scope must render from the host');
+  }
+  await update(page,{vpn_enabled:true,vpn_running:true});
+  page.once('dialog',dialog=>dialog.accept());
+  await scope.selectOption('system');
+  assert.deepEqual(await page.evaluate(()=>sent.at(-1)),{action:'vpn_apply',enabled:true,system:true,selected:0});
+  assert.equal(await scope.inputValue(),'browser','a confirmed restart may still be rejected by the host');
+}
 async function availableDraft(page){
   await show(page,base);
   const field=page.locator('#vpn-key');
@@ -111,7 +128,7 @@ async function main(){
       const html=process.env.LITERUST_CONTROLS_FIXTURE_EXE
         ?execFileSync(process.env.LITERUST_CONTROLS_FIXTURE_EXE,[language],{encoding:'utf8'}):fixture('security_controls',language);
       for(const [name,run] of Object.entries({
-        tunnelIndicator,tunnelProbe,hotSwitch,
+        tunnelIndicator,tunnelProbe,hotSwitch,savedScope,
         peerImport:page=>secretDraftInvalidation(page,{vpn_importing:true}),
         peerEnable:page=>secretDraftInvalidation(page,{vpn_enabled:true,vpn_running:true,vpn_system_scope:true}),
         privateContext:page=>secretDraftInvalidation(page,{private_mode:true}),

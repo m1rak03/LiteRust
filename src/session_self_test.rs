@@ -1294,6 +1294,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     if !private_mode {
         writeln!(log, "PASS: VPN route changes are refused before vault write or restart while another window downloads or prints")?;
+        writeln!(log, "PASS: locked VPN vault preserves scope, selection and routing; retry persists only scope")?;
     }
     Ok(())
 }
@@ -1328,6 +1329,7 @@ fn check_peer_vpn_restart(
         Some(owner),
     )
     .map_err(|_| "Create second window for VPN restart fixture")?;
+    check_vpn_scope_persistence(&mut sender, owner)?;
     sender.vpn_vault = std::rc::Rc::new(literust_browser::vpn::Vault {
         enabled: true,
         selected: 0,
@@ -1380,6 +1382,84 @@ fn check_peer_vpn_restart(
         return Err(
             "Idle browser-only switch must stage a route, not restart or save before readiness",
         );
+    }
+    Ok(())
+}
+
+/// Exercise real IPC dispatch and a denied atomic replacement, without starting a tunnel.
+fn check_vpn_scope_persistence(
+    sender: &mut super::Browser,
+    owner: &super::Browser,
+) -> Result<(), &'static str> {
+    use super::{dispatch_window_browser_event, AppEvent, UiCommand};
+    use literust_browser::{vpn, vpn_platform};
+    use std::{fs, os::windows::fs::OpenOptionsExt, rc::Rc};
+
+    let root = super::profile_root();
+    let path = root.join("vpn.dpapi");
+    if path
+        .try_exists()
+        .map_err(|_| "Check isolated VPN fixture")?
+    {
+        return Err("VPN scope test requires a fresh fixture");
+    }
+    let mut expected = vpn::Vault {
+        nodes: vpn::import_with_kind(
+            "http://127.0.0.1:18081\nhttp://127.0.0.1:18082",
+            None,
+            vpn::ImportKind::Keys,
+        )?,
+        selected: 1,
+        ..Default::default()
+    };
+    vpn_platform::save(&root, &expected).map_err(|_| "Seed isolated VPN vault")?;
+    sender.vpn_vault = Rc::new(expected.clone());
+    for system in [true, false] {
+        let previous = sender.vpn_vault.clone();
+        let bytes = fs::read(&path).map_err(|_| "Read fixture ciphertext")?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .map_err(|_| "Lock fixture vault against replacement")?;
+        for command in [
+            UiCommand::VpnScope { system },
+            UiCommand::VpnApply {
+                enabled: true,
+                selected: 0,
+                system,
+            },
+        ] {
+            dispatch_window_browser_event(sender, std::iter::once(owner), AppEvent::Ui(command));
+            if !Rc::ptr_eq(&previous, &sender.vpn_vault)
+                || sender.restart_requested
+                || sender.vpn_running
+                || sender.vpn_hot_request.is_some()
+            {
+                return Err("Rejected VPN write changed live settings or requested a route");
+            }
+        }
+        drop(lock);
+        if fs::read(&path).map_err(|_| "Reread fixture vault")? != bytes {
+            return Err("Rejected VPN write replaced fixture ciphertext");
+        }
+        dispatch_window_browser_event(
+            sender,
+            std::iter::once(owner),
+            AppEvent::Ui(UiCommand::VpnScope { system }),
+        );
+        expected.system_scope = system;
+        let disk = vpn_platform::load(&root).map_err(|_| "Reload committed scope")?;
+        let wanted = serde_json::to_value(&expected).map_err(|_| "Encode fixture settings")?;
+        let same = |v: &vpn::Vault| serde_json::to_value(v).is_ok_and(|actual| actual == wanted);
+        if !same(&disk)
+            || !same(&sender.vpn_vault)
+            || sender.restart_requested
+            || sender.vpn_running
+            || sender.vpn_hot_request.is_some()
+        {
+            return Err("Scope retry did not persist only the new scope while VPN stayed off");
+        }
     }
     Ok(())
 }

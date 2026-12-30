@@ -2004,7 +2004,8 @@ impl Browser {
                     let live: Option<storage::DownloadProgress> = None;
                     let name = page_tools::download_label(&entry.file);
                     serde_json::json!({
-                        "id": entry.id, "name": name, "source": entry.url, "status": entry.state(),
+                        "id": entry.id, "name": name, "search_name": page_tools::download_search_name(&entry.file),
+                        "source": entry.url, "status": entry.state(),
                         "started_at": entry.started_at, "has_folder": Path::new(&entry.file).is_absolute(),
                         "progress": live.unwrap_or(storage::DownloadProgress {
                             received: entry.received, total: entry.total, ..Default::default()
@@ -4004,15 +4005,25 @@ impl Browser {
                 }
             }
             UiCommand::VpnScope { system } => {
-                if self.private_mode || self.vpn_vault.enabled {
+                if self.private_mode
+                    || self.vpn_vault.enabled
+                    || self.vpn_vault.system_scope == system
+                {
                     return;
                 }
-                std::rc::Rc::make_mut(&mut self.vpn_vault).system_scope = system;
                 #[cfg(windows)]
-                if literust_browser::vpn_platform::save(&profile_root(), &self.vpn_vault).is_err() {
-                    self.notice_localized("Не удалось сохранить область VPN");
+                {
+                    let mut next = self.vpn_vault.as_ref().clone();
+                    next.system_scope = system;
+                    if literust_browser::vpn_platform::save(&profile_root(), &next).is_err() {
+                        self.notice_localized("Не удалось сохранить область VPN");
+                        return;
+                    }
+                    self.vpn_vault = std::rc::Rc::new(next);
+                    self.sync_toolbar();
                 }
-                self.sync_toolbar();
+                #[cfg(not(windows))]
+                self.notice_localized("VPN-хаб поддерживается в Windows-сборке");
             }
             UiCommand::VpnImport {
                 value,
@@ -4076,26 +4087,23 @@ impl Browser {
                     self.vpn_hot_request = Some(candidate);
                     return;
                 }
-                let previous = self.vpn_vault.clone();
-                let vault = std::rc::Rc::make_mut(&mut self.vpn_vault);
-                vault.system_scope = system;
-                vault.enabled = enabled;
-                vault.selected = selected;
                 #[cfg(windows)]
-                if literust_browser::vpn_platform::save(&profile_root(), &self.vpn_vault).is_err() {
-                    self.vpn_vault = previous;
-                    self.notice_localized("Не удалось сохранить защищённые настройки VPN");
-                    return;
+                {
+                    let mut next = self.vpn_vault.as_ref().clone();
+                    next.system_scope = system;
+                    next.enabled = enabled;
+                    next.selected = selected;
+                    if literust_browser::vpn_platform::save(&profile_root(), &next).is_err() {
+                        self.notice_localized("Не удалось сохранить защищённые настройки VPN");
+                        return;
+                    }
+                    self.vpn_vault = std::rc::Rc::new(next);
+                    self.restart_requested = true;
                 }
                 #[cfg(not(windows))]
                 {
-                    let _ = previous;
+                    let _ = system;
                     self.notice_localized("VPN-хаб поддерживается в Windows-сборке");
-                    return;
-                }
-                #[cfg(windows)]
-                {
-                    self.restart_requested = true;
                 }
             }
             UiCommand::GoogleAccountExternal => {
