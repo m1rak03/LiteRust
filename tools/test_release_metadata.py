@@ -172,6 +172,32 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("Reinstallation altered the closed browser profile", script)
         self.assertIn("Uninstall did not gracefully close", script)
 
+    def test_pinned_stable221_upgrade_cycle_preserves_prior_gates(self):
+        workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
+        script = (ROOT / "tools/test-stable-upgrade-windows.ps1").read_text(encoding="utf-8")
+        previous = workflow.index("name: Verify upgrade from pinned navigation stable in five-alpha cycle")
+        stable = workflow.index("name: Verify upgrade from pinned VPN hotfix stable in five-alpha cycle")
+        end = workflow.index("name: Preserve installer under test")
+        self.assertLess(previous, stable)
+        self.assertLess(stable, end)
+        step = workflow[stable:end]
+        for n in range(1, 6):
+            self.assertIn(f"endsWith(needs.plan.outputs.version, '.{n}')", step)
+        self.assertIn("startsWith(needs.plan.outputs.version, '0.22.2-alpha.')", step)
+        self.assertIn("needs.plan.outputs.version == '0.22.2'", step)
+        self.assertIn(r"^0\.22\.2(-alpha\.[1-5])?$", script)
+        self.assertIn("-ExpectedVersion $env:LITERUST_VERSION -Stable221", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertIn("$pinnedNavigation = $Stable22 -or $Stable221", script)
+        self.assertIn("334492955", script)
+        self.assertIn("0.22.1 encrypted VPN vault changed during upgrade lifecycle", script)
+        self.assertIn("$vaultFixture = @{enabled=$false; system_scope=$false", script)
+        self.assertIn("$vpnFixtureHash = (Get-FileHash -LiteralPath $vpnFile -Algorithm SHA256).Hash", script)
+        self.assertIn("9c9d52bec1aa5899acee5905bb4a06e53a10c5ae4f628b0d00870398d2dde254", script)
+        self.assertIn("if ($Stable221 -and ($Alpha9 -or $Stable22 -or", script)
+        self.assertIn("elseif ($Stable221) { 'alpha.9-fixture' }", script)
+        self.assertLess(script.index("0.22.1 installer size does not match"), script.index("Invoke-VerifiedInstaller $stableInstaller"))
+
     def test_native_release_gate_before_packaging_and_sealing(self):
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         candidate = (ROOT / ".github/workflows/office-candidate-installer.yml").read_text(encoding="utf-8")
@@ -654,7 +680,9 @@ function gh {
         # Exempt only the single exact selector, never other workflow lines.
         upgrade_selector = "        if: needs.plan.outputs.version == '0.22.1' || (startsWith(needs.plan.outputs.version, '0.22.1-alpha.') && (endsWith(needs.plan.outputs.version, '.1') || endsWith(needs.plan.outputs.version, '.2') || endsWith(needs.plan.outputs.version, '.3') || endsWith(needs.plan.outputs.version, '.4') || endsWith(needs.plan.outputs.version, '.5')))"
         self.assertEqual(workflow.count(upgrade_selector), 1)
-        self.assertNotIn(m["version"], workflow.replace(upgrade_selector, "", 1) + installer + benchmark)
+        hotfix_selector = upgrade_selector.replace("0.22.1", "0.22.2")
+        self.assertEqual(workflow.count(hotfix_selector), 1)
+        self.assertNotIn(m["version"], workflow.replace(upgrade_selector, "", 1).replace(hotfix_selector, "", 1) + installer + benchmark)
         for token in ["$env:INSTALLER_NAME", "$env:SOURCE_ARCHIVE", "$env:RELEASE_NOTES",
                       "$env:LITERUST_VERSION", "--prerelease", "cargo test --locked",
                       "test-downloads-windows.cjs", "test-sessions-windows.ps1", "makensis.exe"]:

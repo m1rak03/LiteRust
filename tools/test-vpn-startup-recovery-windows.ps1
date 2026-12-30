@@ -14,6 +14,8 @@ public static class VpnRecoveryDialog {
     private delegate bool EnumCallback(IntPtr h, IntPtr l);
     [DllImport("user32.dll", SetLastError=true)] private static extern bool EnumWindows(EnumCallback cb, IntPtr l);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumCallback cb, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] private static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, UIntPtr w, [Out] StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder b, int n);
@@ -34,19 +36,38 @@ public static class VpnRecoveryDialog {
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         return matches.ToArray();
     }
-    public static void Cancel(long hwnd, uint owner, string title) {
+    public static bool HasPrompt(long hwnd, uint owner, string title, string snippet) {
         var h=new IntPtr(hwnd);
-        if (!Match(h,owner,title)) throw new InvalidOperationException("Lost owned recovery dialog");
-        var button=GetDlgItem(h,2); // IDCANCEL, locale independent
+        if (!Match(h,owner,title)) return false;
+        bool found=false;
+        EnumChildWindows(h,(child,l)=>{
+            uint p;
+            var cls=new StringBuilder(64);
+            if (GetWindowThreadProcessId(child,out p)==0 || p!=owner || !IsWindowVisible(child) ||
+                GetClassName(child,cls,cls.Capacity)==0 || !String.Equals(cls.ToString(),"Static",StringComparison.OrdinalIgnoreCase)) return true;
+            var text=new StringBuilder(1024);
+            UIntPtr read;
+            // WM_GETTEXT is marshalled for this standard control across processes.
+            if (SendMessageTimeoutW(child,0xD,new UIntPtr((uint)text.Capacity),text,3,300,out read)!=IntPtr.Zero &&
+                text.ToString().Contains(snippet)) { found=true; return false; }
+            return true;
+        },IntPtr.Zero);
+        return found;
+    }
+    public static void Click(long hwnd, uint owner, string title, string snippet, int id) {
+        var h=new IntPtr(hwnd);
+        if (!HasPrompt(hwnd,owner,title,snippet)) throw new InvalidOperationException("Lost expected owned recovery prompt");
+        if (id!=1 && id!=2 && id!=6 && id!=7) throw new ArgumentOutOfRangeException("id");
+        var button=GetDlgItem(h,id); // IDOK/IDCANCEL/IDYES/IDNO, locale independent
         uint p;
         if (button==IntPtr.Zero || GetWindowThreadProcessId(button,out p)==0 || p!=owner || !IsWindowVisible(button) || !IsWindowEnabled(button))
-            throw new InvalidOperationException("Recovery Cancel control unavailable");
+            throw new InvalidOperationException("Recovery control unavailable");
         var b=new StringBuilder(64);
         if (GetClassName(button,b,b.Capacity)==0 || !String.Equals(b.ToString(),"Button",StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Recovery Cancel is not a native button");
+            throw new InvalidOperationException("Recovery control is not a native button");
         // Invoke the standard dialog's exact button notification (WM_COMMAND,
-        // IDCANCEL/BN_CLICKED), not a process kill or system-global input.
-        if (!PostMessageW(h,0x111,new UIntPtr(2),button))
+        // exact button ID/BN_CLICKED), not a process kill or system-global input.
+        if (!PostMessageW(h,0x111,new UIntPtr((uint)id),button))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
 }
@@ -100,22 +121,50 @@ try {
     $app=[Diagnostics.Process]::Start($spec)
     [void]$app.Handle
     $title='LiteRust — восстановление VPN'
-    $deadline=[DateTime]::UtcNow.AddSeconds(35)
-    $dialogs=@()
-    do {
-        $app.Refresh()
-        if ($app.HasExited) { throw 'Candidate exited before recovery modal' }
-        if ($accept.IsCompleted) { throw 'Startup reached direct loopback canary' }
-        $dialogs=@([VpnRecoveryDialog]::Find([uint32]$app.Id,$title))
-        if ($dialogs.Count -gt 1) { throw 'Multiple owned recovery dialogs' }
-        if ($dialogs.Count -eq 1) { break }
-        Start-Sleep -Milliseconds 150
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if ($dialogs.Count -ne 1) { throw 'No exact owned recovery dialog' }
+    $failureMarker='VPN startup or recovery failed; direct connection blocked'
+    function Wait-OwnedPrompt([string]$Snippet,[int]$Attempts) {
+        $deadline=[DateTime]::UtcNow.AddSeconds(35)
+        do {
+            $app.Refresh()
+            if ($app.HasExited) { throw 'Candidate exited before expected recovery prompt' }
+            if ($accept.IsCompleted) { throw 'Startup reached direct loopback canary' }
+            $dialogs=@([VpnRecoveryDialog]::Find([uint32]$app.Id,$title))
+            if ($dialogs.Count -gt 1) { throw 'Multiple owned recovery dialogs' }
+            if ($dialogs.Count -eq 1 -and [VpnRecoveryDialog]::HasPrompt($dialogs[0],[uint32]$app.Id,$title,$Snippet)) {
+                # The candidate keeps the log open for writing throughout startup.
+                $stream=[IO.File]::Open($log,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+                try {
+                    $reader=[IO.StreamReader]::new($stream)
+                    try { $attemptCount=([regex]::Matches($reader.ReadToEnd(),[regex]::Escape($failureMarker))).Count }
+                    finally { $reader.Dispose() }
+                } finally { $stream.Dispose() }
+                if ($attemptCount -gt $Attempts) { throw 'Recovery retried a route without an explicit retry or valid selection' }
+                if ($attemptCount -eq $Attempts) { return $dialogs[0] }
+            }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw 'Expected owned recovery prompt and attempt count not observed'
+    }
+    function Invoke-OwnedChoice([string]$Snippet,[int]$Attempts,[int]$Button) {
+        $handle=Wait-OwnedPrompt $Snippet $Attempts
+        [VpnRecoveryDialog]::Click($handle,[uint32]$app.Id,$title,$Snippet,$Button)
+    }
+    $failed='Да — повторить попытку.'
+    $choose='Да — попробовать следующий сохранённый сервер'
+    $null=Wait-OwnedPrompt $failed 1
     if ($app.MainModule.FileName -ine $candidate) { throw 'Unexpected dialog image' }
     Start-Sleep -Milliseconds 500
     if ($accept.IsCompleted) { throw 'Direct connection before recovery decision' }
-    [VpnRecoveryDialog]::Cancel($dialogs[0],[uint32]$app.Id,$title)
+    Invoke-OwnedChoice $failed 1 7
+    Invoke-OwnedChoice $choose 1 6
+    Invoke-OwnedChoice 'Нет другого сохранённого сервера.' 1 1
+    # Returning from this warning, or declining clipboard access below, must
+    # not launch a second connection attempt. Never read or set the clipboard.
+    Invoke-OwnedChoice $failed 1 7
+    Invoke-OwnedChoice $choose 1 7
+    Invoke-OwnedChoice 'Скопируйте готовый ключ VPN' 1 7
+    Invoke-OwnedChoice $failed 1 6
+    Invoke-OwnedChoice $failed 2 2
     if (-not $app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Cancel did not exit normally' }
     if ($accept.IsCompleted) { throw 'Direct connection after cancelling VPN recovery' }
     if ((Get-ExactFixtureSha256 $vault) -cne $vaultHash -or (Get-ExactFixtureSha256 $profile) -cne $profileHash) {
@@ -125,6 +174,7 @@ try {
     if ($trace -notmatch 'startup settings_loaded=' -or $trace -match 'startup (window_created|toolbar_created|interface_created|page_controller_ready|first_document_loaded)=') {
         throw 'Startup trace does not prove recovery before browser/WebView construction'
     }
+    Write-Output 'PASS: unavailable alternate and declined clipboard made no implicit attempts; explicit Retry made exactly one'
     Write-Output 'PASS: actual candidate missing xray presented recovery modal; native Cancel exited 0; encrypted vault/session unchanged; no browser/WebView construction, direct canary hits=0'
 } finally {
     if ($app -and -not $app.HasExited) { $app.Kill(); [void]$app.WaitForExit(5000) }

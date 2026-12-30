@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$CandidateExecutable,
     [Parameter(Mandatory)][string]$ExpectedVersion,
     [switch]$Alpha9,
-    [switch]$Stable22
+    [switch]$Stable22,
+    [switch]$Stable221
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
@@ -15,27 +16,37 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     -not $env:RUNNER_TEMP -or -not $env:LOCALAPPDATA) {
     throw 'Stable upgrade test requires a disposable LiteRust GitHub Windows runner'
 }
-if ($Stable22 -and ($Alpha9 -or
+if ($Stable22 -and ($Alpha9 -or $Stable221 -or
     $ExpectedVersion -cnotmatch '^0\.22\.1(-alpha\.[1-5])?$' -or
     $env:GITHUB_REF -cne 'refs/heads/main' -or
     $env:GITHUB_WORKFLOW_REF -cne 'm1rak03/LiteRust/.github/workflows/literust-release.yml@refs/heads/main' -or
     $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch'))) {
     throw '0.22.0 fixture is only for the checked official 0.22.1 release cycle'
 }
+if ($Stable221 -and ($Alpha9 -or $Stable22 -or
+    $ExpectedVersion -cnotmatch '^0\.22\.2(-alpha\.[1-5])?$' -or
+    $env:GITHUB_REF -cne 'refs/heads/main' -or
+    $env:GITHUB_WORKFLOW_REF -cne 'm1rak03/LiteRust/.github/workflows/literust-release.yml@refs/heads/main' -or
+    $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch'))) {
+    throw '0.22.1 fixture is only for the checked official 0.22.2 release cycle'
+}
+$pinnedNavigation = $Stable22 -or $Stable221
 $installer = (Resolve-Path -LiteralPath $CandidateInstaller).Path
 $candidate = (Resolve-Path -LiteralPath $CandidateExecutable).Path
-if ($Stable22 -and ($env:TESTED_INSTALLER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+if ($pinnedNavigation -and ($env:TESTED_INSTALLER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
     $env:TESTED_BROWSER_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
     (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_INSTALLER_SHA256 -or
     (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_BROWSER_SHA256)) {
-    throw '0.22.0 fixture inputs differ from tested official release bytes'
+    throw 'Pinned stable fixture inputs differ from tested official release bytes'
 }
 $folder = Join-Path $env:LOCALAPPDATA 'Programs\LiteRust'
 $profile = Join-Path $env:LOCALAPPDATA 'LiteRustBrowser'
 $profileFile = Join-Path $profile 'browser-data.json'
+$vpnFile = Join-Path $profile 'vpn.dpapi'
+$vpnFixtureHash = $null
 $marker = Join-Path $profile 'upgrade-marker.txt'
-$previousMarker = if ($Stable22) { 'alpha.9-fixture' } elseif ($Alpha9) { 'stable-0.19-fixture' } else { 'preserve-profile' }
-$fixtureMarker = if ($Stable22) { 'stable-0.22-fixture' } elseif ($Alpha9) { 'alpha.9-fixture' } else { 'stable-0.19-fixture' }
+$previousMarker = if ($Stable22) { 'alpha.9-fixture' } elseif ($Stable221) { 'alpha.9-fixture' } elseif ($Alpha9) { 'stable-0.19-fixture' } else { 'preserve-profile' }
+$fixtureMarker = if ($Stable22) { 'stable-0.22-fixture' } elseif ($Stable221) { 'stable-0.22.1-fixture' } elseif ($Alpha9) { 'alpha.9-fixture' } else { 'stable-0.19-fixture' }
 $log = Join-Path $profile 'diagnostics\startup.log'
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteRust'
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -61,13 +72,15 @@ if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne $previousMarker) {
 }
 
 # Pin published payloads. Never choose "latest" or an arbitrary version.
-$stableVersion = if ($Stable22) { '0.22.0' } elseif ($Alpha9) { '0.20.0-alpha.9' } else { '0.19.0' }
+$stableVersion = if ($Stable22) { '0.22.0' } elseif ($Stable221) { '0.22.1' } elseif ($Alpha9) { '0.20.0-alpha.9' } else { '0.19.0' }
 $fixturePreference = if ($Alpha9) { 'bing' } else { 'duckduckgo' }
 $fixtureBookmarkTitle = "Upgrade $stableVersion bookmark"
 $fixtureHistoryTitle = "Upgrade $stableVersion history"
 $stableName = "LiteRust-$stableVersion-Setup-x64.exe"
 $stableSha = if ($Stable22) {
     'f7bd6460dc9b65a7ca6ab53e50f87df843d62e6683f259dbf6b84149d6aee22f'
+} elseif ($Stable221) {
+    '9c9d52bec1aa5899acee5905bb4a06e53a10c5ae4f628b0d00870398d2dde254'
 } elseif ($Alpha9) {
     'ff0aee16d8f254379d13653a07d8d1d8085cf4664b84547b023b5559cb84a2eb'
 } else {
@@ -78,6 +91,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Stable installer download failed' }
 $stableInstaller = Join-Path $caseRoot $stableName
 if ($Stable22 -and (Get-Item -LiteralPath $stableInstaller).Length -ne 334494054) {
     throw '0.22.0 installer size does not match the pinned official release'
+}
+if ($Stable221 -and (Get-Item -LiteralPath $stableInstaller).Length -ne 334492955) {
+    throw '0.22.1 installer size does not match the pinned official release'
 }
 if ((Get-FileHash -LiteralPath $stableInstaller -Algorithm SHA256).Hash.ToLowerInvariant() -cne $stableSha) {
     throw 'Stable installer SHA256 does not match the pinned official release'
@@ -122,7 +138,7 @@ function Assert-FixtureProfile {
                     $failure -is [Reflection.TargetInvocationException]) -and $null -ne $failure.InnerException) {
                 $failure = $failure.InnerException
             }
-            if (-not $Stable22 -or $attempt -ge 50 -or
+            if (-not $pinnedNavigation -or $attempt -ge 50 -or
                 ($failure -isnot [IO.IOException] -and $failure -isnot [UnauthorizedAccessException]) -or
                 $failure.HResult -notin @(0x80070005,0x80070020,0x80070021)) { throw }
             Start-Sleep -Milliseconds 100
@@ -143,7 +159,10 @@ function Assert-FixtureProfile {
         (Get-Content -LiteralPath $marker -Raw).Trim() -cne $fixtureMarker) {
         throw 'Stable profile preference, bookmark, history or marker was lost'
     }
-    if ($Stable22) {
+    if ($Stable221 -and ((Get-FileHash -LiteralPath $vpnFile -Algorithm SHA256).Hash -cne $vpnFixtureHash)) {
+        throw '0.22.1 encrypted VPN vault changed during upgrade lifecycle'
+    }
+    if ($pinnedNavigation) {
         $items = @($saved.work_items.entries)
         if ($saved.browser_settings.startup -cne 'new_tab' -or
             $saved.work_items.high_water -ne 17 -or $items.Count -ne 1 -or
@@ -178,7 +197,7 @@ try {
     $seed = @{search_engine=$fixturePreference; account_prompt_seen=$true;
       bookmarks=@(@{url='https://stable-upgrade.invalid/'; title=$fixtureBookmarkTitle; added_at=$now});
       history=@(@{url='https://history-upgrade.invalid/'; title=$fixtureHistoryTitle; visited_at=$now})}
-    if ($Stable22) {
+    if ($pinnedNavigation) {
         # An app-only clean tab is the supported graceful-close path. Do not
         # bypass or dismiss smart-close for any live web document.
         $seed.browser_settings = @{startup='new_tab'; language='en'}
@@ -192,6 +211,21 @@ try {
         )}
     }
     $seed | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
+    if ($Stable221) {
+        # Seed a real DPAPI vault with a synthetic *disabled* VPN. The upgrade
+        # must not rewrite it; no engine or remote server is contacted.
+        Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
+        $vaultFixture = @{enabled=$false; system_scope=$false; selected=0; nodes=@(
+            @{name='Synthetic upgrade node'; outbound=@{protocol='http'; settings=@{
+                servers=@(@{address='127.0.0.1'; port=9})
+            }}}
+        )}
+        $vaultJson = [Text.Encoding]::UTF8.GetBytes(($vaultFixture | ConvertTo-Json -Depth 10 -Compress))
+        $vaultSealed = [Security.Cryptography.ProtectedData]::Protect(
+            $vaultJson, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes($vpnFile, $vaultSealed)
+        $vpnFixtureHash = (Get-FileHash -LiteralPath $vpnFile -Algorithm SHA256).Hash
+    }
     $fixtureMarker | Set-Content -LiteralPath $marker
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     $oldApp = Start-Process (Join-Path $folder 'literust-browser.exe') -PassThru
@@ -229,6 +263,9 @@ try {
     }
     Assert-FixtureProfile
     if ((Get-Content -LiteralPath $legacyMarker -Raw).Trim() -cne $previousMarker) { throw 'Historical fixture changed' }
+    if ($Stable221) {
+        Write-Output 'PASS: encrypted 0.22.1 disabled VPN vault stayed byte-identical through upgrade, reinstall and uninstall'
+    }
     Write-Output "PASS: checksum-verified $stableVersion upgrade, graceful close, native DPAPI preference/bookmark/history retained, candidate reinstall is byte-exact and live uninstall preserves the profile data"
 } finally {
     foreach ($process in @($oldApp,$newApp)) {

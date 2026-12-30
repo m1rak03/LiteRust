@@ -3,18 +3,20 @@
 use crate::vpn::{self, Vault};
 use std::io;
 
-pub struct Recovery {
+pub struct Recovery<'a> {
+    saved: &'a Vault,
+    last_saved: usize,
     candidate: Vault,
     private: bool,
-    changed: bool,
 }
 
-impl Recovery {
-    pub fn new(vault: &Vault, private: bool) -> Self {
+impl<'a> Recovery<'a> {
+    pub fn new(vault: &'a Vault, private: bool) -> Self {
         Self {
+            saved: vault,
+            last_saved: vault.selected,
             candidate: vault.clone(),
             private,
-            changed: false,
         }
     }
 
@@ -23,11 +25,23 @@ impl Recovery {
     }
 
     pub fn next_saved(&mut self) -> bool {
-        if self.private || self.candidate.nodes.len() < 2 {
+        // Only traverse the saved inventory. A previous rejected paste was
+        // a proposed route, not consent to retain those keys indefinitely.
+        let count = self.saved.nodes.len();
+        if self.private
+            || !self.saved.enabled
+            || count == 0
+            || (count == 1 && self.candidate.selected == 0)
+        {
             return false;
         }
-        self.candidate.selected = (self.candidate.selected + 1) % self.candidate.nodes.len();
-        self.changed = true;
+        self.last_saved = self
+            .last_saved
+            .checked_add(1)
+            .filter(|&next| next < count)
+            .unwrap_or(0);
+        self.candidate = self.saved.clone();
+        self.candidate.selected = self.last_saved;
         true
     }
 
@@ -38,7 +52,9 @@ impl Recovery {
             return Err("VPN recovery is not available in this context");
         }
         let nodes = vpn::import_recovery_keys(input)?;
-        let mut next = self.candidate.clone();
+        // Keep each paste as a separate transaction. A parse/capacity failure
+        // leaves the current Retry target alone; a valid paste replaces it.
+        let mut next = self.saved.clone();
         let mut selected = None;
         for node in nodes {
             let index =
@@ -54,8 +70,10 @@ impl Recovery {
             selected.get_or_insert(index);
         }
         next.selected = selected.ok_or("No compatible VPN keys")?;
+        if next.selected < self.saved.nodes.len() {
+            self.last_saved = next.selected;
+        }
         self.candidate = next;
-        self.changed = true;
         Ok(())
     }
 
@@ -70,7 +88,12 @@ impl Recovery {
             return Err(io::Error::other("VPN must remain enabled"));
         }
         let tunnel = start(&self.candidate)?;
-        if self.changed && !self.private {
+        // All routes start from saved, and can only change the selection or
+        // append nodes. A round trip back to the original route needs no write.
+        if !self.private
+            && (self.candidate.selected != self.saved.selected
+                || self.candidate.nodes.len() != self.saved.nodes.len())
+        {
             save(&self.candidate)?;
         }
         Ok(tunnel)
@@ -148,5 +171,79 @@ mod tests {
             .is_ok());
         assert!(recovery.next_saved());
         assert_eq!(recovery.candidate().selected, 0);
+    }
+
+    #[test]
+    fn another_import_replaces_only_the_uncommitted_attempt() {
+        let mut original = vault();
+        for n in 1..vpn::MAX_NODES - 1 {
+            let key = KEY.replace("example.com", &format!("saved{n}.example"));
+            original.nodes.push(vpn::parse_link(&key).unwrap());
+        }
+        let mut recovery = Recovery::new(&original, false);
+        recovery
+            .stage_keys(&KEY.replace("example.com", "unsaved.example"))
+            .unwrap();
+        let failed = serde_json::to_vec(recovery.candidate()).unwrap();
+        assert!(recovery
+            .attempt::<()>(
+                |_| Err(io::Error::other("unavailable")),
+                |_| panic!("failed startup must not write")
+            )
+            .is_err());
+        // A declined/invalid replacement leaves the prior choice available for
+        // an explicit Retry, but a new valid paste must not accumulate it.
+        assert!(recovery.stage_keys("not a key").is_err());
+        assert_eq!(serde_json::to_vec(recovery.candidate()).unwrap(), failed);
+        let key = KEY.replace("example.com", "requested.example");
+        recovery.stage_keys(&key).unwrap();
+        recovery
+            .attempt(
+                |_| Ok(()),
+                |saved| {
+                    assert_eq!(saved.nodes.len(), vpn::MAX_NODES);
+                    assert_eq!(saved.selected, original.nodes.len());
+                    assert_eq!(
+                        saved.active().unwrap().outbound,
+                        vpn::parse_link(&key).unwrap().outbound
+                    );
+                    assert_eq!(
+                        serde_json::to_vec(&saved.nodes[..original.nodes.len()]).unwrap(),
+                        serde_json::to_vec(&original.nodes).unwrap()
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn next_uses_saved_servers_only_and_does_not_rewrite_original_choice() {
+        let mut original = vault();
+        original
+            .nodes
+            .push(vpn::parse_link(&KEY.replace("example.com", "second.example")).unwrap());
+        let mut recovery = Recovery::new(&original, false);
+        recovery
+            .stage_keys(&KEY.replace("example.com", "unsaved.example"))
+            .unwrap();
+        assert!(recovery
+            .attempt::<()>(|_| Err(io::Error::other("failed")), |_| panic!())
+            .is_err());
+        assert!(recovery.next_saved());
+        assert_eq!(recovery.candidate().selected, 1);
+        assert_eq!(
+            serde_json::to_vec(&recovery.candidate().nodes).unwrap(),
+            serde_json::to_vec(&original.nodes).unwrap()
+        );
+        assert!(recovery.next_saved());
+        assert_eq!(recovery.candidate().selected, original.selected);
+        assert!(recovery
+            .attempt(|_| Ok(()), |_| panic!("same selection must not write"))
+            .is_ok());
+        recovery.stage_keys(KEY).unwrap();
+        assert!(recovery
+            .attempt(|_| Ok(()), |_| panic!("identical key must not write"))
+            .is_ok());
     }
 }
