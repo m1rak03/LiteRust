@@ -3907,12 +3907,15 @@ impl Browser {
                 self.notice_localized("Значок сохранён");
             }
             UiCommand::SetBrowserSettings(edit) => {
-                let Some(value) = edit.resolve(&self.data.browser_settings) else {
+                let Some(mut value) = edit.resolve(&self.data.browser_settings) else {
                     self.notice_localized(
                         "Для домашней страницы нужен HTTP(S)-адрес без логина и пароля.",
                     );
                     return;
                 };
+                if self.private_mode {
+                    apply_private_settings(&mut value, self.ui_language);
+                }
                 let language_changed = self.ui_language != value.language;
                 if value != self.data.browser_settings {
                     let zoom_changed =
@@ -3929,7 +3932,9 @@ impl Browser {
                     self.persist();
                 }
                 self.sync_toolbar();
-                self.notice(if language_changed {
+                self.notice(if self.private_mode {
+                    self.ui_language.pick("Настройки применены только в этом приватном окне.", "Settings applied to this private window only.")
+                } else if language_changed {
                     "Язык интерфейса изменится после перезапуска LiteRust. / Restart LiteRust to change the interface language."
                 } else {
                     self.ui_language.pick("Настройки браузера сохранены. Режим запуска применяется при следующем обычном запуске.", "Browser settings saved. Startup settings apply the next time LiteRust opens.")
@@ -5670,6 +5675,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
+// Private sessions never restore saved tabs or record browsing history; their
+// toolbar language is chosen at startup, not persisted for the next process.
+fn apply_private_settings(settings: &mut storage::BrowserSettings, language: storage::Language) {
+    settings.history_enabled = false;
+    settings.startup = storage::Startup::NewTab;
+    settings.language = language;
+}
+
 fn run_browser(
     #[cfg(windows)] mut workflow: Option<navigation_workflow_test::Driver>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -5775,9 +5788,12 @@ fn run_browser(
     let (mut data, data_file) = if private_mode {
         // No normal profile opened and no browser-data.json read/written.
         let mut data = BrowserData::default().clean();
-        if args.iter().any(|arg| arg == "--ui-en") {
-            data.browser_settings.language = storage::Language::En;
-        }
+        let language = if args.iter().any(|arg| arg == "--ui-en") {
+            storage::Language::En
+        } else {
+            storage::Language::Ru
+        };
+        apply_private_settings(&mut data.browser_settings, language);
         (data, None)
     } else {
         let root = profile_root();
@@ -7274,6 +7290,22 @@ fn next_window_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_settings_keep_effective_mode_after_normal_profile_defaults_are_requested() {
+        let mut value = storage::BrowserSettings {
+            startup: storage::Startup::Home,
+            language: storage::Language::Ru,
+            history_enabled: true,
+            zoom_percent: 125,
+            ..Default::default()
+        };
+        apply_private_settings(&mut value, storage::Language::En);
+        assert!(!value.history_enabled);
+        assert_eq!(value.startup, storage::Startup::NewTab);
+        assert_eq!(value.language, storage::Language::En);
+        assert_eq!(value.zoom_percent, 125);
+    }
+
     #[test]
     fn settings_commands_accept_both_legacy_and_field_scoped_saves() {
         let current = storage::BrowserSettings {
