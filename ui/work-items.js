@@ -149,7 +149,7 @@
       const d=new Date(s*1000);return Number.isNaN(d.valueOf())?'':d.toLocaleString(locale);
     };
     function card(item){
-      const d=item.data,c=el('article','wi-card');c.dataset.workId=String(item.id);
+      const d=item.data,c=el('article','wi-card');c.dataset.workId=String(item.id);c.dataset.workRevision=String(item.revision);
       const bar=el('div','wi-card-head');bar.append(el('span','wi-kind',t[d.kind]));
       if(item.done)bar.append(el('span','wi-badge',t.completed));
       c.append(bar,el('h3','',d.title));
@@ -219,7 +219,9 @@
       const filtered=state.items.filter(x=>queryValid&&(mode==='unfinished'?!x.done:x.data.kind===mode)&&
         fields(x.data).some(s=>String(s).toLowerCase().includes(q)));
       const focus=restoreActionFocus?document.activeElement:null;
-      const focusId=focus?.closest('[data-work-id]')?.dataset.workId,key=focus?.dataset.wiAction;
+      const focusedCard=focus?.closest('[data-work-id]');
+      const focusId=focusedCard?.dataset.workId,key=focus?.dataset.wiAction;
+      const revision=focusedCard?.dataset.workRevision;
       list.replaceChildren();
       if(mode==='reading'){
         const valid=Number.isInteger(b)&&b>=0&&b<=65535;
@@ -267,7 +269,10 @@
       }
       if(focusId&&key){
         const next=[...list.querySelectorAll('[data-wi-action]')].find(x=>x.dataset.wiAction===key&&x.closest('[data-work-id]').dataset.workId===focusId);
-        if(next&&!next.disabled)next.focus({preventScroll:true});
+        // A changed revision may replace a navigation target, notably a decision
+        // row at the same index. Never carry a focused Open into that change.
+        const navigates=key==='open'||key.startsWith('source-');
+        if(next&&!next.disabled&&(!navigates||next.closest('[data-work-id]').dataset.workRevision===revision))next.focus({preventScroll:true});
         else if(!draft&&!pending)tabButtons.get(mode).focus({preventScroll:true});
       }
     }
@@ -305,9 +310,10 @@
       };
       reset();return {label,check,reset,validate};
     }
-    function closeDraft(){
+    function closeDraft(restoreFocus=true){
       const from=draft?.from,id=draft?.id;
       draft=null;editHost.replaceChildren();render(true);
+      if(!restoreFocus)return;
       if(from?.isConnected&&!from.disabled&&!from.hidden)from.focus({preventScroll:true});
       else (id&&list.querySelector('[data-work-id="'+id+'"] [data-wi-action="edit"]')||tabButtons.get(mode)).focus({preventScroll:true});
     }
@@ -445,9 +451,11 @@
     function ack(result){
       if(!safe()||!pending||pending.request!==result?.request)return;
       const prior=pending,active=document.activeElement;
-      const restore=!ui.contains(active)||active===prior.focus;
+      // Disabled pending controls can leave focus on the document body.
+      // Restore that lost focus, but do not override a newly focused control.
+      const restore=active===document.body||active===prior.focus;
       pending=null;status.textContent=result.ok===true?t.saved:t.refused;
-      if(result.ok===true&&prior.editor){closeDraft();return;}
+      if(result.ok===true&&prior.editor){closeDraft(restore);return;}
       render(true);
       if(restore){
         if(prior.editor&&draft)draft.form.querySelector('button[type=submit]')?.focus();

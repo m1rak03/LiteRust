@@ -238,7 +238,7 @@ impl Driver {
                 })?;
                 if b.work_reminders
                     .session
-                    .borrow()
+                    .borrow_mut()
                     .view(
                         &b.data.work_items,
                         super::super::unix_seconds(),

@@ -44,7 +44,7 @@ impl Browser {
         let state = &self.work_reminders;
         let view = state
             .session
-            .borrow()
+            .borrow_mut()
             .view(&self.data.work_items, wall.as_secs(), gate);
         state.deadline.set(
             view.wait_from(wall)

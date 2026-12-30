@@ -53,10 +53,16 @@ impl Session {
     pub fn set_quiet(&mut self, quiet: bool) {
         self.quiet = quiet;
     }
-    pub fn view(&self, items: &WorkItems, now: u64, gate: Gate) -> View {
+    pub fn view(&mut self, items: &WorkItems, now: u64, gate: Gate) -> View {
         if gate != Gate::Active {
             return View::default();
         }
+        // Forget dismissals as soon as the ordinary foreground model observes
+        // a changed or no-longer-pending appointment. Otherwise restoring its
+        // old due time inherits a stale dismissal until some unrelated reminder
+        // is dismissed. A title-only edit keeps the same appointment identity.
+        self.dismissed
+            .retain(|k| items.get(k.0).and_then(key) == Some(*k));
         let mut out = View {
             available: true,
             quiet: self.quiet,
@@ -80,9 +86,7 @@ impl Session {
         if shown.due.is_empty() || self.view(items, now, gate).due != shown.due {
             return false;
         }
-        // Prune before extending: this transient set never exceeds the profile's 128-item limit.
-        self.dismissed
-            .retain(|k| items.get(k.0).and_then(key) == Some(*k));
+        // view pruned first: the transient set never exceeds the profile limit.
         self.dismissed.extend(shown.due.iter().copied());
         true
     }
