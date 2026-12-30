@@ -368,6 +368,13 @@ function gh {
         (xray_dir / "LICENSE").write_bytes(b"license")
         (xray_dir / "SOURCE.txt").write_bytes(b"provenance")
         self.commit()
+        historical_blob = self.git("rev-parse", "HEAD:release-source/old.zip")
+        shutil.copyfile(ROOT / ".gitignore", self.root / ".gitignore")
+        new_zip = history / "future.zip"
+        new_zip.write_bytes(b"local generated archive")
+        self.assertEqual(self.git("check-ignore", "release-source/future.zip"), "release-source/future.zip")
+        self.commit()
+        self.assertEqual(self.git("ls-files", "release-source"), "release-source/old.zip")
         (self.root / "local-settings.json").write_bytes(b"local only")
         (self.root / "packaging").mkdir()
         (self.root / "packaging/LiteRust-previous-Setup-x64.exe").write_bytes(b"old installer")
@@ -380,7 +387,7 @@ function gh {
                 self.assertEqual(set(z.namelist()), {"literust-browser/" + p for p in
                     ["Cargo.toml", "Cargo.lock", "docs/releases/" + self.version + ".md",
                      "tools/package-source.py", "tools/release_metadata.py", "readme.txt",
-                     "vendor/xray/LICENSE", "vendor/xray/SOURCE.txt"]})
+                     "vendor/xray/LICENSE", "vendor/xray/SOURCE.txt", ".gitignore"]})
                 self.assertEqual(z.read("literust-browser/readme.txt"), b"from git\n")
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             self.assertEqual((out / (name + ".sha256")).read_bytes(), f"{digest}  {name}\n".encode())
@@ -388,6 +395,9 @@ function gh {
         first = read_archive()
         os.utime(treefile, (946684800, 946684800))
         self.assertEqual(read_archive(), first)
+        self.assertEqual(self.git("rev-parse", "HEAD:release-source/old.zip"), historical_blob)
+        self.assertEqual((history / "old.zip").read_bytes(), b"previous source distribution")
+        self.assertEqual(new_zip.read_bytes(), b"local generated archive")
 
     @unittest.skipIf(os.name == "nt", "fixture requires case-sensitive checkout")
     def test_case_colliding_source_paths_cannot_replace_verified_archive(self):
