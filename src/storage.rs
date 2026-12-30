@@ -914,11 +914,10 @@ impl Default for ProfileData {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
 enum SnapshotSource {
     Current,
     Legacy,
-    Backup,
+    Backup(Vec<u8>),
     Missing,
 }
 
@@ -1045,10 +1044,15 @@ impl BrowserData {
         self.split = None;
     }
 
-    fn read_data(path: &Path) -> io::Result<(Self, bool)> {
+    fn read_validated(path: &Path) -> io::Result<(Self, Vec<u8>)> {
         let bytes = crate::profile::read_limited(path, MAX_BROWSER_DATA_BYTES)?;
-        let current = crate::protected_data::is_current_format(&bytes);
-        Ok((crate::profile::decode_snapshot(&bytes)?, current))
+        let data = crate::profile::decode_snapshot(&bytes)?;
+        Ok((data, bytes))
+    }
+
+    fn read_data(path: &Path) -> io::Result<(Self, bool)> {
+        let (data, bytes) = Self::read_validated(path)?;
+        Ok((data, crate::protected_data::is_current_format(&bytes)))
     }
 
     /// Fail closed if existing files cannot be recovered.
@@ -1059,8 +1063,8 @@ impl BrowserData {
     /// Call with the profile lock held. Preserve a damaged primary before restoring it.
     pub fn recover(path: &Path) -> io::Result<Self> {
         let (mut data, source) = Self::load_snapshot(path)?;
-        if source == SnapshotSource::Backup {
-            data.restore_backup(path)?;
+        if let SnapshotSource::Backup(raw) = source {
+            data.restore_backup(path, Some(raw))?;
         }
         Ok(data)
     }
@@ -1082,9 +1086,9 @@ impl BrowserData {
         }
         let resets_session = !resume && data.browser_settings.startup != Startup::Restore;
         data.apply_startup(resume);
-        if source == SnapshotSource::Backup {
-            data.restore_backup(path)?;
-        } else if source != SnapshotSource::Current || resets_session {
+        if let SnapshotSource::Backup(raw) = source {
+            data.restore_backup(path, (!resets_session).then_some(raw))?;
+        } else if !matches!(source, SnapshotSource::Current) || resets_session {
             data.profile = data.commit_snapshot(path, false)?;
         }
         Ok(data)
@@ -1110,17 +1114,17 @@ impl BrowserData {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
             Err(_) => return Ok(()),
         }
-        // The primary was already successfully decoded while the profile lock
-        // is held. Preserve its exact bytes (seal legacy plaintext on Windows)
-        // and move, rather than overwrite, the damaged backup before replacing.
-        let bytes = crate::profile::read_limited(path, MAX_BROWSER_DATA_BYTES)?;
-        let protected = crate::protected_data::protect_backup(&bytes)?;
+        // Validate the actual bytes to be preserved, then move (rather than
+        // overwrite) the damaged backup before publishing the protected copy.
+        let (previous, raw) = Self::read_validated(path)?;
+        let protected = previous.protect_validated_original(raw)?;
         crate::profile::preserve_damaged(&backup)?;
         crate::profile::atomic_write(&backup, &protected)
     }
 
-    fn restore_backup(&mut self, path: &Path) -> io::Result<()> {
-        let (bytes, fitted) = self.fitted_snapshot()?;
+    fn restore_backup(&mut self, path: &Path, original: Option<Vec<u8>>) -> io::Result<()> {
+        let current = original.filter(|raw| crate::protected_data::is_current_format(raw));
+        let (bytes, fitted) = self.fitted_snapshot_or_original(current)?;
         crate::profile::preserve_damaged(path)?;
         crate::profile::atomic_write(path, &bytes)?;
         self.profile = fitted;
@@ -1141,8 +1145,8 @@ impl BrowserData {
             Err(primary_error) if !crate::profile::can_try_backup(&primary_error) => {
                 Err(primary_error)
             }
-            Err(primary_error) => match Self::read_data(&backup) {
-                Ok((data, _)) => Ok((data.clean(), SnapshotSource::Backup)),
+            Err(primary_error) => match Self::read_validated(&backup) {
+                Ok((data, raw)) => Ok((data.clean(), SnapshotSource::Backup(raw))),
                 Err(backup_error)
                     if primary_error.kind() == io::ErrorKind::NotFound
                         && backup_error.kind() == io::ErrorKind::NotFound =>
@@ -1315,14 +1319,38 @@ impl BrowserData {
         if clear {
             crate::profile::atomic_write(&backup, encoded)?;
         } else if Self::backup_refresh_due(&backup) {
-            if let Ok((previous, _)) = Self::read_data(path) {
-                crate::profile::atomic_write(&backup, &previous.protected_snapshot()?)?;
+            if let Ok((previous, raw)) = Self::read_validated(path) {
+                let bytes = previous.protect_validated_original(raw)?;
+                crate::profile::atomic_write(&backup, &bytes)?;
             }
         }
         crate::profile::atomic_write(path, encoded)
     }
 
+    /// Preserve the bytes decoded with this document. A typed round-trip can
+    /// lose future fields and expand defaults past the size limit.
+    fn protect_validated_original(&self, raw: Vec<u8>) -> io::Result<Vec<u8>> {
+        if crate::protected_data::is_current_format(&raw) {
+            return Ok(raw);
+        }
+        match crate::protected_data::seal_with_size(&raw)? {
+            Ok(sealed) => Ok(sealed),
+            // Legacy plaintext may fit on disk but not once sealed. Retain the
+            // previous bounded typed fallback only on a real envelope overflow.
+            Err(_) => self.protected_snapshot(),
+        }
+    }
+
     fn fitted_snapshot(&self) -> io::Result<(Vec<u8>, std::rc::Rc<ProfileData>)> {
+        self.fitted_snapshot_or_original(None)
+    }
+
+    /// Only an unchanged recovery can supply its validated, already protected
+    /// source. Always prefer normalizing/fitting first, as for any other save.
+    fn fitted_snapshot_or_original(
+        &self,
+        original: Option<Vec<u8>>,
+    ) -> io::Result<(Vec<u8>, std::rc::Rc<ProfileData>)> {
         let limit = MAX_BROWSER_DATA_BYTES as usize;
         let mut fitted: Option<Self> = None;
         for attempt in 0..=3 {
@@ -1346,6 +1374,12 @@ impl BrowserData {
             // A profile with only the ID high-water mark and no nodes cannot
             // shed more graph bytes. Never trim bookmarks, visits, or other data.
             if current.history_tree.nodes().is_empty() {
+                // A compact backup may have fit before defaults were expanded.
+                // Keep the ordinary cleaned in-memory profile and its original
+                // on-disk document in this size-only case, never on I/O/DPAPI errors.
+                if let Some(bytes) = original {
+                    return Ok((bytes, self.profile.clone()));
+                }
                 return Err(error);
             }
             let tree_size = serde_json::to_vec(&current.history_tree)
@@ -2121,6 +2155,142 @@ mod tests {
         assert_eq!(fs::read(backup).unwrap(), previous);
         drop(lock);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn automatic_backup_keeps_the_validated_previous_document() {
+        // Ordinary save must retain the exact old document, not just the
+        // fields representable by this version (including numeric precision).
+        let plain = br#"{ "tabs":[{"url":"https://saved.example/","title":"Saved"}], "future":{"n":1.2345678901234567890123456789} }"#;
+        for sealed in [false, true] {
+            let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+            fs::create_dir(&root).unwrap();
+            let primary = root.join("browser-data.json");
+            let backup = primary.with_extension("json.bak");
+            let original = if sealed {
+                crate::protected_data::seal(plain).unwrap()
+            } else {
+                plain.to_vec()
+            };
+            fs::write(&primary, &original).unwrap();
+            let (_catalog, lock) = crate::local_profiles::Catalog::activate(&root, "main").unwrap();
+            let mut data = BrowserData::load_for_startup(&primary, true).unwrap();
+            data.toggle_bookmark("https://new.example/", "New");
+            PendingHistoryClear::default()
+                .save_fitted(&mut data, &primary)
+                .unwrap();
+            assert!(BrowserData::load(&primary)
+                .unwrap()
+                .bookmarked("https://new.example/"));
+            let previous = fs::read(&backup).unwrap();
+            assert!(crate::protected_data::is_current_format(&previous));
+            assert_eq!(crate::protected_data::open(&previous).unwrap(), plain);
+            if sealed {
+                assert_eq!(previous, original);
+            }
+            // Even when a refresh is due, a torn primary must not overwrite
+            // a known-good backup. Recover the same old tab after another tear.
+            fs::File::options()
+                .write(true)
+                .open(&backup)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(300))
+                .unwrap();
+            fs::write(&primary, b"torn before save").unwrap();
+            PendingHistoryClear::default()
+                .save_fitted(&mut data, &primary)
+                .unwrap();
+            assert_eq!(fs::read(&backup).unwrap(), previous);
+            // Automatic recovery still opens the old tab without the new edit.
+            fs::write(&primary, b"incomplete fixture").unwrap();
+            let recovered = BrowserData::recover(&primary).unwrap();
+            assert_eq!(recovered.tabs[0].url, "https://saved.example/");
+            assert!(!recovered.bookmarked("https://new.example/"));
+            assert_eq!(fs::read(&backup).unwrap(), previous);
+            drop(lock);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn automatic_backup_of_compact_session_does_not_block_a_smaller_save() {
+        let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir(&root).unwrap();
+        let primary = root.join("browser-data.json");
+        let backup = primary.with_extension("json.bak");
+        // Existing profiles may omit default fields. Keep the old document
+        // just below the stored-byte limit, including any real DPAPI envelope.
+        let limit = MAX_BROWSER_DATA_BYTES as usize;
+        let make_plain = |n: usize| {
+            format!(
+                r#"{{"background":"{}","browser_settings":{{"startup":"new_tab"}},"tabs":[{{"url":"https://saved.example/","title":"Saved"}}]}}"#,
+                "x".repeat(n)
+            )
+        };
+        let mut n = limit - make_plain(0).len();
+        let original = loop {
+            match crate::protected_data::seal_with_size(make_plain(n).as_bytes()).unwrap() {
+                Ok(bytes) => break bytes,
+                Err(size) => n -= size - limit,
+            }
+        };
+        fs::write(&primary, &original).unwrap();
+        let (_catalog, lock) = crate::local_profiles::Catalog::activate(&root, "main").unwrap();
+        let mut data = BrowserData::load_for_startup(&primary, true).unwrap();
+        assert_eq!(data.background.len(), n);
+        assert!(data.protected_snapshot().is_err());
+        data.background = "small fixture".into();
+        PendingHistoryClear::default()
+            .save_fitted(&mut data, &primary)
+            .unwrap();
+        assert_eq!(
+            BrowserData::load(&primary).unwrap().background,
+            "small fixture"
+        );
+        assert!(fs::read(&backup).unwrap() == original);
+        let damaged = b"damaged fixture after smaller save";
+        fs::write(&primary, damaged).unwrap();
+        // New-tab startup explicitly replaces the saved URL. If the adjusted
+        // snapshot will not fit, fail closed; copying raw would revive the tab.
+        assert!(BrowserData::load_for_startup(&primary, false).is_err());
+        assert_eq!(fs::read(&primary).unwrap(), damaged);
+        let recovered = BrowserData::load_for_startup(&primary, true).unwrap();
+        assert_eq!(recovered.background.len(), n);
+        assert_eq!(recovered.tabs[0].url, "https://saved.example/");
+        assert_ne!(recovered.tabs[0].id, 0);
+        assert!(fs::read(&primary).unwrap() == original);
+        assert!(fs::read(&backup).unwrap() == original);
+        drop(lock);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn automatic_backup_seals_a_fitting_snapshot_when_exact_legacy_envelope_is_too_large() {
+        let root = std::env::temp_dir().join(crate::profile::unique_id().unwrap());
+        fs::create_dir(&root).unwrap();
+        let primary = root.join("browser-data.json");
+        let backup = primary.with_extension("json.bak");
+        let mut plain = br#"{"tabs":[{"url":"https://old.example/","title":"Old"}]}"#.to_vec();
+        plain.resize(MAX_BROWSER_DATA_BYTES as usize, b' ');
+        fs::write(&primary, &plain).unwrap();
+        // This already-migrated profile has its original historical archive.
+        let archive = root.join("browser-data.pre-v09.json");
+        let historical = crate::protected_data::seal(b"preserved historical fixture").unwrap();
+        fs::write(&archive, &historical).unwrap();
+        let (_catalog, lock) = crate::local_profiles::Catalog::activate(&root, "main").unwrap();
+        let current = BrowserData::load_for_startup(&primary, true).unwrap();
+        assert_eq!(current.tabs[0].url, "https://old.example/");
+        let bytes = fs::read(&backup).unwrap();
+        assert!(crate::protected_data::is_current_format(&bytes));
+        assert!(bytes.len() as u64 <= MAX_BROWSER_DATA_BYTES);
+        assert_eq!(
+            BrowserData::load(&backup).unwrap().tabs[0].url,
+            current.tabs[0].url
+        );
+        assert_eq!(fs::read(&archive).unwrap(), historical);
+        drop(lock);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

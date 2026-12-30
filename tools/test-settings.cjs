@@ -20,7 +20,37 @@ for (const locale of ['ru', 'en']) {
     assert.equal(await ui.locator('[data-menu=google-passwords-menu] small').innerText(),locale==='en'?'Official site in a LiteRust tab':'Официальный сайт во вкладке LiteRust');
     assert.equal(await ui.locator('[data-menu=import-bookmarks] small').innerText(),locale==='en'?'Bookmark import is unavailable in private windows.':'Импорт закладок недоступен в приватном окне.');
     assert.equal(await ui.locator('[data-menu=export-bookmarks] small').innerText(),locale==='en'?'Bookmark export is unavailable in private windows.':'Экспорт закладок недоступен в приватном окне.');
-    await ui.evaluate(() => window.browserUpdate({...state, private_mode:false}));
+    // Private windows do not use a persistent profile. Test real localized
+    // controls and their outgoing IPC, including Reset's unmasked payload.
+    await ui.locator('[data-settings-category=browser]').click();
+    const history=ui.locator('#browser-history_enabled'),startup=ui.locator('#browser-startup');
+    const language=ui.locator('#browser-language'),external=ui.locator('#google-external');
+    assert.equal(await history.isChecked(),false,locale+' private history must be shown as off');
+    for(const field of [history,startup,language,external]) assert(await field.isDisabled());
+    const privateHistory=locale==='en'?'Browsing history is not recorded in private windows.':'В приватном окне история посещений не записывается.';
+    for(const id of ['browser-history-hint','history-recording-guide']) assert.equal(await ui.locator('#'+id).textContent(),privateHistory);
+    assert.equal(await ui.locator('#google-external-hint').textContent(),locale==='en'?'The external browser is unavailable from a private window.':'Внешний браузер недоступен из приватного окна.');
+    assert.equal(await startup.inputValue(),'new_tab');
+    assert.equal(await language.inputValue(),locale);
+    await ui.evaluate(()=>{window.sent=[];window.ipc={postMessage:m=>sent.push(JSON.parse(m))};});
+    await ui.locator('#browser-zoom_percent').selectOption('125');
+    await ui.locator('#save-browser-settings').click();
+    const applied=await ui.evaluate(()=>sent.filter(x=>x.action==='set_browser_settings').at(-1));
+    assert.deepEqual(applied.fields,['zoom_percent']);
+    assert.equal(applied.value.zoom_percent,125);
+    assert.equal(await ui.locator('#browser-settings-status').innerText(),locale==='en'?'Changes submitted for this private window only.':'Изменения отправлены только для этого приватного окна.');
+    await ui.locator('#reset-browser-settings').click();
+    const reset=await ui.evaluate(()=>sent.filter(x=>x.action==='set_browser_settings').at(-1));
+    assert.equal(reset.fields,undefined);
+    assert.equal(reset.value.history_enabled,false);
+    assert.equal(reset.value.startup,'new_tab');
+    assert.equal(reset.value.language,locale);
+    assert.equal(reset.value.zoom_percent,100);
+    await ui.evaluate(() => window.browserUpdate({...state, private_mode:false, browser_settings:{...browserDefaults}}));
+    for(const field of [history,startup,language,external]) assert(await field.isEnabled());
+    assert.notEqual(await ui.locator('#browser-history-hint').textContent(),privateHistory);
+    assert(await history.isChecked());
+    assert.equal(await startup.inputValue(),'restore');
     for (const zoom of [120, 133, 125]) {
       await ui.evaluate(zoom=>{
         window.sent=[];window.ipc={postMessage:m=>sent.push(JSON.parse(m))};
@@ -37,6 +67,7 @@ for (const locale of ['ru', 'en']) {
     assert.equal(await ui.locator('#browser-zoom_percent option').count(),9,'do not accumulate temporary choices');
   } finally { await ui.close(); }
 }
+console.log('PASS: RU/EN private settings reflect no history or restore, preserve UI language on reset and permit session-only zoom');
 console.log('PASS: RU/EN preserve 120%, 133% and preset 125% zoom through unrelated saves; temporary options do not accumulate');
 await page.locator('#pref-custom_accent').check();await page.locator('#pref-accent').fill('#22aaff');await page.locator('#pref-accent').dispatchEvent('change');
 assert.equal(await page.evaluate(()=>sent.at(-1).value.accent),0x22aaff);assert.equal((await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--accent'))).trim(),'#22aaff');

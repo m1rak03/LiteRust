@@ -131,6 +131,10 @@
 Масштаб страниц	Page zoom
 Записывать историю посещений	Record browsing history
 Выключение не удаляет старую историю и не включает приватный режим: вкладки и данные сайтов сохраняются.	Turning off history recording keeps your existing history, tabs and site data.
+Внешний браузер недоступен из приватного окна.	The external browser is unavailable from a private window.
+В приватном окне история посещений не записывается.	Browsing history is not recorded in private windows.
+Применить в этом окне	Apply to this window
+Изменения отправлены только для этого приватного окна.	Changes submitted for this private window only.
 Сохранить настройки браузера	Save browser settings
 Сбросить настройки браузера	Reset browser settings
 Поиск из адресной строки	Address bar search
