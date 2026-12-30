@@ -152,7 +152,8 @@ class ReleaseTests(unittest.TestCase):
         for n in range(1, 6):
             self.assertIn(f"endsWith(needs.plan.outputs.version, '.{n}')", step)
         self.assertIn("startsWith(needs.plan.outputs.version, '0.22.1-alpha.')", step)
-        self.assertIn(r"^0\.22\.1-alpha\.[1-5]$", script)
+        self.assertIn("needs.plan.outputs.version == '0.22.1'", step)
+        self.assertIn(r"^0\.22\.1(-alpha\.[1-5])?$", script)
         self.assertIn("needs.plan.outputs.version", step)
         self.assertIn("-ExpectedVersion $env:LITERUST_VERSION -Stable22", step)
         self.assertNotIn("continue-on-error", step)
@@ -648,7 +649,12 @@ function gh {
         workflow = (ROOT / ".github/workflows/literust-release.yml").read_text(encoding="utf-8")
         installer = (ROOT / "packaging/setup.nsi").read_text(encoding="utf-8-sig")
         benchmark = (ROOT / "tools/benchmark-release-windows.ps1").read_text(encoding="utf-8")
-        self.assertNotIn(m["version"], workflow + installer + benchmark)
+        # Fixed historical upgrade policy explicitly selects the tested
+        # 0.22.1 cycle, independently from artifact/version name resolution.
+        # Exempt only the single exact selector, never other workflow lines.
+        upgrade_selector = "        if: needs.plan.outputs.version == '0.22.1' || (startsWith(needs.plan.outputs.version, '0.22.1-alpha.') && (endsWith(needs.plan.outputs.version, '.1') || endsWith(needs.plan.outputs.version, '.2') || endsWith(needs.plan.outputs.version, '.3') || endsWith(needs.plan.outputs.version, '.4') || endsWith(needs.plan.outputs.version, '.5')))"
+        self.assertEqual(workflow.count(upgrade_selector), 1)
+        self.assertNotIn(m["version"], workflow.replace(upgrade_selector, "", 1) + installer + benchmark)
         for token in ["$env:INSTALLER_NAME", "$env:SOURCE_ARCHIVE", "$env:RELEASE_NOTES",
                       "$env:LITERUST_VERSION", "--prerelease", "cargo test --locked",
                       "test-downloads-windows.cjs", "test-sessions-windows.ps1", "makensis.exe"]:
