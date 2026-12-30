@@ -32,6 +32,36 @@ async function run() {
     });
     assert.equal(await page.locator('.tab.active').getAttribute('data-tab-id'), '2');
     assert(await page.evaluate(() => kept === document.querySelector('[data-tab-id="2"]')));
+    // Tab 3's connected shell moves from last to first. Both the browser's
+    // state-preserving move and the older WebView fallback keep the same control.
+    const restoreOrder=()=>page.evaluate(()=>window.browserUpdate({...state,
+      tabs:[state.tabs[1],state.tabs[2],state.tabs[0]],active:0}));
+    const moveLastFirst=()=>page.evaluate(()=>window.browserUpdate({...state,
+      tabs:[state.tabs[2],state.tabs[0],state.tabs[1]],active:1}));
+    for (const legacy of [false,true]) {
+      if(legacy)await page.evaluate(()=>{document.getElementById('tab-body-3').parentElement.parentElement.moveBefore=undefined;});
+      for (const part of ['body','close']) {
+        await page.locator('#tab-'+part+'-3').focus();
+        await moveLastFirst();
+        assert.equal(await page.evaluate(()=>document.activeElement.id),'tab-'+part+'-3',
+          'reordering must keep focus on the same surviving tab control');
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await page.evaluate(()=>sent.at(-1)),{
+          action:part==='body'?'select_tab':'close_tab',index:0,tab_id:3
+        });
+        await restoreOrder();
+      }
+      await page.locator('#address').focus();
+      await moveLastFirst();
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'address','outside focus must not be stolen');
+      await restoreOrder();
+    }
+    // Removing a focused tab must not give a same-position replacement
+    // its keyboard focus, especially on the destructive Close control.
+    await page.locator('#tab-close-3').focus();
+    await page.evaluate(()=>window.browserUpdate({...state,tabs:state.tabs.map(tab=>tab.id===3?{...tab,id:4}:tab)}));
+    assert.equal(await page.locator('#tab-close-4').evaluate(el=>el===document.activeElement),false);
+    console.log('PASS: tab reordering preserves keyboard focus on the same tab body or close control');
     await page.locator('#settings-button').click();
     await page.locator('[data-settings-category="browser"]').click();
     await page.evaluate(()=>{sent=[];});

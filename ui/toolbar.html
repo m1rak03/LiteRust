@@ -1548,7 +1548,18 @@ function renderTabStrip(){
   ordered.push(plus);
   let cursor=tabsEl.firstElementChild;
   for(const node of ordered){
-    if(node!==cursor)tabsEl.insertBefore(node,cursor);
+    if(node!==cursor){
+      // Moving a connected tab with insertBefore can drop keyboard focus
+      // from its body, Close button or group header. Never focus a replacement.
+      if(node.parentNode===tabsEl&&typeof tabsEl.moveBefore==='function'){
+        tabsEl.moveBefore(node,cursor);
+      }else{
+        const focused=document.activeElement;
+        const keepFocus=node.parentNode===tabsEl&&!node.hidden&&node.contains(focused);
+        tabsEl.insertBefore(node,cursor);
+        if(keepFocus&&document.activeElement===document.body&&focused.isConnected)focused.focus({preventScroll:true});
+      }
+    }
     cursor=node.nextElementSibling;
   }
   showSelectedTabs();
