@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot "benchmark-edge-memory.ps1"),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw "$errors"}
-$defs=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Get-Inventory','Get-TreeKey','Read-Sample')},$true))
+$defs=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Get-Inventory','Get-TreeKey','Read-Sample','Read-SharedText')},$true))
 foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
 $proc=[Diagnostics.Process]::GetCurrentProcess()
 $mode='healthy'; $global:n=0
@@ -34,3 +34,14 @@ foreach($bad in 'missing','duplicate','race'){
  if(!$failed){throw "Accepted $bad"}
 }
 "PASS: working-set and commit totals, unrelated/stale PID exclusion, missing/duplicate/churn fail closed"
+
+# Reproduce the live Windows writer sharing contract in a unique synthetic file.
+$logPath=Join-Path ([IO.Path]::GetTempPath()) ('literust-edge-log-' + [guid]::NewGuid().ToString('N') + '.txt')
+$writer=[IO.File]::Open($logPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+try {
+ $expected="LiteRust 0.22.2-alpha.5 startup`nWebView2 Runtime available: 158.0.4370.61`n"
+ $bytes=[Text.Encoding]::UTF8.GetBytes($expected)
+ $writer.Write($bytes,0,$bytes.Length); $writer.Flush()
+ if ((Read-SharedText $logPath) -cne $expected) { throw 'Live shared startup log differs' }
+} finally { $writer.Dispose() }
+"PASS: read-only startup log remains readable while its writer is open"

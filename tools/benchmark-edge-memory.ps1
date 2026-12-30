@@ -157,6 +157,15 @@ function Test-Window([Diagnostics.Process]$App, [bool]$IsEdgeRun, [IntPtr]$Expec
     }
     return [EdgeComparisonWindow]::GetForegroundWindow() -eq $windows[0]
 }
+function Read-SharedText([string]$Path) {
+    # The actual browser holds startup.log open for writing throughout the
+    # session. Match its shared-read contract without closing the browser.
+    $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+    try {
+        $reader=[IO.StreamReader]::new($stream)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
 function Read-Probe([string]$Base, [string]$Token) {
     return Invoke-RestMethod -NoProxy -Uri ($Base+'probe') -Headers @{'X-Fixture-Controller'=$Token} -TimeoutSec 3
 }
@@ -229,7 +238,7 @@ foreach ($pair in 1..4) {
             }
             if ($hwnd -eq [IntPtr]::Zero) { throw "$role not ready: visible owned foreground window or active article missing (documents=$($probe.documents), ticks=$($probe.ticks), visible=$($probe.visible))." }
             if (!$isEdgeRun) {
-                $log=[IO.File]::ReadAllText((Join-Path $local 'LiteRustBrowser/diagnostics/startup.log'))
+                $log=Read-SharedText (Join-Path $local 'LiteRustBrowser/diagnostics/startup.log')
                 $v=[regex]::Match($log,'(?m)^WebView2 Runtime available: ([^\r\n]+)').Groups[1].Value
                 if (!$v -or ($runtimeVersion -and $runtimeVersion -ne $v)) { throw 'Missing or changed WebView2 Runtime version.' }
                 $runtimeVersion=$v
