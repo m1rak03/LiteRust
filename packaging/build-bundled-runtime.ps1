@@ -1,13 +1,12 @@
 param(
   [Parameter(Mandatory=$true)][string]$BrowserExe,
-  [Parameter(Mandatory=$true)][string]$XrayExe,
   [Parameter(Mandatory=$true)][string]$WebViewLoaderDll,
   [Parameter(Mandatory=$true)][string]$RuntimeInstaller
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/standalone-build.ps1"
 $env:LITERUST_LAUNCHER_VERSION = Get-LauncherVersion
-$env:LITERUST_XRAY_PAYLOAD = Get-PayloadFile $XrayExe
+$env:LITERUST_XRAY_PAYLOAD = Get-VerifiedXray
 $env:LITERUST_BROWSER_PAYLOAD = Get-PayloadFile $BrowserExe
 $env:LITERUST_LOADER_PAYLOAD = Get-PayloadFile $WebViewLoaderDll
 $env:LITERUST_RUNTIME_INSTALLER = Get-PayloadFile $RuntimeInstaller

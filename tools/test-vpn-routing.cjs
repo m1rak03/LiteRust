@@ -86,8 +86,9 @@ async function waitReady(core,port,launchError){
     const proxyPort=await freePort();
     fixture('vpn-fixtures',directory,String(proxyPort),String(upstreamPort));
     const args=JSON.parse(fs.readFileSync(path.join(directory,'browser-args.json'),'utf8'));
-    const binary=process.env.LITERUST_XRAY||(process.platform==='win32'
-      ?path.resolve(__dirname,'../vendor/xray/xray.exe'):'xray');
+    // The Windows gate exercises the staged distribution, never a PATH or env substitute.
+    const binary=process.platform==='win32'?path.resolve(__dirname,'../target/release/xray.exe'):process.env.LITERUST_XRAY;
+    if(!binary||!path.isAbsolute(binary))throw new Error('Stage the verified Windows payload or explicitly set LITERUST_XRAY to a native absolute path on non-Windows.');
     core=spawn(binary,['run','-config','stdin:','-format','json'],{stdio:['pipe','ignore','ignore'],windowsHide:true});
     let launchError;
     core.on('error',error=>{launchError=error;});

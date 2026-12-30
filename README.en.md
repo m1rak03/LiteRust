@@ -41,11 +41,14 @@ Linked headings in Split View use explicit controls; automatic wheel synchroniza
 
 LiteRust targets Windows 10 and 11 x64 with Microsoft Edge WebView2 Runtime. Download the installer and checksum from the same release. Use Windows Default Apps to associate HTTP and HTTPS with LiteRust. [Stable 0.22.0](https://github.com/m1rak03/LiteRust/releases/tag/v0.22.0) · [All releases](https://github.com/m1rak03/LiteRust/releases) · [Installation](docs/INSTALLATION.md)
 
-Install Rust and Visual Studio Build Tools with C++ tools and the Windows SDK. From the repository root run:
+Install Rust, Python 3.11+ and Visual Studio Build Tools with C++ tools and the Windows SDK. From the repository root run:
 
 ~~~powershell
 cargo test --locked
 cargo build --locked --release
+python -B tools/fetch-xray.py --output target/release/xray.exe
 ~~~
+
+The last command stages Xray-core v26.11.9 for browser VPN, verifying SHA-256 for both the downloaded archive and its executable. Packaging fails if verified bytes cannot be obtained. The browser does not download Xray at startup.
 
 Interface tests are in tools. LiteRust uses the [MIT license](LICENSE). Third-party notices are in vendor. [Security](SECURITY.md)

@@ -17,7 +17,7 @@ const XRAY: &[u8] = include_bytes!(env!("LITERUST_XRAY_PAYLOAD"));
 #[cfg(windows)]
 const XRAY_LICENSE: &[u8] = include_bytes!("../vendor/xray/LICENSE");
 #[cfg(windows)]
-const XRAY_SOURCE: &[u8] = b"Unmodified Xray-core v26.11.9 (MPL-2.0). Source: https://github.com/XTLS/Xray-core/tree/v26.11.9\n";
+const XRAY_SOURCE: &[u8] = include_bytes!("../vendor/xray/SOURCE.txt");
 #[cfg(windows)]
 const RUNTIME_INSTALLER: &[u8] = include_bytes!(env!("LITERUST_RUNTIME_INSTALLER"));
 

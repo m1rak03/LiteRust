@@ -13,6 +13,7 @@ function rustc {
         Output = [IO.Path]::GetFileName(($args[-1] -replace '\\', '/'))
         Version = $env:LITERUST_LAUNCHER_VERSION
         Browser = $env:LITERUST_BROWSER_PAYLOAD
+        Xray = $env:LITERUST_XRAY_PAYLOAD
     }
     $global:LASTEXITCODE = 0
 }
@@ -27,7 +28,11 @@ try {
     [IO.File]::WriteAllText($runtime, '12345')
     $pin = @{ size_bytes = 5; sha256 = (Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant() }
     [IO.File]::WriteAllText("$pack/runtime-installer-manifest.json", ($pin | ConvertTo-Json))
-    $build = @{ BrowserExe = "$root/payload.bin"; XrayExe = "$root/payload.bin"; WebViewLoaderDll = "$root/payload.bin" }
+    New-Item -ItemType Directory -Path "$root/tools", "$root/target/release" -Force | Out-Null
+    Copy-Item -LiteralPath "$PSScriptRoot/fixtures/xray-staging.py" -Destination "$root/tools/fetch-xray.py"
+    $xray = "$root/target/release/xray.exe"
+    [IO.File]::WriteAllText($xray, 'inert Xray fixture')
+    $build = @{ BrowserExe = "$root/payload.bin"; WebViewLoaderDll = "$root/payload.bin" }
 
     foreach ($entry in @('launcher', 'bundled-runtime')) {
         Check "$entry uses exact Cargo version in output and payload directory" {
@@ -37,8 +42,24 @@ try {
             if ($entry -eq 'bundled-runtime') { $more.RuntimeInstaller = $runtime; $suffix = 'Full-Setup-x64' }
             & "$pack/build-$entry.ps1" @build @more
             if ($null -eq $global:LiteRustObservedCompiler -or $global:LiteRustObservedCompiler.Version -cne $version -or
+                $global:LiteRustObservedCompiler.Xray -cne (Get-Item -LiteralPath $xray).FullName -or
                 $global:LiteRustObservedCompiler.Output -cne "LiteRust-$version-$suffix.exe") { throw "unexpected compiler inputs: $($global:LiteRustObservedCompiler | ConvertTo-Json -Compress)" }
         }
+    }
+    Check 'both builders reject a payload that fails Xray verification' {
+        [IO.File]::WriteAllText($xray, 'wrong fixture')
+        try {
+            foreach ($entry in @('launcher', 'bundled-runtime')) {
+                $global:LiteRustObservedCompiler = $null
+                $more = @{}
+                if ($entry -eq 'bundled-runtime') { $more.RuntimeInstaller = $runtime }
+                $problem = $null
+                try { & "$pack/build-$entry.ps1" @build @more } catch { $problem = "$_" }
+                if ($null -ne $global:LiteRustObservedCompiler -or $problem -notmatch 'Pinned Xray verification failed') {
+                    throw "$entry did not reject unverified Xray: $problem"
+                }
+            }
+        } finally { [IO.File]::WriteAllText($xray, 'inert Xray fixture') }
     }
     Check 'literal brackets in supplied payload paths survive' {
         $global:LiteRustObservedCompiler = $null

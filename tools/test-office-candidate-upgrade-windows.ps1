@@ -316,7 +316,7 @@ function Assert-FixtureProfile([switch]$PassThru, [switch]$ReviewOrdinal) {
 }
 function Assert-CandidatePayload {
     $candidateDir = Split-Path -Parent $candidate
-    foreach ($name in @('literust-browser.exe','WebView2Loader.dll','xray.exe','sing-box.exe','libcronet.dll','system-vpn.ps1')) {
+    foreach ($name in @('literust-browser.exe','WebView2Loader.dll','xray.exe','XRAY-LICENSE.txt','XRAY-SOURCE.txt','sing-box.exe','libcronet.dll','system-vpn.ps1')) {
         $installed = Join-Path $folder $name
         $expected = Join-Path $candidateDir $name
         if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -cne

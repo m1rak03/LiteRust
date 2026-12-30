@@ -81,7 +81,9 @@ runtime_ready:
 !insertmacro CloseLiteRust install
 SetOutPath "$INSTDIR"
 !insertmacro BrowserAndLoader
-File "..\vendor\xray\xray.exe"
+; Verify the pinned payload even for a manual makensis invocation.
+!system 'python -B "../tools/fetch-xray.py" --output "../target/release/xray.exe"' = 0
+File "..\target\release\xray.exe"
 File "..\vendor\sing-box\sing-box.exe"
 File "..\vendor\sing-box\libcronet.dll"
 File /oname=SINGBOX-LICENSE.txt "..\vendor\sing-box\LICENSE"
@@ -89,6 +91,7 @@ File /oname=SINGBOX-SOURCE.txt "..\vendor\sing-box\SOURCE.txt"
 File /oname=SINGBOX-COPYING.txt "..\vendor\sing-box\COPYING"
 File "system-vpn.ps1"
 File /oname=XRAY-LICENSE.txt "..\vendor\xray\LICENSE"
+File /oname=XRAY-SOURCE.txt "..\vendor\xray\SOURCE.txt"
 File "literust.ico"
 StrCpy $3 "$INSTDIR\literust.ico"
 IfFileExists "$LOCALAPPDATA\LiteRustBrowser\custom.ico" 0 +2
@@ -136,6 +139,7 @@ SetShellVarContext current
 !insertmacro DeletePayload "SINGBOX-SOURCE.txt"
 !insertmacro DeletePayload "SINGBOX-COPYING.txt"
 !insertmacro DeletePayload "XRAY-LICENSE.txt"
+!insertmacro DeletePayload "XRAY-SOURCE.txt"
 ; Another copy may now own the per-user registration and both shortcuts.
 ReadRegStr $0 HKCU "Software\LiteRust" "InstallDir"
 StrCmp $0 "" uninstall_local

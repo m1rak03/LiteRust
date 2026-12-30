@@ -13,7 +13,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
   cargo build --locked --release
   if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
-  Copy-Item vendor/xray/xray.exe target/release/xray.exe -Force
+  python -B tools/fetch-xray.py --output target/release/xray.exe
+  if ($LASTEXITCODE -ne 0) { throw 'Pinned Xray verification failed' }
   Copy-Item vendor/xray/LICENSE target/release/XRAY-LICENSE.txt -Force
   Copy-Item vendor/xray/SOURCE.txt target/release/XRAY-SOURCE.txt -Force
   $binary = Join-Path $PSScriptRoot 'target\release\literust-browser.exe'

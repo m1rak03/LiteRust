@@ -13,3 +13,11 @@ function Get-PayloadFile([string]$Path) {
     if ($file -isnot [IO.FileInfo]) { throw "Payload is not a file: $Path" }
     return $file.FullName
 }
+
+function Get-VerifiedXray {
+    $output = Join-Path $PSScriptRoot '../target/release/xray.exe'
+    # Do not let helper output become part of the path returned to rustc.
+    python -B "$PSScriptRoot/../tools/fetch-xray.py" --output $output | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Pinned Xray verification failed' }
+    return (Get-PayloadFile $output)
+}
