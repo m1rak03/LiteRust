@@ -2,7 +2,7 @@
 // portable transaction tests below; an unguarded spawn or Exit was the bug.
 #[test]
 fn exit_commit_guard_precedes_both_process_teardown_paths() {
-    let host = include_str!("../src/main.rs");
+    let host = include_str!("../src/desktop_runtime.rs");
     let tail = host.split_once("if home_changed {").unwrap().1;
     let final_close = tail.split_once("for browser in &mut windows").unwrap().0;
     let barrier = final_close.find("!writeback.permits_exit(private_mode, &pending_clear)");
@@ -20,7 +20,7 @@ fn exit_commit_guard_precedes_both_process_teardown_paths() {
 
 #[test]
 fn refusing_a_close_after_office_preflight_releases_its_already_consumed_freeze() {
-    let host = include_str!("../src/main.rs");
+    let host = include_str!("../src/desktop_runtime.rs");
     let rejection = host
         .split_once("!writeback.permits_exit(private_mode, &pending_clear) {")
         .expect("durable exit gate")

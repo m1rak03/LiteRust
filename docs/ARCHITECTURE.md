@@ -1,7 +1,17 @@
 # Архитектура
 
-- `main.rs`: Tao window/event loop, отдельная toolbar WebView, HashMap живых
-  страниц, команды UI, построение локальной библиотеки. UI и COM в одном STA.
+- `main.rs`: точка входа и общее состояние окна (`Browser`) и страницы (`LivePage`).
+  UI и COM по-прежнему работают в одном STA.
+- `desktop_runtime.rs`: запуск, цикл событий Tao и координация окон;
+  `desktop_window.rs`: создание окна и доверенных WebView верхней и боковой панелей.
+- `desktop_protocol.rs`, `desktop_dispatch.rs`, `desktop_commands.rs`: типы сообщений,
+  доставка событий нужному окну и обработка команд интерфейса соответственно.
+- `desktop_views.rs`: создание и загрузка WebView вкладок; `desktop_page_events.rs`:
+  события страниц, истории и загрузок; `desktop_navigation.rs`: вкладки, адресная строка
+  и режим разделённого экрана.
+- `desktop_chrome.rs`: состояние панелей, геометрия окна и HTML локальной библиотеки;
+  `desktop_profile.rs`: сохранение профиля, рабочие пространства и экспорт закладок;
+  `desktop_print.rs`: печать и сохранение PDF.
 - `storage.rs`: ограниченные коллекции, serde-совместимость старого профиля,
   URL-only история, import/export metadata. `clean` перенумеровывает session IDs.
 - `profile.rs`: процессная OS file lock и запись через same-directory replacement.

@@ -12,6 +12,7 @@ on:
       - 'src/navigation_work_ui.rs'
       - 'src/navigation_workflow_test.rs'
       - 'src/main.rs'
+      - 'src/desktop_*.rs'
       - 'src/windows_platform.rs'
       - 'ui/task-checkpoint.js'
       - 'ui/task-checkpoint.css'

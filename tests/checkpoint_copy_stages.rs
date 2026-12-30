@@ -52,7 +52,9 @@ mod initial_focus {
     //! must still prove the eventual copied card. These checks do not fabricate
     //! focus events and never treat a hidden window as a receipt owner.
 
-    const MAIN: &str = include_str!("../src/main.rs");
+    const WINDOW: &str = include_str!("../src/desktop_window.rs");
+    const RUNTIME: &str = include_str!("../src/desktop_runtime.rs");
+    const COMMANDS: &str = include_str!("../src/desktop_commands.rs");
     const COPY: &str = include_str!("../src/checkpoint_copy_host.rs");
     const MONITOR: &str = include_str!("../src/checkpoint_copy_focus_windows.rs");
     const RESTORE: &str = include_str!("../src/navigation_work_ui.rs");
@@ -64,11 +66,10 @@ mod initial_focus {
 
     #[test]
     fn confirmed_copy_defers_creation_focus_in_both_invisible_webview_children() {
-        let constructor = between(
-            MAIN,
-            "fn create_browser_with_fixture_toolbar(",
-            "fn dispatch_window_browser_event",
-        );
+        let constructor = WINDOW
+            .split_once("fn create_browser_with_fixture_toolbar(")
+            .expect("native browser constructor")
+            .1;
         let toolbar = between(
             constructor,
             "let toolbar_builder = routed_builder(toolbar_builder, vpn_port)",
@@ -95,17 +96,20 @@ mod initial_focus {
         // startup (including private processes) keep the existing focus default.
         // include_str! preserves checkout line endings. Normalize CRLF only;
         // keep the exact multiline argument/default assertions on every OS.
-        let main = MAIN.replace("\r\n", "\n");
+        let runtime = RUNTIME.replace("\r\n", "\n");
+        let window = WINDOW.replace("\r\n", "\n");
         let call = between(
-            &main,
+            &runtime,
             "if let Some((session,checkpoint_id,copy_plan))",
             "Ok(mut browser)=>",
         );
         assert!(call.contains("target,&proxy,data,lens,Some(source),copy_plan.is_some(),"));
-        assert!(main.contains("match create_browser(target, &proxy, data, options, Some(source))"));
-        assert!(main.contains("match create_browser(target, &proxy, data, lens, Some(source))"));
+        assert!(
+            runtime.contains("match create_browser(target, &proxy, data, options, Some(source))")
+        );
+        assert!(runtime.contains("match create_browser(target, &proxy, data, lens, Some(source))"));
         let wrapper = between(
-            &main,
+            &window,
             "fn create_browser(",
             "fn create_browser_with_fixture_toolbar(",
         );
@@ -113,12 +117,16 @@ mod initial_focus {
         assert!(!wrapper.contains("copy_restore: bool"));
         assert!(call.contains("match create_browser_with_fixture_toolbar("));
         let initial = between(
-            &main,
+            &runtime,
             "let mut windows = vec![create_browser_with_fixture_toolbar(",
             ")?];",
         );
         assert!(initial.contains("None,\n        false,"));
-        let private_launch = between(&main, "UiCommand::NewWindow => {", "UiCommand::NextWindow");
+        let private_launch = between(
+            COMMANDS,
+            "UiCommand::NewWindow => {",
+            "UiCommand::NextWindow",
+        );
         assert!(private_launch.contains("if self.private_mode"));
         assert!(private_launch.contains(".arg(\"--new-window\")"));
         assert!(private_launch.contains(".spawn()"));
@@ -134,7 +142,7 @@ mod initial_focus {
     #[test]
     fn readiness_and_real_focus_denials_remain_in_place() {
         let ready = between(
-            MAIN,
+            COMMANDS,
             "            UiCommand::Ready => {",
             "            UiCommand::Navigate",
         );
