@@ -44,6 +44,23 @@ async function downloadsFilter(page){
   await resumable.getByRole('button',{name:'Возобновить'}).click();
   assert.deepEqual(await latest(page,'download_control'),{action:'download_control',id:3,operation:'resume'});
 }
+async function downloadsFilenameSearch(page){
+  // 250 UTF-16 code units: valid as a Windows filename, but longer than the visible label.
+  const name='a'.repeat(159)+'-отчёт-'+'z'.repeat(80)+'.zip';
+  const caption=name.slice(0,159)+'…'+name.slice(-80);
+  const item={...entries[0],name:caption,search_name:name};
+  const regular={...entries[1],name:'cafe\u0301.pdf'};
+  await page.evaluate(items=>{window.openPanel('downloads-manager');window.downloadManagerUpdate(items);},[item,regular]);
+  const search=page.locator('#download-search'), visible=page.locator('#download-list .library-record:visible');
+  for(const [query,expected] of [[name,[1]],['ОТЧЕ\u0308Т',[1]],['CAFÉ',[2]],['cafe.pdf',[]]]){
+    await search.fill(query);
+    assert.deepEqual(await visible.evaluateAll(rows=>rows.map(row=>Number(row.dataset.downloadId))),expected);
+  }
+  await search.fill('');
+  assert.equal(await page.locator('[data-download-id="1"] .library-record-title').textContent(),caption);
+  assert.equal(await count(page,'download_control'),0);
+  assert.equal(await count(page,'download_folder'),0);
+}
 async function downloadsFocus(page){
   const running=entries[0],paused={...running,status:'paused',progress:{...running.progress,can_pause:false,can_resume:true}};
   await page.evaluate(entry=>{window.openPanel('downloads-manager');window.downloadManagerUpdate([entry]);},running);
@@ -187,7 +204,7 @@ async function historyURL(page){
   let failed=0;
   try {
     const english=process.env.LITERUST_CONTROLS_FIXTURE_EXE?execFileSync(process.env.LITERUST_CONTROLS_FIXTURE_EXE,['en'],{encoding:'utf8'}):fixture('security_controls','en');
-    for(const [name,run] of Object.entries({downloadsFilter,downloadsFocus,bookmarkDeleted,bookmarkDestination,bookmarkEditorFocus,bookmarkServiceClose,historyEmpty,historyURL,bookmarkDestinationEnglish})){
+    for(const [name,run] of Object.entries({downloadsFilter,downloadsFilenameSearch,downloadsFocus,bookmarkDeleted,bookmarkDestination,bookmarkEditorFocus,bookmarkServiceClose,historyEmpty,historyURL,bookmarkDestinationEnglish})){
       const page=await browser.newPage({viewport:{width:690,height:400},offline:true,reducedMotion:'reduce'});
       const errors=[];page.on('pageerror',err=>errors.push(err.message));
       page.setDefaultTimeout(5000);

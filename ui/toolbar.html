@@ -2398,8 +2398,9 @@ function downloadRow(id){
   body.append(title,meta,progress);element.append(body,actions);
   return {element,title,meta,progress,pause,resume,cancel,folder};
 }
+const foldDownloadSearch=value=>value.toLocaleLowerCase().normalize('NFC');
 function renderDownloadList(){
-  const query=downloadSearch.value.trim().toLocaleLowerCase();
+  const query=foldDownloadSearch(downloadSearch.value.trim());
   const focused=document.activeElement;
   const focusedRow=Array.from(downloadRows.values()).find(row=>row.element.contains(focused));
   let cursor=downloadList.firstElementChild;
@@ -2412,11 +2413,12 @@ function renderDownloadList(){
     const label=downloadLabels[entry.status]||downloadLabels.interrupted;
     const live=p.can_cancel;
     const scope=downloadFilter.value;
-    const text=[entry.name,entry.source,label].join(' ').toLocaleLowerCase();
+    const matchesQuery=!query||foldDownloadSearch([entry.name,entry.source,label].join(' ')).includes(query)
+      ||(entry.search_name&&foldDownloadSearch(entry.search_name).includes(query));
     const match=scope==='all'||(scope==='live'&&['running','paused'].includes(entry.status))
       ||(scope==='completed'&&entry.status==='completed')
       ||(scope==='stopped'&&['interrupted','cancelled'].includes(entry.status));
-    row.element.hidden=!(match&&text.includes(query));
+    row.element.hidden=!(match&&matchesQuery);
     if(!row.element.hidden)visible++;
     if(cursor!==row.element)downloadList.insertBefore(row.element,cursor);
     cursor=row.element.nextElementSibling;
@@ -2709,7 +2711,9 @@ document.getElementById('vpn-close-import').onclick=()=>setVpnImport(false);
 document.getElementById('vpn-scope').onchange=event=>{
   const scope=event.target;
   if(!state.vpn_enabled)send('vpn_scope',{system:scope.value==='system'});
-  else if(!applyVpn(true))scope.value=state.vpn_system_scope?'system':'browser';
+  else applyVpn(true);
+  // A refused write/restart may produce only a notice, not a new host snapshot.
+  scope.value=state.vpn_system_scope?'system':'browser';
 };
 document.getElementById('vpn-power').onclick=()=>applyVpn(!(state.vpn_enabled&&Number(document.getElementById('vpn-server').value)===(state.vpn_selected||0)));
 document.getElementById('vpn-probe').onclick=()=>send('vpn_probe');
