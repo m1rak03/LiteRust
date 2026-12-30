@@ -60,7 +60,7 @@ public static class VpnRecoveryDialog {
             uint p;
             var cls=new StringBuilder(64);
             if (GetWindowThreadProcessId(child,out p)!=0 && p==owner &&
-                GetDlgCtrlID(child)==id && IsWindowVisible(child) && IsWindowEnabled(child) &&
+                (id==-1 || GetDlgCtrlID(child)==id) && IsWindowVisible(child) && IsWindowEnabled(child) &&
                 GetClassName(child,cls,cls.Capacity)!=0 &&
                 String.Equals(cls.ToString(),"Button",StringComparison.OrdinalIgnoreCase))
                 matches.Add(child);
@@ -88,16 +88,22 @@ public static class VpnRecoveryDialog {
     public static bool TryClick(long hwnd, uint owner, string title, string snippet, int id) {
         var h=new IntPtr(hwnd);
         if (!HasPrompt(hwnd,owner,title,snippet)) return false;
-        if (id!=1 && id!=2 && id!=6 && id!=7) throw new ArgumentOutOfRangeException("id");
+        if (id!=-1 && id!=1 && id!=2 && id!=6 && id!=7) throw new ArgumentOutOfRangeException("id");
         var buttons=VisibleButtons(h,owner,id);
         if (buttons.Count>1) throw new InvalidOperationException("Ambiguous owned recovery buttons");
         if (buttons.Count==0) return false;
+        // An MB_OK warning may expose a single native control as IDOK or
+        // IDCANCEL (observed on both hosted Windows 2025 runners). Only the
+        // explicitly expected warning can request this sole-ack mode.
+        int actualId=GetDlgCtrlID(buttons[0]);
+        if (id==-1 && actualId!=1 && actualId!=2)
+            throw new InvalidOperationException("Unexpected sole acknowledgement button");
         // Recheck the prompt and exact control after enumeration.
         if (!HasPrompt(hwnd,owner,title,snippet)) return false;
         var verified=VisibleButtons(h,owner,id);
-        if (verified.Count!=1 || verified[0]!=buttons[0]) return false;
+        if (verified.Count!=1 || verified[0]!=buttons[0] || GetDlgCtrlID(verified[0])!=actualId) return false;
         // Exact owned native button notification; no foreground/global input.
-        if (!PostMessageW(h,0x111,new UIntPtr((uint)id),verified[0]))
+        if (!PostMessageW(h,0x111,new UIntPtr((uint)actualId),verified[0]))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         return true;
     }
@@ -174,7 +180,7 @@ try {
                 if ($attemptCount -eq $Attempts) {
                     if ($Button -eq 0) { return $dialogs[0] }
                     if ([VpnRecoveryDialog]::TryClick($dialogs[0],[uint32]$app.Id,$title,$Snippet,$Button)) {
-                        Write-Host "Recovery: clicked native button $Button at attempt $Attempts ($Snippet)"
+                        Write-Host "Recovery: clicked native button selector $Button at attempt $Attempts ($Snippet)"
                         return $dialogs[0]
                     }
                     $lastState=[VpnRecoveryDialog]::ButtonState($dialogs[0],[uint32]$app.Id,$title,$Snippet)
@@ -195,7 +201,8 @@ try {
     if ($accept.IsCompleted) { throw 'Direct connection before recovery decision' }
     Invoke-OwnedChoice $failed 1 7
     Invoke-OwnedChoice $choose 1 6
-    Invoke-OwnedChoice 'Нет другого сохранённого сервера.' 1 1
+    # The warning has exactly one acknowledgement (IDOK or IDCANCEL), never a decision.
+    Invoke-OwnedChoice 'Нет другого сохранённого сервера.' 1 -1
     # Returning from this warning, or declining clipboard access below, must
     # not launch a second connection attempt. Never read or set the clipboard.
     Invoke-OwnedChoice $failed 1 7
