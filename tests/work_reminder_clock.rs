@@ -77,7 +77,7 @@ fn wake_is_exact_at_the_next_future_saved_second_only() {
     let mut items = WorkItems::default();
     deferred(&mut items, Some(100));
     deferred(&mut items, Some(200));
-    let s = Session::default();
+    let mut s = Session::default();
     let almost = Duration::from_millis(99_975);
     assert_eq!(
         s.view(&items, almost.as_secs(), Gate::Active)
@@ -101,4 +101,49 @@ fn wake_is_exact_at_the_next_future_saved_second_only() {
             .wait_from(after),
         None
     );
+}
+
+#[test]
+fn dismissed_reminder_rearms_when_saved_due_time_changes_and_returns() {
+    let mut items = WorkItems::default();
+    let id = deferred(&mut items, Some(10));
+    let mut session = Session::default();
+    let shown = session.view(&items, 10, Gate::Active);
+    assert!(session.dismiss(&items, 10, Gate::Active, &shown));
+    let mut data = items.get(id).unwrap().data.clone();
+    let WorkData::Deferred { ref mut due_at, .. } = data else {
+        unreachable!()
+    };
+    *due_at = Some(30);
+    items.replace(id, 1, data.clone()).unwrap();
+    assert_eq!(session.view(&items, 11, Gate::Active).next(), Some(30));
+    let WorkData::Deferred { ref mut due_at, .. } = data else {
+        unreachable!()
+    };
+    *due_at = Some(10);
+    items.replace(id, 2, data).unwrap();
+    assert_eq!(session.view(&items, 12, Gate::Active).count(), 1);
+}
+
+#[test]
+fn title_edits_and_other_window_gates_do_not_rearm_a_dismissed_appointment() {
+    let mut items = WorkItems::default();
+    let id = deferred(&mut items, Some(10));
+    let mut session = Session::default();
+    let shown = session.view(&items, 10, Gate::Active);
+    assert!(session.dismiss(&items, 10, Gate::Active, &shown));
+
+    // A private/inactive window's data cannot invalidate an ordinary dismissal.
+    let other = WorkItems::default();
+    for gate in [Gate::Private, Gate::Inactive] {
+        assert!(!session.view(&other, 11, gate).available());
+    }
+
+    let mut data = items.get(id).unwrap().data.clone();
+    let WorkData::Deferred { ref mut title, .. } = data else {
+        unreachable!()
+    };
+    *title = "Edited title".into();
+    items.replace(id, 1, data).unwrap();
+    assert_eq!(session.view(&items, 12, Gate::Active).count(), 0);
 }

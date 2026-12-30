@@ -88,6 +88,33 @@ async function test(browser,name,fn,language='en',width=760,timezoneId){
    await ack(p,{request:m.payload.request,ok:false,error:'stale'});assert.equal(await form(p).getByLabel('Title').inputValue(),'My draft');
    await button(p,'Cancel').click();assert(await record(p,1).getByText('Concurrent edit',{exact:true}).isVisible());
  });
+ await run('late task save or refusal never steals another control focus',async p=>{
+   await p.evaluate(()=>{const input=document.createElement('input');input.id='external-editor';document.body.append(input);});
+   const outside=p.locator('#external-editor');
+   await button(p,'New task').click();await form(p).getByLabel('Title').fill('Pending task');
+   await button(p,'Save').click();let m=await last(p);
+   await outside.fill('Unrelated draft');await outside.focus();
+   await outside.evaluate(e=>e.setSelectionRange(2,6));
+   await ack(p,{request:m.payload.request,ok:false});
+   assert(await outside.evaluate(e=>e===document.activeElement),'late refusal leaves external focus alone');
+   assert.equal(await form(p).getByLabel('Title').inputValue(),'Pending task');
+   await button(p,'Save').click();m=await last(p);
+   await outside.focus();
+   await ack(p,{request:m.payload.request,ok:true});
+   assert.equal(await form(p).count(),0);
+   assert(await outside.evaluate(e=>e===document.activeElement),'late success leaves external focus alone');
+   assert.deepEqual(await outside.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
+ });
+ await run('decision source action focus cannot move to a replaced row',async p=>{
+   await button(p,'Decisions').click();
+   const source=record(p,3).getByRole('button',{name:'Open source 1',exact:true});
+   await source.focus();assert(await source.evaluate(e=>e===document.activeElement));
+   await update(p,{items:entries.map(x=>x.id===3?{...x,revision:2,data:{...x.data,rows:[{option:'Different',criterion:'Cost',value:'New',source_url:'https://example.invalid/different'}]}}:x)});
+   assert(await button(p,'Decisions').evaluate(e=>e===document.activeElement),'replaced row cannot inherit navigation focus');
+   await p.keyboard.press('Enter');assert.deepEqual(await calls(p),[]);
+   await source.focus();await p.keyboard.press('Enter');
+   assert.deepEqual(await last(p),{action:'work_items_open',payload:{id:3,revision:2,source_index:0}});
+ });
  await run('deferred due state read-only; explicit current page + open',async p=>{
    await button(p,'Deferred').click();
    assert(await record(p,2).getByText('Due',{exact:true}).isVisible());
