@@ -6,3 +6,6 @@
 **/__pycache__/
 *.pyc
 *.log
+
+# Historical archives remain tracked; do not add new generated archives.
+/release-source/

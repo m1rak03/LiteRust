@@ -11,16 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Prove the build and real VPN regressions do not need the historical tracked EXE.
+          # Prove the build does not need historical tracked artifacts.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
             !/vendor/xray/xray.exe
+            !/release-source/
       - name: Assert Windows checkout has no historical Xray binary
         shell: pwsh
         run: |
           if (Test-Path -LiteralPath vendor/xray/xray.exe) { throw 'Unexpected historical Xray binary in checkout' }
           if (-not (Test-Path -LiteralPath vendor/xray/SOURCE.txt)) { throw 'Xray provenance is missing' }
+          if (Test-Path -LiteralPath release-source) { throw 'Unexpected historical source archives in checkout' }
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
