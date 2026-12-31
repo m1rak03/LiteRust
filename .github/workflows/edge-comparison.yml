@@ -1,0 +1,169 @@
+name: Compare LiteRust with Microsoft Edge
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/edge-comparison.yml
+      - tools/benchmark-edge-memory.ps1
+      - tools/benchmark-edge-size.ps1
+      - tools/test-edge-*.ps1
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/release-source/
+            !/vendor/xray/xray.exe
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Validate measurement scripts with synthetic fixtures
+        shell: pwsh
+        run: |
+          & ./tools/test-edge-size.ps1
+          if (-not $?) { throw 'Size fixture failed' }
+          & ./tools/test-edge-memory.ps1
+          if (-not $?) { throw 'Memory fixture failed' }
+      - name: Build and install the actual candidate on the disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($key in @('HKCU:/Software/LiteRust','HKCU:/Software/Classes/LiteRust.URL','HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/LiteRust')) {
+            if (Test-Path -LiteralPath $key) { throw 'Existing LiteRust registration; refusing to use this runner' }
+          }
+          if (Test-Path -LiteralPath "$env:LOCALAPPDATA/LiteRustBrowser") { throw 'Existing LiteRust profile; refusing to use this runner' }
+          if ((Test-Path release-source) -or (Test-Path vendor/xray/xray.exe)) { throw 'Unexpected historical artifact in build checkout' }
+          $meta = python -B tools/release_metadata.py | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Release metadata failed' }
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          python -B tools/check-windows-manifest.py target/release/literust-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Manifest check failed' }
+          $loader = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Filter WebView2Loader.dll -Recurse | Where-Object { $_.FullName -match 'webview2-com-sys-0.39.1.*[\\/]x64[\\/]' } | Select-Object -First 1
+          if (-not $loader) { throw 'WebView2 loader missing' }
+          Copy-Item $loader.FullName packaging/WebView2Loader.dll
+          python -B tools/fetch-xray.py --output target/release/xray.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Xray verification failed' }
+          Invoke-WebRequest 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-amd64.zip' -OutFile sing-box.zip
+          if ((Get-FileHash sing-box.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df') { throw 'sing-box checksum mismatch' }
+          Expand-Archive sing-box.zip -DestinationPath sing-box-download
+          Copy-Item sing-box-download/sing-box-1.14.4-windows-amd64/sing-box.exe vendor/sing-box/
+          Copy-Item sing-box-download/sing-box-1.14.4-windows-amd64/libcronet.dll vendor/sing-box/
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile runtime-installer.exe
+          $signature = Get-AuthenticodeSignature ./runtime-installer.exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Runtime installer signature invalid' }
+          rustc --edition=2021 -O -C target-feature=+crt-static -C strip=symbols tools/installer-close.rs -o packaging/close-browser.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native shutdown helper build failed' }
+          choco install nsis --version=3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" "/DLITERUST_VERSION=$($meta.version)" packaging/setup.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate installer build failed' }
+          $installer = (Resolve-Path (Join-Path packaging $meta.installer)).Path
+          $installRoot = Join-Path $env:RUNNER_TEMP ('literust-edge-comparison-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $installRoot) { throw 'Install target already exists' }
+          $process = Start-Process -FilePath $installer -ArgumentList ('/S /D=' + $installRoot) -PassThru
+          if (-not $process.WaitForExit(180000)) { throw 'Installer timed out' }
+          if ($process.ExitCode -ne 0) { throw "Installer exit $($process.ExitCode)" }
+          $exe = Join-Path $installRoot 'literust-browser.exe'
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -cne (Get-FileHash target/release/literust-browser.exe -Algorithm SHA256).Hash) { throw 'Installed candidate differs from the built executable' }
+          if ((Get-FileHash (Join-Path $installRoot 'xray.exe') -Algorithm SHA256).Hash -cne (Get-FileHash target/release/xray.exe -Algorithm SHA256).Hash) { throw 'Installed Xray differs from verified payload' }
+          $paths = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'),
+            (Join-Path $env:ProgramFiles 'Microsoft/Edge/Application/msedge.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Select-Object -Unique
+          if (@($paths).Count -ne 1) { throw 'Unable to identify exactly one Microsoft Edge installation' }
+          $edge = @($paths)[0]
+          $output = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'literust-edge-comparison-results')
+          $os = Get-CimInstance Win32_OperatingSystem
+          $computer = Get-CimInstance Win32_ComputerSystem
+          [ordered]@{
+            commit = (git rev-parse HEAD)
+            candidate_version = $meta.version
+            candidate_exe_sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            candidate_installer_sha256 = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+            candidate_installer_bytes = (Get-Item $installer).Length
+            edge_exe_version = (Get-Item $edge).VersionInfo.ProductVersion
+            edge_exe_sha256 = (Get-FileHash $edge -Algorithm SHA256).Hash.ToLowerInvariant()
+            windows = $os.Caption
+            windows_version = $os.Version
+            windows_build = $os.BuildNumber
+            processor_count = $computer.NumberOfLogicalProcessors
+            memory_bytes = $computer.TotalPhysicalMemory
+            image_os = $env:ImageOS
+            image_version = $env:ImageVersion
+            utc = [DateTimeOffset]::UtcNow.ToString('o')
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'environment.json') -Encoding utf8
+          "LITERUST_BENCH_EXE=$exe" >> $env:GITHUB_ENV
+          "LITERUST_BENCH_INSTALL=$installRoot" >> $env:GITHUB_ENV
+          "LITERUST_BENCH_INSTALLER=$installer" >> $env:GITHUB_ENV
+          "LITERUST_BENCH_EDGE=$edge" >> $env:GITHUB_ENV
+          "LITERUST_BENCH_OUTPUT=$($output.FullName)" >> $env:GITHUB_ENV
+      - name: Measure the actual installed application payloads
+        shell: pwsh
+        run: |
+          & ./tools/benchmark-edge-size.ps1 -LiteRustRoot $env:LITERUST_BENCH_INSTALL -EdgeExe $env:LITERUST_BENCH_EDGE -InstallerPath $env:LITERUST_BENCH_INSTALLER -OutputDir $env:LITERUST_BENCH_OUTPUT
+          if (-not $?) { throw 'Installed size comparison failed' }
+      - name: Measure real browser process trees on identical local pages
+        shell: pwsh
+        run: |
+          & ./tools/benchmark-edge-memory.ps1 -LiteRustExe $env:LITERUST_BENCH_EXE -EdgeExe $env:LITERUST_BENCH_EDGE -OutputDir $env:LITERUST_BENCH_OUTPUT
+          if (-not $?) { throw 'Memory comparison failed' }
+      - name: Verify measurement evidence agrees with the installed builds
+        shell: pwsh
+        run: |
+          $dir = $env:LITERUST_BENCH_OUTPUT
+          $meta = Get-Content -Raw -LiteralPath (Join-Path $dir 'environment.json') | ConvertFrom-Json
+          $ram = Get-Content -Raw -LiteralPath (Join-Path $dir 'edge-memory.json') | ConvertFrom-Json
+          $size = Get-Content -Raw -LiteralPath (Join-Path $dir 'edge-size.json') | ConvertFrom-Json
+          if ($meta.candidate_version -cne $ram.liteRustVersion -or $meta.candidate_version -cne $size.liteRust.version -or
+              $meta.candidate_exe_sha256 -ne $ram.liteRustSha256 -or $meta.candidate_exe_sha256 -ne $size.liteRust.executableSHA256 -or
+              $meta.edge_exe_sha256 -ne $ram.edgeSha256 -or $meta.edge_exe_sha256 -ne $size.edge.executableSHA256 -or
+              $meta.edge_exe_version -ne $ram.edgeVersion -or $ram.webView2Runtime -ne $size.webView2.version -or
+              $meta.candidate_installer_bytes -ne $size.installer.bytes -or $meta.candidate_installer_sha256 -ne $size.installer.SHA256) {
+            throw 'Size/memory evidence describes different application builds or runtime'
+          }
+          $samples = @($ram.samples)
+          if ($samples.Count -ne 24) { throw 'Expected 24 verified samples' }
+          foreach ($browser in 'LiteRust','Edge') {
+            foreach ($pair in 1..4) {
+              $group = @($samples | Where-Object { $_.row.browser -eq $browser -and $_.row.pair -eq $pair })
+              if ($group.Count -ne 3 -or @($group.row.sample | Select-Object -Unique).Count -ne 3) { throw 'Incomplete paired samples' }
+              foreach ($sample in $group) {
+                $row = $sample.row
+                $details = @($sample.processes)
+                if ($row.rejectedCensusAttempts -lt 0 -or $row.rejectedCensusAttempts -gt 3 -or
+                    $details.Count -ne $row.processCount -or
+                    @($details.pid | Select-Object -Unique).Count -ne $details.Count -or
+                    ($details | Measure-Object -Property privateWorkingSetBytes -Sum).Sum -ne $row.privateWorkingSetBytes -or
+                    ($details | Measure-Object -Property privateCommitBytes -Sum).Sum -ne $row.privateCommitBytes -or
+                    $row.privateWorkingSetBytes -le 0 -or $row.privateCommitBytes -le 0) {
+                  throw 'Partial or inconsistent process sample'
+                }
+              }
+            }
+          }
+          Write-Output 'PASS: Complete paired browser measurements, exact installation and runtime identities'
+      - name: Print measured evidence
+        if: always() && env.LITERUST_BENCH_OUTPUT != ''
+        shell: pwsh
+        run: |
+          Get-ChildItem -LiteralPath $env:LITERUST_BENCH_OUTPUT -File | ForEach-Object {
+            Write-Output "BEGIN EVIDENCE $($_.Name)"
+            Get-Content -LiteralPath $_.FullName
+            Write-Output "END EVIDENCE $($_.Name)"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && env.LITERUST_BENCH_OUTPUT != ''
+        with:
+          name: edge-comparison
+          path: ${{ runner.temp }}/literust-edge-comparison-results/
+          if-no-files-found: error
