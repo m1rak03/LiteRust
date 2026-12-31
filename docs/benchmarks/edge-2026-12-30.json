@@ -1,0 +1,418 @@
+{
+  "schema": 1,
+  "source": {
+    "workflow_run": 52864248182,
+    "job": 163653280390,
+    "artifact": 18288770508,
+    "head": "603e9bcd961e4a15ff1cb1fa80285b0b4153d44d",
+    "head_tree": "1df8a03d57c9a26344b0ff90e37278930ad9030d",
+    "checkout": "eb0034ff4fe285a3121fbc487d6e912d0c6999a1",
+    "checkout_diff_files": 0
+  },
+  "environment": {
+    "commit": "eb0034ff4fe285a3121fbc487d6e912d0c6999a1",
+    "candidate_version": "0.22.2-alpha.5",
+    "candidate_exe_sha256": "adc127e21dbf1c5c102697b76cdf3a83a6e95e3a52b3434a1d3adc394628ebe1",
+    "candidate_installer_sha256": "902ed670d5052f24c6280ebda130d2b4849d10aa649006df5df6fac3b2a98cc7",
+    "candidate_installer_bytes": 334496219,
+    "edge_exe_version": "159.0.4402.55",
+    "edge_exe_sha256": "16a60fd58dc3af1437acd28130f0b14e5bdeffb270ab2bebf2be5b40cdf7ff43",
+    "windows": "Microsoft Windows Server 2025 Datacenter",
+    "windows_version": "10.0.26100",
+    "windows_build": "26100",
+    "processor_count": 4,
+    "memory_bytes": 17174360064,
+    "image_os": "win25-vs2026",
+    "image_version": "20261213.340.1",
+    "utc": "2026-12-30T23:49:42.4993539+00:00"
+  },
+  "cpu": [
+    "INTEL(R) XEON(R) PLATINUM 8573C"
+  ],
+  "measurement_utc": "2026-12-30T23:51:21.6803188Z",
+  "workload": "One visible local article, 100 rows, fresh ordinary profiles, maximized foreground window; private mode/VPN off. Page loads only loopback assets; no external pages intentionally opened. Product background services and GPU policy retain normal defaults.",
+  "sampling": "4 counterbalanced pairs; 6 seconds settled after readiness; 3 complete foreground process-tree samples per launch spaced >=1s. Private resident working set excludes shared pages. Private commit is not resident RAM.",
+  "page_sha256": "ee6789c5dc662f17e55d5e626660196d202bca4d9b4cc115d2f73b86c1dd785d",
+  "measurements": [
+    {
+      "browser": "LiteRust",
+      "pair": 1,
+      "position": 1,
+      "sample": 1,
+      "processCount": 14,
+      "privateWorkingSetBytes": 170336256,
+      "privateCommitBytes": 256344064
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 1,
+      "position": 1,
+      "sample": 2,
+      "processCount": 14,
+      "privateWorkingSetBytes": 166379520,
+      "privateCommitBytes": 252477440
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 1,
+      "position": 1,
+      "sample": 3,
+      "processCount": 14,
+      "privateWorkingSetBytes": 166379520,
+      "privateCommitBytes": 252473344
+    },
+    {
+      "browser": "Edge",
+      "pair": 1,
+      "position": 2,
+      "sample": 1,
+      "processCount": 16,
+      "privateWorkingSetBytes": 191520768,
+      "privateCommitBytes": 320774144
+    },
+    {
+      "browser": "Edge",
+      "pair": 1,
+      "position": 2,
+      "sample": 2,
+      "processCount": 16,
+      "privateWorkingSetBytes": 191561728,
+      "privateCommitBytes": 320802816
+    },
+    {
+      "browser": "Edge",
+      "pair": 1,
+      "position": 2,
+      "sample": 3,
+      "processCount": 16,
+      "privateWorkingSetBytes": 192249856,
+      "privateCommitBytes": 321425408
+    },
+    {
+      "browser": "Edge",
+      "pair": 2,
+      "position": 1,
+      "sample": 1,
+      "processCount": 16,
+      "privateWorkingSetBytes": 197238784,
+      "privateCommitBytes": 321798144
+    },
+    {
+      "browser": "Edge",
+      "pair": 2,
+      "position": 1,
+      "sample": 2,
+      "processCount": 16,
+      "privateWorkingSetBytes": 197394432,
+      "privateCommitBytes": 321937408
+    },
+    {
+      "browser": "Edge",
+      "pair": 2,
+      "position": 1,
+      "sample": 3,
+      "processCount": 16,
+      "privateWorkingSetBytes": 198144000,
+      "privateCommitBytes": 322621440
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 2,
+      "position": 2,
+      "sample": 1,
+      "processCount": 14,
+      "privateWorkingSetBytes": 169123840,
+      "privateCommitBytes": 254337024
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 2,
+      "position": 2,
+      "sample": 2,
+      "processCount": 14,
+      "privateWorkingSetBytes": 169078784,
+      "privateCommitBytes": 254291968
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 2,
+      "position": 2,
+      "sample": 3,
+      "processCount": 14,
+      "privateWorkingSetBytes": 165789696,
+      "privateCommitBytes": 251133952
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 3,
+      "position": 1,
+      "sample": 1,
+      "processCount": 14,
+      "privateWorkingSetBytes": 167669760,
+      "privateCommitBytes": 250843136
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 3,
+      "position": 1,
+      "sample": 2,
+      "processCount": 14,
+      "privateWorkingSetBytes": 167710720,
+      "privateCommitBytes": 250880000
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 3,
+      "position": 1,
+      "sample": 3,
+      "processCount": 14,
+      "privateWorkingSetBytes": 165367808,
+      "privateCommitBytes": 248725504
+    },
+    {
+      "browser": "Edge",
+      "pair": 3,
+      "position": 2,
+      "sample": 1,
+      "processCount": 17,
+      "privateWorkingSetBytes": 202657792,
+      "privateCommitBytes": 335290368
+    },
+    {
+      "browser": "Edge",
+      "pair": 3,
+      "position": 2,
+      "sample": 2,
+      "processCount": 16,
+      "privateWorkingSetBytes": 202448896,
+      "privateCommitBytes": 330371072
+    },
+    {
+      "browser": "Edge",
+      "pair": 3,
+      "position": 2,
+      "sample": 3,
+      "processCount": 16,
+      "privateWorkingSetBytes": 206036992,
+      "privateCommitBytes": 333840384
+    },
+    {
+      "browser": "Edge",
+      "pair": 4,
+      "position": 1,
+      "sample": 1,
+      "processCount": 17,
+      "privateWorkingSetBytes": 190550016,
+      "privateCommitBytes": 321331200
+    },
+    {
+      "browser": "Edge",
+      "pair": 4,
+      "position": 1,
+      "sample": 2,
+      "processCount": 16,
+      "privateWorkingSetBytes": 193048576,
+      "privateCommitBytes": 319045632
+    },
+    {
+      "browser": "Edge",
+      "pair": 4,
+      "position": 1,
+      "sample": 3,
+      "processCount": 16,
+      "privateWorkingSetBytes": 193060864,
+      "privateCommitBytes": 319000576
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 4,
+      "position": 2,
+      "sample": 1,
+      "processCount": 14,
+      "privateWorkingSetBytes": 167763968,
+      "privateCommitBytes": 251990016
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 4,
+      "position": 2,
+      "sample": 2,
+      "processCount": 14,
+      "privateWorkingSetBytes": 167952384,
+      "privateCommitBytes": 252178432
+    },
+    {
+      "browser": "LiteRust",
+      "pair": 4,
+      "position": 2,
+      "sample": 3,
+      "processCount": 14,
+      "privateWorkingSetBytes": 165511168,
+      "privateCommitBytes": 249925632
+    }
+  ],
+  "summary": {
+    "LiteRust": {
+      "pairs": [
+        {
+          "pair": 1,
+          "privateWorkingSetBytes": 166379520,
+          "privateCommitBytes": 252477440,
+          "processes": [
+            14,
+            14,
+            14
+          ]
+        },
+        {
+          "pair": 2,
+          "privateWorkingSetBytes": 169078784,
+          "privateCommitBytes": 254291968,
+          "processes": [
+            14,
+            14,
+            14
+          ]
+        },
+        {
+          "pair": 3,
+          "privateWorkingSetBytes": 167669760,
+          "privateCommitBytes": 250843136,
+          "processes": [
+            14,
+            14,
+            14
+          ]
+        },
+        {
+          "pair": 4,
+          "privateWorkingSetBytes": 167763968,
+          "privateCommitBytes": 251990016,
+          "processes": [
+            14,
+            14,
+            14
+          ]
+        }
+      ],
+      "privateWorkingSetBytes": {
+        "median": 167716864,
+        "min": 166379520,
+        "max": 169078784,
+        "MiB": [
+          "159.9",
+          "158.7",
+          "161.2"
+        ]
+      },
+      "privateCommitBytes": {
+        "median": 252233728,
+        "min": 250843136,
+        "max": 254291968,
+        "MiB": [
+          "240.5",
+          "239.2",
+          "242.5"
+        ]
+      }
+    },
+    "Edge": {
+      "pairs": [
+        {
+          "pair": 1,
+          "privateWorkingSetBytes": 191561728,
+          "privateCommitBytes": 320802816,
+          "processes": [
+            16,
+            16,
+            16
+          ]
+        },
+        {
+          "pair": 2,
+          "privateWorkingSetBytes": 197394432,
+          "privateCommitBytes": 321937408,
+          "processes": [
+            16,
+            16,
+            16
+          ]
+        },
+        {
+          "pair": 3,
+          "privateWorkingSetBytes": 202657792,
+          "privateCommitBytes": 333840384,
+          "processes": [
+            17,
+            16,
+            16
+          ]
+        },
+        {
+          "pair": 4,
+          "privateWorkingSetBytes": 193048576,
+          "privateCommitBytes": 319045632,
+          "processes": [
+            17,
+            16,
+            16
+          ]
+        }
+      ],
+      "privateWorkingSetBytes": {
+        "median": 195221504,
+        "min": 191561728,
+        "max": 202657792,
+        "MiB": [
+          "186.2",
+          "182.7",
+          "193.3"
+        ]
+      },
+      "privateCommitBytes": {
+        "median": 321370112,
+        "min": 319045632,
+        "max": 333840384,
+        "MiB": [
+          "306.5",
+          "304.3",
+          "318.4"
+        ]
+      }
+    }
+  },
+  "logical_size": {
+    "liteRust": {
+      "bytes": 133549229,
+      "fileCount": 13,
+      "version": "0.22.2-alpha.5",
+      "executableSHA256": "adc127e21dbf1c5c102697b76cdf3a83a6e95e3a52b3434a1d3adc394628ebe1"
+    },
+    "edge": {
+      "bytes": 1223320581,
+      "fileCount": 933,
+      "version": "159.0.4402.55",
+      "executableSHA256": "16a60fd58dc3af1437acd28130f0b14e5bdeffb270ab2bebf2be5b40cdf7ff43",
+      "excludedRootEntries": [
+        "PlatformExperiencesHelper",
+        "SetupMetrics"
+      ]
+    },
+    "webView2": {
+      "bytes": 1234391433,
+      "fileCount": 930,
+      "version": "158.0.4370.61",
+      "executableSHA256": "d59fa85f4b244c71d4349203e72a78a923162dd2d503df66bdab93412035f786",
+      "excludedRootEntries": [
+        "PlatformExperiencesHelper"
+      ]
+    },
+    "installer": {
+      "bytes": 334496219,
+      "SHA256": "902ed670d5052f24c6280ebda130d2b4849d10aa649006df5df6fac3b2a98cc7",
+      "scope": "compressed LiteRust download only; not comparable with installed app bytes"
+    }
+  },
+  "size_scope": "LiteRust: exact fresh installed 13-file NSIS application directory, inc. VPN payloads and uninstaller. Edge and WebView2: active version subtree + root file paths (except staged/old launchers), excludes other directories, other versions, updater directories and profiles; logical lengths per path, not disk allocation; WebView2 shared prerequisite, separate.",
+  "validation": "Actual CI complete measurement and identity gate passed; root independently matched 24 CSV/JSON rows and per-process sums, confirmed paired order and 3 samples per launch, and recalculated each size inventory file count/byte total."
+}

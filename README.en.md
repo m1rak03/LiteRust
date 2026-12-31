@@ -37,9 +37,25 @@ Ctrl+P still targets the active ordinary webpage. Office Center does not claim f
 
 Linked headings in Split View use explicit controls; automatic wheel synchronization, experimental source-based grouping and drawing over a page are not enabled in the stable release. [0.22.0 release notes and limitations](docs/releases/0.22.0.md).
 
+## RAM and installed size: Microsoft Edge comparison
+
+[Measured on 2026-12-30 UTC](https://github.com/m1rak03/LiteRust/actions/runs/52864248182) on the same isolated Windows Server 2025 x64 runner (build 26100, 4 logical CPUs, 16 GiB RAM). LiteRust is the 0.23 queue candidate, manifest version 0.22.2-alpha.5, commit `603e9bc` (not a published stable release); Edge 159.0.4402.55.
+
+| Metric (MiB) | LiteRust | Edge |
+| --- | ---: | ---: |
+| RAM, private resident working set | 159.9 (158.7–161.2) | 186.2 (182.7–193.3) |
+| Private commit (not resident RAM) | 240.5 (239.2–242.5) | 306.5 (304.3–318.4) |
+| Logical application file size | 127.4 | 1166.6 |
+
+Memory: one identical visible local HTML document, fresh ordinary profiles, VPN off. Four counterbalanced launch pairs; three samples per launch after six seconds of settling. Sum private memory across the full measured descendant process tree, take each launch's median, then the median and range of its four launches. Each browser retains its normal background services/GPU configuration. LiteRust's private resident working set was 14.1% lower in this scenario, not a prediction for other pages or computers.
+
+Size refers to logical file lengths, not allocated disk blocks: the actual fresh LiteRust installation includes VPN and its uninstaller (13 files); Edge's active version and application-root files total 933 files. Profiles, caches and separate update services are excluded. **Shared WebView2 158.0.4370.61: 1177.2 MiB separately**; LiteRust requires it, but other applications may already use this runtime. Do not interpret 127.4 MiB as a complete installation cost including the runtime. The compressed LiteRust installer was 319.0 MiB, a separate metric.
+
+[Exact byte counts, 24 samples and methodology](docs/benchmarks/edge-2026-12-30.json) · [Benchmark workflow and evidence](https://github.com/m1rak03/LiteRust/actions/runs/52864248182).
+
 ## Install or build
 
-LiteRust targets Windows 10 and 11 x64 with Microsoft Edge WebView2 Runtime. Download the installer and checksum from the same release. Use Windows Default Apps to associate HTTP and HTTPS with LiteRust. [Stable 0.22.0](https://github.com/m1rak03/LiteRust/releases/tag/v0.22.0) · [All releases](https://github.com/m1rak03/LiteRust/releases) · [Installation](docs/INSTALLATION.md)
+LiteRust targets Windows 10 and 11 x64 with Microsoft Edge WebView2 Runtime. Download the installer and checksum from the same release. Use Windows Default Apps to associate HTTP and HTTPS with LiteRust. [Stable 0.22.1](https://github.com/m1rak03/LiteRust/releases/tag/v0.22.1) · [All releases](https://github.com/m1rak03/LiteRust/releases) · [Installation](docs/INSTALLATION.md)
 
 Install Rust, Python 3.11+ and Visual Studio Build Tools with C++ tools and the Windows SDK. From the repository root run:
 
