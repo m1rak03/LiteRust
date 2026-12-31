@@ -1295,6 +1295,7 @@ pub fn split(private_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     if !private_mode {
         writeln!(log, "PASS: VPN route changes are refused before vault write or restart while another window downloads or prints")?;
         writeln!(log, "PASS: locked VPN vault preserves scope, selection and routing; retry persists only scope")?;
+        writeln!(log, "PASS: VPN hub diagnostics retain vault on invalid key and locked import; stale worker ignored; route changes blocked during probe")?;
     }
     Ok(())
 }
@@ -1330,6 +1331,7 @@ fn check_peer_vpn_restart(
     )
     .map_err(|_| "Create second window for VPN restart fixture")?;
     check_vpn_scope_persistence(&mut sender, owner)?;
+    check_vpn_hub_diagnostics(&mut sender, owner)?;
     sender.vpn_vault = std::rc::Rc::new(literust_browser::vpn::Vault {
         enabled: true,
         selected: 0,
@@ -1461,6 +1463,157 @@ fn check_vpn_scope_persistence(
             return Err("Scope retry did not persist only the new scope while VPN stayed off");
         }
     }
+    Ok(())
+}
+
+/// Dispatch synthetic worker completions through the production native handlers.
+/// No real key, external request, or route is created by this lifecycle fixture.
+fn check_vpn_hub_diagnostics(
+    sender: &mut super::Browser,
+    owner: &super::Browser,
+) -> Result<(), &'static str> {
+    use super::{dispatch_window_browser_event, next_vpn_worker_id, AppEvent, UiCommand};
+    use literust_browser::vpn;
+    use std::{fs, os::windows::fs::OpenOptionsExt, rc::Rc};
+
+    let path = super::profile_root().join("vpn.dpapi");
+    let bytes = fs::read(&path).map_err(|_| "Read hub fixture ciphertext")?;
+    let previous = sender.vpn_vault.clone();
+    let invalid = vpn::import_with_kind(
+        "vless://synthetic-invalid-uuid@example.test:443",
+        None,
+        vpn::ImportKind::Keys,
+    )
+    .expect_err("synthetic invalid key");
+    let worker_id = next_vpn_worker_id();
+    sender.vpn_importing = true;
+    sender.vpn_worker_id = Some(worker_id);
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::VpnImported {
+            worker_id: next_vpn_worker_id(),
+            result: Err("unexpected stale worker reply"),
+        },
+    );
+    if sender.vpn_worker_id != Some(worker_id)
+        || !sender.vpn_importing
+        || !sender.vpn_import_error.is_empty()
+    {
+        return Err("Stale import completion changed hub state");
+    }
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::VpnImported {
+            worker_id,
+            result: Err(invalid),
+        },
+    );
+    if sender.vpn_importing
+        || sender.vpn_worker_id.is_some()
+        || sender.vpn_import_error != invalid
+        || !Rc::ptr_eq(&sender.vpn_vault, &previous)
+        || fs::read(&path).ok().as_ref() != Some(&bytes)
+    {
+        return Err("Invalid import did not preserve vault and reason");
+    }
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .map_err(|_| "Lock hub fixture ciphertext")?;
+    let worker_id = next_vpn_worker_id();
+    sender.vpn_importing = true;
+    sender.vpn_worker_id = Some(worker_id);
+    sender.vpn_import_error = "";
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::VpnImported {
+            worker_id,
+            result: Ok(vpn::import_with_kind(
+                "http://127.0.0.1:18083",
+                None,
+                vpn::ImportKind::Keys,
+            )?),
+        },
+    );
+    drop(lock);
+    if sender.vpn_importing
+        || sender.vpn_worker_id.is_some()
+        || sender.vpn_import_error != "Не удалось сохранить VPN-ключи"
+        || !Rc::ptr_eq(&sender.vpn_vault, &previous)
+        || fs::read(&path).ok().as_ref() != Some(&bytes)
+    {
+        return Err("Failed encrypted import did not preserve previous vault");
+    }
+    sender.vpn_import_error = "";
+
+    // No real tunnel; exercise stale identity, route mutation guard and
+    // stopped-route result on the native dispatcher only.
+    let mut active = (*previous).clone();
+    active.enabled = true;
+    sender.vpn_vault = Rc::new(active);
+    sender.vpn_running = true;
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::Ui(UiCommand::VpnProbe {
+            active_server: usize::MAX,
+        }),
+    );
+    if sender.vpn_probing || sender.vpn_worker_id.is_some() {
+        return Err("Stale selected server launched a probe");
+    }
+    let worker_id = next_vpn_worker_id();
+    sender.vpn_worker_id = Some(worker_id);
+    sender.vpn_probing = true;
+    sender.vpn_probe = "Проверяем HTTPS через VPN…".into();
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::Ui(UiCommand::VpnApply {
+            enabled: false,
+            selected: 0,
+            system: false,
+        }),
+    );
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::VpnProbed {
+            worker_id: next_vpn_worker_id(),
+            result: Ok(1),
+        },
+    );
+    if !sender.vpn_probing
+        || sender.restart_requested
+        || !sender.vpn_vault.enabled
+        || sender.vpn_worker_id != Some(worker_id)
+        || sender.vpn_hot_request.is_some()
+    {
+        return Err("Pending probe allowed route change or stale reply");
+    }
+    sender.vpn_running = false;
+    dispatch_window_browser_event(
+        sender,
+        std::iter::once(owner),
+        AppEvent::VpnProbed {
+            worker_id,
+            result: Ok(42),
+        },
+    );
+    if sender.vpn_probe != "VPN остановился"
+        || sender.vpn_probing
+        || sender.vpn_worker_id.is_some()
+        || fs::read(&path).ok().as_ref() != Some(&bytes)
+    {
+        return Err("A stopped route cannot report successful HTTPS");
+    }
+    sender.vpn_probe.clear();
+    sender.vpn_vault = previous;
     Ok(())
 }
 

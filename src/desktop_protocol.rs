@@ -335,7 +335,9 @@ pub(super) enum UiCommand {
     ShowSecurity,
     ShowAppearance,
     ShowVpn,
-    VpnProbe,
+    VpnProbe {
+        active_server: usize,
+    },
     SetDock {
         position: layout::DockPosition,
     },
@@ -543,8 +545,14 @@ pub(super) enum AppEvent {
         tab: Option<u64>,
         allowed: bool,
     },
-    VpnImported(Result<Vec<vpn::Node>, &'static str>),
-    VpnProbed(Result<u128, &'static str>),
+    VpnImported {
+        worker_id: u64,
+        result: Result<Vec<vpn::Node>, &'static str>,
+    },
+    VpnProbed {
+        worker_id: u64,
+        result: Result<u128, &'static str>,
+    },
     ProfilesScanned {
         revision: u64,
         result: std::io::Result<(Catalog, ProfileDetails)>,

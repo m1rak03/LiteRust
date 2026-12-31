@@ -47,6 +47,84 @@ async function tunnelProbe(page){
   assert(await probe.isEnabled());
   assert.equal(await result.textContent(),'NEW_SYNTHETIC_RESULT');
 }
+async function probeOnlyAppliedRoute(page){
+  await show(page,{...active,vpn_nodes:['A','B'],vpn_selected:0,vpn_system_scope:false,vpn_probe:''});
+  const en=await page.locator('html').getAttribute('lang')==='en';
+  const probe=page.locator('#vpn-probe'),result=page.locator('#vpn-probe-result');
+  const scope=page.locator('#vpn-scope'),power=page.locator('#vpn-power');
+  assert.equal(await result.textContent(),en?'The connection has not been tested yet.':'Соединение ещё не проверялось.');
+  assert.match(await page.locator('#vpn-probe-help').textContent(),/www\.gstatic\.com/);
+  assert(await page.locator('#vpn-probe-help').isVisible());
+  await update(page,{vpn_probe:'A: synthetic confirmed result'});
+  await page.locator('#vpn-server-list [data-index="1"]').click();
+  assert(await probe.isDisabled(),'a highlighted inactive server cannot be tested through the old route');
+  assert.equal(await result.textContent(),en?'Connect to the selected server first.':'Сначала подключите выбранный сервер.');
+  const applyError=page.locator('#vpn-apply-error');
+  const switchFailure=en?'Previous route unchanged <b>test</b>':'Предыдущий маршрут не изменён <b>пример</b>';
+  await update(page,{loading:true,vpn_apply_error:switchFailure});
+  assert(await applyError.isVisible());
+  assert.equal(await applyError.textContent(),switchFailure);
+  assert.equal(await applyError.locator('*').count(),0);
+  assert(!((await result.textContent()).includes(switchFailure)),'a switch failure is not a verification result');
+  assert(await probe.isDisabled(),'unrelated updates cannot enable verification of a pending selection');
+  await update(page,{vpn_selected:1,vpn_probe:'',vpn_apply_error:''});
+  assert(await applyError.isHidden());
+  assert(await probe.isEnabled());
+  assert.equal(await page.evaluate(()=>sent.filter(c=>c.action==='vpn_probe').length),0,'opening and switching must not test automatically');
+  await update(page,{vpn_importing:true});
+  assert(await probe.isDisabled(),'do not start a probe while an import is pending');
+  assert(await scope.isDisabled(),'scope cannot change while importing');
+  await update(page,{vpn_importing:false});
+  await probe.click();
+  assert.deepEqual(await page.evaluate(()=>sent.filter(c=>c.action==='vpn_probe')),[{action:'vpn_probe',active_server:1}]);
+  await update(page,{vpn_probing:true,vpn_probe:'synthetic pending'});
+  assert(await probe.isDisabled());assert(await scope.isDisabled());assert(await power.isDisabled());
+  const opener=page.locator('#vpn-open-import');assert(await opener.isDisabled());
+  assert.equal(await opener.getAttribute('title'),en?'Wait for the VPN check to finish.':'Дождитесь окончания проверки VPN.');
+  await update(page,{vpn_probing:false,vpn_probe:'B: synthetic route result'});
+  assert(await scope.isEnabled());assert(await power.isEnabled());assert(await opener.isEnabled());
+  assert.equal(await result.textContent(),'B: synthetic route result');
+  await update(page,{loading:false});
+  assert.equal(await result.textContent(),'B: synthetic route result');
+}
+async function importFeedback(page){
+  await show(page,base);
+  const en=await page.locator('html').getAttribute('lang')==='en';
+  const field=page.locator('#vpn-key'),dialog=page.locator('#vpn-import-dialog');
+  const submit=page.locator('#vpn-import'),validation=page.locator('#vpn-key-error');
+  const failure=page.locator('#vpn-import-failure'),reason=page.locator('#vpn-import-error'),retry=page.locator('#vpn-retry-import');
+  assert(await failure.isHidden());
+  await page.locator('#vpn-open-import').click();
+  await submit.click();
+  assert(await validation.isVisible());
+  assert.equal(await validation.textContent(),en?'Paste a key or an HTTPS subscription URL.':'Вставьте ключ или HTTPS-ссылку на подписку.');
+  assert.equal(await field.getAttribute('aria-invalid'),'true');
+  await field.evaluate(el=>{el.value='x'.repeat(1048577);el.dispatchEvent(new Event('input'));});
+  await submit.click();
+  assert.equal(await validation.textContent(),en?'The list exceeds 1 MiB. Paste fewer keys.':'Список больше 1 МиБ. Вставьте меньше ключей.');
+  assert.equal(await field.inputValue(),'');
+  assert.equal(await page.evaluate(()=>sent.filter(c=>c.action==='vpn_import').length),0,'local errors must not send a key');
+  await field.fill(fakeDraft);
+  assert(await validation.isHidden());assert.equal(await field.getAttribute('aria-invalid'),null);
+  await submit.click();
+  assert(await dialog.isHidden());assert.equal(await field.inputValue(),'');
+  const message=en?'Unsupported format: <b>sample</b>':'Формат не поддерживается: <b>пример</b>';
+  await update(page,{vpn_importing:false,vpn_import_error:message});
+  assert(await failure.isVisible());assert.equal(await reason.textContent(),message);
+  assert.equal(await reason.locator('*').count(),0,'the error must render as plain text only');
+  await update(page,{loading:true});
+  await page.evaluate(()=>{window.openPanel(null);window.openPanel('vpn');});
+  assert(await failure.isVisible());assert.equal(await reason.textContent(),message);
+  assert(!(await page.locator('#vpn').textContent()).includes(fakeDraft));
+  await retry.click();assert(await dialog.isVisible());assert.equal(await field.inputValue(),'');
+  await field.fill(fakeDraft);await submit.click();assert.equal(await field.inputValue(),'');
+  await update(page,{vpn_importing:true,vpn_import_error:''});
+  assert(await failure.isHidden());assert.equal(await reason.textContent(),'');
+  await update(page,{vpn_importing:false,vpn_import_error:''});
+  assert(await failure.isHidden());assert(await page.locator('#vpn-open-import').isEnabled());
+  await update(page,{private_mode:true,vpn_import_error:message});
+  assert(await failure.isHidden());assert.equal(await reason.textContent(),'','private UI must not expose a normal-window import failure');
+}
 async function secretDraftInvalidation(page,blocked){
   await show(page,base);
   const open=page.locator('#vpn-open-import'),dialog=page.locator('#vpn-import-dialog'),field=page.locator('#vpn-key');
@@ -62,7 +140,7 @@ async function secretDraftInvalidation(page,blocked){
   assert.deepEqual(actual,{openDisabled:true,hidden:true,empty:true,released:true,safeFocus:true},
     'an invalid import draft must be cleared and closed immediately, without trapping focus');
   assert.equal(await page.evaluate(()=>sent.filter(c=>c.action==='vpn_import').length),0);
-  await update(page,{vpn_enabled:false,vpn_running:false,vpn_importing:false,private_mode:false});
+  await update(page,{vpn_enabled:false,vpn_running:false,vpn_importing:false,vpn_probing:false,private_mode:false});
   assert(await open.isEnabled());
   await open.click();
   assert.equal(await field.inputValue(),'','reopening must not restore the retired secret');
@@ -128,8 +206,9 @@ async function main(){
       const html=process.env.LITERUST_CONTROLS_FIXTURE_EXE
         ?execFileSync(process.env.LITERUST_CONTROLS_FIXTURE_EXE,[language],{encoding:'utf8'}):fixture('security_controls',language);
       for(const [name,run] of Object.entries({
-        tunnelIndicator,tunnelProbe,hotSwitch,savedScope,
+        tunnelIndicator,tunnelProbe,probeOnlyAppliedRoute,importFeedback,hotSwitch,savedScope,
         peerImport:page=>secretDraftInvalidation(page,{vpn_importing:true}),
+        peerProbe:page=>secretDraftInvalidation(page,{vpn_probing:true}),
         peerEnable:page=>secretDraftInvalidation(page,{vpn_enabled:true,vpn_running:true,vpn_system_scope:true}),
         privateContext:page=>secretDraftInvalidation(page,{private_mode:true}),
         availableDraft

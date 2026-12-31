@@ -60,7 +60,7 @@ fn uuid(s: &str) -> Result<String> {
             }
         })
     {
-        return Err("Некорректный UUID сервера");
+        return Err("Некорректный UUID в ключе. Скопируйте полный ключ из приложения провайдера.");
     }
     Ok(s.to_owned())
 }
@@ -135,11 +135,49 @@ fn strip_ascii_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     head.eq_ignore_ascii_case(prefix).then_some(tail)
 }
 
+// Report only app-owned text. Parser and HTTP errors can contain the entire key or URL.
+const UNSUPPORTED_KEY: &str =
+    "Протокол ключа не поддерживается. Нужен ключ VLESS, VMess, Trojan, Shadowsocks, SOCKS5 или HTTP(S).";
+const INVALID_PORT: &str = "Некорректный порт сервера. Допустимы числа от 1 до 65535.";
+const INVALID_HOST: &str = "Некорректный адрес сервера. Проверьте имя или IP-адрес в ключе.";
+const MISSING_HOST: &str = "В ключе нет адреса сервера. Скопируйте ключ целиком.";
+const PROXY_PATH: &str = "Адрес HTTP(S)-прокси не должен содержать путь или параметры. Для ссылки на подписку выберите «HTTPS-подписка».";
+
+fn supported_key_scheme(scheme: &str) -> bool {
+    [
+        "vless", "vmess", "trojan", "ss", "socks", "socks5", "http", "https",
+    ]
+    .iter()
+    .any(|known| scheme.eq_ignore_ascii_case(known))
+}
+
+fn link_parse_error(error: url::ParseError) -> &'static str {
+    use url::ParseError::*;
+    match error {
+        EmptyHost => MISSING_HOST,
+        InvalidPort => INVALID_PORT,
+        InvalidIpv4Address | InvalidIpv6Address | InvalidDomainCharacter | IdnaError => {
+            INVALID_HOST
+        }
+        _ => "Некорректная ссылка сервера. Скопируйте полный ключ с названием протокола.",
+    }
+}
+
 pub fn parse_link(input: &str) -> Result<Node> {
     if input.len() > 16384 {
         return Err("Ключ слишком длинный");
     }
     let input = input.trim();
+    // An unsupported scheme is the cause even if its authority has no usable port.
+    if input.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+            && !supported_key_scheme(scheme)
+    }) {
+        return Err(UNSUPPORTED_KEY);
+    }
     if let Some(encoded) = strip_ascii_prefix(input, "vmess://") {
         let v: Value =
             serde_json::from_str(&decode(encoded)?).map_err(|_| "Некорректный VMess JSON")?;
@@ -152,7 +190,7 @@ pub fn parse_link(input: &str) -> Result<Node> {
             .as_u64()
             .or_else(|| text("port").parse().ok())
             .filter(|n| *n > 0 && *n <= 65535)
-            .ok_or("Некорректный порт")?;
+            .ok_or(INVALID_PORT)?;
         let mut transport = Url::parse("vmess://placeholder:443").unwrap();
         // VMess JSON stores a host, not a URL authority. Passing a bare IPv6
         // literal to set_host() can truncate it at its first colon.
@@ -253,12 +291,20 @@ pub fn parse_link(input: &str) -> Result<Node> {
     } else {
         input
     };
-    let u = Url::parse(input).map_err(|_| "Некорректная ссылка сервера")?;
-    let host = dial_host(&u).ok_or("Не задан адрес сервера")?;
-    let port = u
-        .port_or_known_default()
-        .filter(|n| *n > 0)
-        .ok_or("Не задан порт сервера")?;
+    let u = Url::parse(input).map_err(link_parse_error)?;
+    if !supported_key_scheme(u.scheme()) {
+        return Err(UNSUPPORTED_KEY);
+    }
+    if matches!(u.scheme(), "http" | "https") && (u.path() != "/" || u.query().is_some()) {
+        // The outbound stores an origin only: never silently discard a subscription path/token.
+        return Err(PROXY_PATH);
+    }
+    let host = dial_host(&u).ok_or(MISSING_HOST)?;
+    let port = match u.port_or_known_default() {
+        Some(0) => return Err(INVALID_PORT),
+        None => return Err("В ключе нет порта сервера. Скопируйте адрес вместе с портом."),
+        Some(port) => port,
+    };
     let name = label(
         &u.fragment()
             .map(unescape)
@@ -266,27 +312,78 @@ pub fn parse_link(input: &str) -> Result<Node> {
             .unwrap_or_else(|| format!("{} · {}", u.scheme(), host)),
     );
     let mut outbound = json!({"tag":"vpn"});
-    match u.scheme(){
-        "vless"=>{outbound["protocol"]=json!("vless");let q:std::collections::HashMap<_,_>=u.query_pairs().into_owned().collect();
-            if q.get("encryption").is_some_and(|s|s!="none"){return Err("Этот режим VLESS encryption не поддерживается");}
-            let flow=q.get("flow").cloned().unwrap_or_default();if !matches!(flow.as_str(),""|"xtls-rprx-vision"){return Err("Неизвестный VLESS flow");}
-            outbound["settings"]=json!({"vnext":[{"address":host,"port":port,"users":[{"id":uuid(u.username())?,"encryption":"none","flow":flow}]}]});outbound["streamSettings"]=stream(&u)?;
-        },
-        "trojan"=>{outbound["protocol"]=json!("trojan");let password=unescape(u.username())?;if password.is_empty(){return Err("Пустой пароль Trojan");}outbound["settings"]=json!({"servers":[{"address":host,"port":port,"password":password}]});outbound["streamSettings"]=stream(&u)?;},
-        "ss"=>{if u.query_pairs().any(|(k,_)|k=="plugin"){return Err("Shadowsocks plugins не поддерживаются");}
-            let credentials=if let Some(pass)=u.password(){format!("{}:{}",unescape(u.username())?,unescape(pass)?)}else{decode(&unescape(u.username())?)?};
-            let (method,password)=credentials.split_once(':').ok_or("Неверный ключ Shadowsocks")?;
-            if !matches!(method,"aes-128-gcm"|"aes-256-gcm"|"chacha20-ietf-poly1305"|"2022-blake3-aes-128-gcm"|"2022-blake3-aes-256-gcm"|"2022-blake3-chacha20-poly1305"){return Err("Неподдерживаемый шифр Shadowsocks");}
-            if password.is_empty(){return Err("Пустой пароль Shadowsocks");}
-            outbound["protocol"]=json!("shadowsocks");outbound["settings"]=json!({"servers":[{"address":host,"port":port,"method":method,"password":password}]});
-        },
-        "socks"|"socks5"|"http"|"https"=>{if u.username().is_empty() && u.password().is_some(){return Err("Для пароля прокси укажите логин");}
-            outbound["protocol"]=json!(if u.scheme().starts_with("http"){"http"}else{"socks"});let mut server=json!({"address":host,"port":port});
-            if !u.username().is_empty(){server["users"]=json!([{"user":unescape(u.username())?,"pass":unescape(u.password().unwrap_or(""))?}]);}
-            outbound["settings"]=json!({"servers":[server]});
-            if u.scheme()=="https"{outbound["streamSettings"]=json!({"security":"tls","tlsSettings":{"serverName":host,"allowInsecure":false}});}
-        },
-        _=>return Err("Формат не поддерживается. Доступны VLESS, VMess, Trojan, Shadowsocks, SOCKS5 и HTTP(S). Happ-зашифрованные ссылки, Hysteria2, TUIC и WireGuard пока не поддерживаются"),
+    match u.scheme() {
+        "vless" => {
+            outbound["protocol"] = json!("vless");
+            let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
+            if q.get("encryption").is_some_and(|s| s != "none") {
+                return Err("Этот режим VLESS encryption не поддерживается");
+            }
+            let flow = q.get("flow").cloned().unwrap_or_default();
+            if !matches!(flow.as_str(), "" | "xtls-rprx-vision") {
+                return Err("Неизвестный VLESS flow");
+            }
+            outbound["settings"] = json!({"vnext":[{"address":host,"port":port,"users":[{"id":uuid(u.username())?,"encryption":"none","flow":flow}]}]});
+            outbound["streamSettings"] = stream(&u)?;
+        }
+        "trojan" => {
+            outbound["protocol"] = json!("trojan");
+            let password = unescape(u.username())?;
+            if password.is_empty() {
+                return Err("Пустой пароль Trojan");
+            }
+            outbound["settings"] =
+                json!({"servers":[{"address":host,"port":port,"password":password}]});
+            outbound["streamSettings"] = stream(&u)?;
+        }
+        "ss" => {
+            if u.query_pairs().any(|(k, _)| k == "plugin") {
+                return Err("Shadowsocks plugins не поддерживаются");
+            }
+            let credentials = if let Some(pass) = u.password() {
+                format!("{}:{}", unescape(u.username())?, unescape(pass)?)
+            } else {
+                decode(&unescape(u.username())?)?
+            };
+            let (method, password) = credentials
+                .split_once(':')
+                .ok_or("Неверный ключ Shadowsocks")?;
+            if !matches!(
+                method,
+                "aes-128-gcm"
+                    | "aes-256-gcm"
+                    | "chacha20-ietf-poly1305"
+                    | "2022-blake3-aes-128-gcm"
+                    | "2022-blake3-aes-256-gcm"
+                    | "2022-blake3-chacha20-poly1305"
+            ) {
+                return Err("Неподдерживаемый шифр Shadowsocks");
+            }
+            if password.is_empty() {
+                return Err("Пустой пароль Shadowsocks");
+            }
+            outbound["protocol"] = json!("shadowsocks");
+            outbound["settings"] = json!({"servers":[{"address":host,"port":port,"method":method,"password":password}]});
+        }
+        "socks" | "socks5" | "http" | "https" => {
+            if u.username().is_empty() && u.password().is_some() {
+                return Err("Для пароля прокси укажите логин");
+            }
+            outbound["protocol"] = json!(if u.scheme().starts_with("http") {
+                "http"
+            } else {
+                "socks"
+            });
+            let mut server = json!({"address":host,"port":port});
+            if !u.username().is_empty() {
+                server["users"] = json!([{"user":unescape(u.username())?,"pass":unescape(u.password().unwrap_or(""))?}]);
+            }
+            outbound["settings"] = json!({"servers":[server]});
+            if u.scheme() == "https" {
+                outbound["streamSettings"] = json!({"security":"tls","tlsSettings":{"serverName":host,"allowInsecure":false}});
+            }
+        }
+        _ => return Err(UNSUPPORTED_KEY),
     }
     Ok(Node { name, outbound })
 }
@@ -310,7 +407,9 @@ fn parse_list_body(text: &str) -> Result<Vec<Node>> {
 fn parse_list_body_checked(text: &str, recovery: bool) -> Result<Vec<Node>> {
     let decoded;
     let text = if !text.contains("://") {
-        decoded = decode(text)?;
+        decoded = decode(text).map_err(|_| {
+            "Не распознан список ключей. Вставьте полный ключ со схемой или список в Base64."
+        })?;
         document_text(&decoded)?
     } else {
         text
@@ -320,8 +419,11 @@ fn parse_list_body_checked(text: &str, recovery: bool) -> Result<Vec<Node>> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
         .collect();
-    if lines.is_empty() || lines.len() > MAX_NODES {
-        return Err("Нужно от 1 до 64 серверов");
+    if lines.is_empty() {
+        return Err("Список ключей пуст. Вставьте хотя бы один ключ.");
+    }
+    if lines.len() > MAX_NODES {
+        return Err("В списке больше 64 серверов. Импортируйте до 64 серверов за раз.");
     }
     lines
         .into_iter()
@@ -394,6 +496,26 @@ fn subscription_redirect(base: &Url, location: &str) -> Result<Url> {
     Ok(url)
 }
 
+fn subscription_request_error(error: ureq::Error) -> &'static str {
+    // The HTTP response is from the subscription service, not authentication to a VPN node.
+    match error {
+        ureq::Error::Status(401 | 403, _) => {
+            "Сервис подписки отказал в доступе. Проверьте ссылку и статус подписки у провайдера."
+        }
+        ureq::Error::Status(404 | 410, _) => {
+            "Подписка по этой ссылке не найдена. Запросите актуальную ссылку у провайдера."
+        }
+        ureq::Error::Status(429, _) => {
+            "Сервис подписки ограничил частоту запросов. Повторите попытку позже."
+        }
+        ureq::Error::Status(500..=599, _) => "Ошибка сервиса подписки. Повторите попытку позже.",
+        ureq::Error::Status(_, _) => "Сервис подписки вернул ошибку HTTP.",
+        ureq::Error::Transport(_) => {
+            "Не удалось загрузить подписку по HTTPS. Проверьте соединение и повторите попытку."
+        }
+    }
+}
+
 pub fn import(text: &str, proxy: Option<u16>) -> Result<Vec<Node>> {
     import_with_kind(text, proxy, ImportKind::Auto)
 }
@@ -432,7 +554,7 @@ pub fn import_with_kind(text: &str, proxy: Option<u16>, kind: ImportKind) -> Res
             let response = agent
                 .get(url.as_str())
                 .call()
-                .map_err(|_| "Не удалось загрузить подписку по HTTPS")?;
+                .map_err(subscription_request_error)?;
             if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
                 url = subscription_redirect(
                     &url,
@@ -516,23 +638,7 @@ pub fn description(node: &Node) -> String {
 }
 /// Explicit user-triggered connectivity/HTTP RTT probe, not ICMP or server load.
 pub fn probe(port: u16) -> Result<u128> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(12))
-        .redirects(0)
-        .proxy(
-            ureq::Proxy::new(format!("http://127.0.0.1:{port}"))
-                .map_err(|_| "Не удалось проверить прокси")?,
-        )
-        .build();
-    let started = std::time::Instant::now();
-    let response = agent
-        .get("https://www.gstatic.com/generate_204")
-        .call()
-        .map_err(|_| "Тест HTTPS не прошёл. Проверьте ключ и доступность сервера.")?;
-    if response.status() != 204 {
-        return Err("Сервер проверки вернул неожиданный ответ");
-    }
-    Ok(started.elapsed().as_millis())
+    crate::vpn_probe::check(port)
 }
 
 #[cfg(test)]
@@ -754,6 +860,101 @@ mod tests {
             let outbound = &config(&nodes[0], 18080)["outbounds"][0];
             assert_eq!(outbound["streamSettings"]["security"], expected);
             assert_eq!(outbound["settings"]["vnext"][0]["address"], "127.0.0.1");
+        }
+    }
+
+    #[test]
+    fn import_diagnostics_distinguish_scheme_endpoint_port_and_credentials_without_echo() {
+        let cases = [
+            // Unknown schemes must not be misreported as missing/invalid ports.
+            ("happ://crypt/secret-token", UNSUPPORTED_KEY),
+            (
+                "HyStErIa2://secret-user@private.invalid:bad",
+                UNSUPPORTED_KEY,
+            ),
+            ("file:///secret-token", UNSUPPORTED_KEY),
+            ("http://secret-user@:443", MISSING_HOST),
+            ("socks5://[bad-secret-token]:1080", INVALID_HOST),
+            ("trojan://secret-user@private.invalid:65536", INVALID_PORT),
+            ("socks5://private.invalid:0", INVALID_PORT),
+            (
+                "socks5://private.invalid",
+                "В ключе нет порта сервера. Скопируйте адрес вместе с портом.",
+            ),
+            ("trojan://private.invalid:443", "Пустой пароль Trojan"),
+            (
+                "vless://secret-token@private.invalid:443",
+                "Некорректный UUID в ключе. Скопируйте полный ключ из приложения провайдера.",
+            ),
+            (
+                "secret-token !",
+                "Не распознан список ключей. Вставьте полный ключ со схемой или список в Base64.",
+            ),
+        ];
+        for (i, (key, expected)) in cases.iter().enumerate() {
+            let actual = import_with_kind(key, None, ImportKind::Keys).unwrap_err();
+            assert_eq!(actual, *expected, "diagnostic case {i}");
+            assert!(!["secret-token", "secret-user", "private.invalid"]
+                .iter()
+                .any(|s| actual.contains(s)));
+        }
+        // The whole list fails; no valid prefix escapes for storage.
+        let partial = "socks5://127.0.0.1:1080\nhapp://crypt/secret-token";
+        assert_eq!(
+            import_with_kind(partial, None, ImportKind::Keys).unwrap_err(),
+            UNSUPPORTED_KEY
+        );
+    }
+
+    #[test]
+    fn key_mode_never_silently_discards_subscription_paths_or_query_tokens() {
+        for (key, kind) in [
+            (
+                "https://private.invalid/list/secret-token",
+                ImportKind::Keys,
+            ),
+            (
+                "https://private.invalid:8443/?secret-token",
+                ImportKind::Keys,
+            ),
+            ("http://private.invalid/secret-token", ImportKind::Auto),
+        ] {
+            assert_eq!(import_with_kind(key, None, kind).unwrap_err(), PROXY_PATH);
+        }
+        // No network I/O: verify the user-selected subscription path remains intact.
+        let sub = "https://private.invalid/list?token=synthetic";
+        assert_eq!(
+            subscription_url(sub, ImportKind::Subscription)
+                .unwrap()
+                .as_str(),
+            sub
+        );
+        assert_eq!(
+            subscription_url(sub, ImportKind::Auto).unwrap().as_str(),
+            sub
+        );
+        let proxy = "https://user:synthetic@127.0.0.1:8443/#Proxy";
+        assert_eq!(
+            import_with_kind(proxy, None, ImportKind::Keys).unwrap()[0].name,
+            "Proxy"
+        );
+    }
+
+    #[test]
+    fn subscription_http_errors_explain_the_service_response_not_the_vpn_credentials() {
+        for (status, expected) in [
+            (401, "Сервис подписки отказал в доступе. Проверьте ссылку и статус подписки у провайдера."),
+            (403, "Сервис подписки отказал в доступе. Проверьте ссылку и статус подписки у провайдера."),
+            (404, "Подписка по этой ссылке не найдена. Запросите актуальную ссылку у провайдера."),
+            (410, "Подписка по этой ссылке не найдена. Запросите актуальную ссылку у провайдера."),
+            (429, "Сервис подписки ограничил частоту запросов. Повторите попытку позже."),
+            (503, "Ошибка сервиса подписки. Повторите попытку позже."),
+            (400, "Сервис подписки вернул ошибку HTTP."),
+        ] {
+            let response = ureq::Response::new(status, "secret-reason", "secret-body").unwrap();
+            let result = subscription_request_error(ureq::Error::Status(status, response));
+            assert_eq!(result, expected);
+            assert!(!result.contains("secret-"));
         }
     }
 

@@ -18,6 +18,7 @@ pub mod vpn;
 mod vpn_file;
 #[cfg(windows)]
 pub mod vpn_platform;
+mod vpn_probe;
 
 pub mod icons;
 

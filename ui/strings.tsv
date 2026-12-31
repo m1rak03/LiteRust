@@ -1036,3 +1036,77 @@ VPN-сервер изменён без перезапуска. Доступно�
 Снимки задач	Task checkpoints
 Сгруппировать вкладки с одной страницы…	Group tabs from the same page…
 Вкладки в новой группе	Tabs in the new group
+Выберите сервер VPN	Select a VPN server
+Неверный Base64 в ключе	The key contains invalid Base64
+Неверная кодировка ключа	The key contains invalid text encoding
+Некорректный UUID в ключе. Скопируйте полный ключ из приложения провайдера.	The key contains an invalid UUID. Copy the full key from your provider's app.
+Ключ отключает проверку TLS. Используйте ключ с корректным сертификатом	The key disables TLS verification. Use a key with a valid certificate
+TCP HTTP-header в этом формате не поддерживается	TCP HTTP headers are not supported in this format
+Неподдерживаемый транспорт: доступны TCP, WS, gRPC и XHTTP	Unsupported transport. Use TCP, WebSocket, gRPC or XHTTP
+В Reality-ключе отсутствует pbk	The Reality key is missing the pbk field
+Неизвестный режим защиты транспорта	Unrecognized transport security mode
+Протокол ключа не поддерживается. Нужен ключ VLESS, VMess, Trojan, Shadowsocks, SOCKS5 или HTTP(S).	Unsupported key protocol. Use a VLESS, VMess, Trojan, Shadowsocks, SOCKS5 or HTTP(S) key.
+Некорректный порт сервера. Допустимы числа от 1 до 65535.	Invalid server port. Use a number between 1 and 65535.
+Некорректный адрес сервера. Проверьте имя или IP-адрес в ключе.	Invalid server address. Check the hostname or IP address in the key.
+В ключе нет адреса сервера. Скопируйте ключ целиком.	The key has no server address. Copy the entire key.
+Адрес HTTP(S)-прокси не должен содержать путь или параметры. Для ссылки на подписку выберите «HTTPS-подписка».	An HTTP(S) proxy address cannot include a path or query. For a subscription link, select “HTTPS subscription”.
+Некорректная ссылка сервера. Скопируйте полный ключ с названием протокола.	Invalid server link. Copy the full key, including its protocol.
+Ключ слишком длинный	The key is too long
+Некорректный VMess JSON	The VMess key contains invalid JSON
+Не задан сервер VMess	The VMess key has no server address
+Некорректный адрес VMess	The VMess server address is invalid
+Неизвестный режим TLS в VMess	Unrecognized VMess TLS mode
+Устаревший VMess alterId не поддерживается; нужен AEAD-ключ	Legacy VMess alterId is not supported; use an AEAD key
+Неверный ключ Shadowsocks	Invalid Shadowsocks key
+В ключе нет порта сервера. Скопируйте адрес вместе с портом.	The key has no server port. Copy the address along with the port.
+Этот режим VLESS encryption не поддерживается	This VLESS encryption mode is not supported
+Неизвестный VLESS flow	Unrecognized VLESS flow
+Пустой пароль Trojan	The Trojan key is missing its password
+Shadowsocks plugins не поддерживаются	Shadowsocks plugins are not supported
+Неподдерживаемый шифр Shadowsocks	Unsupported Shadowsocks cipher
+Пустой пароль Shadowsocks	The Shadowsocks key is missing its password
+Подписка превышает 1 MiB	The subscription exceeds 1 MiB
+Не распознан список ключей. Вставьте полный ключ со схемой или список в Base64.	Unrecognized key list. Paste a full key including its protocol, or a Base64-encoded list.
+Список ключей пуст. Вставьте хотя бы один ключ.	The key list is empty. Paste at least one key.
+В списке больше 64 серверов. Импортируйте до 64 серверов за раз.	The list contains more than 64 servers. Import up to 64 servers at a time.
+Некорректное перенаправление	Invalid redirect
+Подписка перенаправляет на небезопасный адрес	The subscription redirects to an unsafe address
+Сервис подписки отказал в доступе. Проверьте ссылку и статус подписки у провайдера.	The subscription service denied access. Check the link and your subscription status with the provider.
+Подписка по этой ссылке не найдена. Запросите актуальную ссылку у провайдера.	No subscription was found at this link. Ask the provider for a current link.
+Сервис подписки ограничил частоту запросов. Повторите попытку позже.	The subscription service is rate limiting requests. Try again later.
+Ошибка сервиса подписки. Повторите попытку позже.	The subscription service returned a server error. Try again later.
+Сервис подписки вернул ошибку HTTP.	The subscription service returned an HTTP error.
+Не удалось загрузить подписку по HTTPS. Проверьте соединение и повторите попытку.	Could not download the subscription over HTTPS. Check your connection and try again.
+Ошибка локального прокси	Local proxy error
+Некорректное перенаправление подписки	Invalid subscription redirect
+Не удалось прочитать подписку	Could not read the subscription
+Слишком много перенаправлений подписки	Too many subscription redirects
+Импорт не выполнен	Import failed
+Повторить импорт	Retry import
+По нажатию LiteRust отправит HTTPS-запрос на www.gstatic.com через VPN браузера. Это не проверка других приложений или сайтов.	When you click, LiteRust sends an HTTPS request to www.gstatic.com through the browser VPN. This does not test other apps or sites.
+Подключите сервер, чтобы проверить соединение.	Connect to a server to test the connection.
+Сначала подключите выбранный сервер.	Connect to the selected server first.
+Соединение ещё не проверялось.	The connection has not been tested yet.
+Движок работает. Доступ к сети можно проверить ниже.	The engine is running. Test network access below.
+Импорт добавит сервер, но не проверит соединение. Ключи защищены учётной записью Windows. После отправки поле очищается.	Importing adds a server but does not test the connection. Your Windows account protects the keys. The input is cleared after submission.
+Список больше 1 МиБ. Вставьте меньше ключей.	The list exceeds 1 MiB. Paste fewer keys.
+Вставьте ключ или HTTPS-ссылку на подписку.	Paste a key or an HTTPS subscription URL.
+Активный сервер изменился. Обновите выбор и повторите проверку.	The active server changed. Update your selection and repeat the check.
+Дождитесь окончания текущей операции VPN.	Wait for the current VPN operation to finish.
+Проверяем HTTPS через VPN…	Checking HTTPS through the VPN…
+HTTPS через VPN подтверждён:	HTTPS through the VPN verified:
+ мс	 ms
+VPN остановился	VPN stopped
+Импорт отменён при закрытии окна. Ключи не изменены.	Import canceled when the window closed. Keys were not changed.
+Проверка отменена при закрытии окна.	The check was canceled when the window closed.
+Не найден xray.exe. Установите полный комплект LiteRust. Маршрут не изменён.	xray.exe was not found. Install the full LiteRust package. The route is unchanged.
+Не удалось запустить xray.exe. Маршрут не изменён.	Could not start xray.exe. The route is unchanged.
+Движок не принял конфигурацию или завершился. Проверьте параметры ключа. Маршрут не изменён.	The engine rejected the configuration or stopped. Check the key parameters. The route is unchanged.
+VPN не открыл локальный порт за 5 секунд. Маршрут не изменён.	The VPN did not open the local port within five seconds. The route is unchanged.
+Не удалось сохранить защищённые настройки VPN. Маршрут не изменён.	Could not save protected VPN settings. The route is unchanged.
+Локальный прокси VPN недоступен. Переподключите VPN и повторите проверку.	The local VPN proxy is unavailable. Reconnect the VPN and try the check again.
+Прокси не открыл соединение с сайтом проверки. Повторите попытку или выберите другой VPN-сервер.	The proxy could not open a connection to the check site. Try again or select another VPN server.
+Истекло время проверки. Попробуйте ещё раз или выберите другой VPN-сервер.	The check timed out. Try again or select another VPN server.
+Не удалось подтвердить защищённое соединение с сайтом проверки. Проверьте дату и время устройства.	A secure connection to the check site could not be verified. Check the device date and time.
+Сайт проверки ответил, но не вернул HTTP 204. Соединение не подтверждено.	The check site responded but did not return HTTP 204. Connectivity is not confirmed.
+HTTPS-проверка не завершилась. Проверьте доступность VPN-сервера и повторите попытку.	The HTTPS check did not complete. Check VPN server availability and try again.

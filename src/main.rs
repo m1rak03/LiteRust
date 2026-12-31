@@ -312,8 +312,12 @@ struct Browser {
     vpn_port: Option<u16>,
     vpn_running: bool,
     vpn_importing: bool,
+    vpn_import_error: &'static str,
+    vpn_apply_error: &'static str,
     vpn_probe: String,
     vpn_probing: bool,
+    // Only the window that launched a worker may accept its completion.
+    vpn_worker_id: Option<u64>,
     restart_requested: bool,
     #[cfg(windows)]
     vpn_hot_request: Option<vpn::Vault>,
@@ -417,8 +421,11 @@ impl Browser {
             vpn_port: None,
             vpn_running: false,
             vpn_importing: false,
+            vpn_import_error: "",
+            vpn_apply_error: "",
             vpn_probe: String::new(),
             vpn_probing: false,
+            vpn_worker_id: None,
             restart_requested: false,
             #[cfg(windows)]
             vpn_hot_request: None,
@@ -490,6 +497,13 @@ struct WindowOptions {
     vpn_port: Option<u16>,
     vpn_running: bool,
     system_vpn_active: bool,
+}
+
+// A stale completion cannot be accepted by a later worker, even if the OS
+// reuses a closed window's native ID.
+fn next_vpn_worker_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn permitted_page_navigation(url: &str) -> bool {
