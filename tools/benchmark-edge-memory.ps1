@@ -193,6 +193,34 @@ function Read-Sample([Diagnostics.Process]$App, [string]$Engine) {
     if ($seen.Count -ne $before.Count) { throw "Counter coverage $($seen.Count)/$($before.Count); refusing partial result." }
     return [ordered]@{privateWorkingSetBytes=$resident; privateCommitBytes=$committed; processCount=$seen.Count; processes=$details}
 }
+function Read-CompleteSample([Diagnostics.Process]$App, [string]$Engine, [bool]$IsEdgeRun, [IntPtr]$Hwnd, [string]$Base, [string]$Token) {
+    # A short-lived GPU/utility process can start or leave between the two
+    # inventories. Discard that entire observation; never sum a partial tree.
+    # The same bounded reacquisition policy applies to both browsers.
+    for ($attempt=1; $attempt -le 4; $attempt++) {
+        if (!(Test-Window $App $IsEdgeRun $Hwnd) -or !(Test-Visible (Read-Probe $Base $Token))) {
+            throw 'Foreground or page readiness lost before sample.'
+        }
+        try {
+            $measurement=Read-Sample $App $Engine
+        } catch {
+            if ($_.Exception.Message -cne 'Process inventory changed inside a sample.') { throw }
+            if (!(Test-Window $App $IsEdgeRun $Hwnd) -or !(Test-Visible (Read-Probe $Base $Token))) {
+                throw 'Foreground or page readiness lost during rejected sample.'
+            }
+            Write-Host "Rejected census: transient process-tree change (attempt $attempt/4); no data recorded."
+            if ($attempt -eq 4) { throw }
+            Start-Sleep -Milliseconds 500
+            continue
+        }
+        if (!(Test-Window $App $IsEdgeRun $Hwnd) -or !(Test-Visible (Read-Probe $Base $Token))) {
+            throw 'Foreground or page readiness lost after sample.'
+        }
+        $measurement['rejectedCensusAttempts']=$attempt-1
+        return $measurement
+    }
+    throw 'No complete memory sample.'
+}
 function Close-Owned([Diagnostics.Process]$App) {
     if ($null -ne $App) {
         try { if (!$App.HasExited) { $App.Kill($true); if (!$App.WaitForExit(12000)) { throw 'Isolated process did not exit.' } } }
@@ -251,10 +279,8 @@ foreach ($pair in 1..4) {
             $fixtureSha=$probe.sha256
             Start-Sleep -Seconds 6
             foreach ($sample in 1..3) {
-                if (!(Test-Window $app $isEdgeRun $hwnd) -or !(Test-Visible (Read-Probe $base $token))) { throw 'Foreground or page readiness lost before sample.' }
-                $measurement=Read-Sample $app $(if ($isEdgeRun) {'msedge.exe'} else {'msedgewebview2.exe'})
-                if (!(Test-Window $app $isEdgeRun $hwnd) -or !(Test-Visible (Read-Probe $base $token))) { throw 'Foreground or page readiness lost after sample.' }
-                $row=[pscustomobject][ordered]@{browser=$role;pair=$pair;position=[Array]::IndexOf($order,$role)+1;sample=$sample;rootPid=$app.Id;processCount=$measurement.processCount;privateWorkingSetBytes=$measurement.privateWorkingSetBytes;privateCommitBytes=$measurement.privateCommitBytes}
+                $measurement=Read-CompleteSample $app $(if ($isEdgeRun) {'msedge.exe'} else {'msedgewebview2.exe'}) $isEdgeRun $hwnd $base $token
+                $row=[pscustomobject][ordered]@{browser=$role;pair=$pair;position=[Array]::IndexOf($order,$role)+1;sample=$sample;rootPid=$app.Id;processCount=$measurement.processCount;privateWorkingSetBytes=$measurement.privateWorkingSetBytes;privateCommitBytes=$measurement.privateCommitBytes;rejectedCensusAttempts=$measurement.rejectedCensusAttempts}
                 $rows.Add($row);$proof.Add([ordered]@{row=$row;processes=$measurement.processes})
                 if ($sample -lt 3) { Start-Sleep -Seconds 1 }
             }
@@ -272,7 +298,7 @@ $report=[ordered]@{
     liteRustVersion=$liteVersion;liteRustSha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $lite).Hash.ToLowerInvariant()
     edgeVersion=(Get-Item -LiteralPath $edge).VersionInfo.ProductVersion;edgeSha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $edge).Hash.ToLowerInvariant()
     webView2Runtime=$runtimeVersion;pageSha256=$fixtureSha;workload='One visible local article, 100 rows, fresh ordinary profiles, maximized foreground window; private mode/VPN off. Page loads only loopback assets; no external pages intentionally opened. Product background services and GPU policy retain normal defaults.'
-    sampling='4 counterbalanced pairs; 6 seconds settled after readiness; 3 complete foreground process-tree samples per launch spaced >=1s. Private resident working set excludes shared pages. Private commit is not resident RAM.'
+    sampling='4 counterbalanced pairs; 6 seconds settled after readiness; 3 complete foreground process-tree samples per launch spaced >=1s. Changed process censuses are discarded, at most 3 reacquisitions per sample, with unchanged page and foreground proof; rejections are counted. Private resident working set excludes shared pages. Private commit is not resident RAM.'
     samples=$proof
 }
 $rows | Export-Csv -LiteralPath (Join-Path $out 'edge-memory.csv') -NoTypeInformation

@@ -140,7 +140,8 @@ jobs:
               foreach ($sample in $group) {
                 $row = $sample.row
                 $details = @($sample.processes)
-                if ($details.Count -ne $row.processCount -or
+                if ($row.rejectedCensusAttempts -lt 0 -or $row.rejectedCensusAttempts -gt 3 -or
+                    $details.Count -ne $row.processCount -or
                     @($details.pid | Select-Object -Unique).Count -ne $details.Count -or
                     ($details | Measure-Object -Property privateWorkingSetBytes -Sum).Sum -ne $row.privateWorkingSetBytes -or
                     ($details | Measure-Object -Property privateCommitBytes -Sum).Sum -ne $row.privateCommitBytes -or

@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot "benchmark-edge-memory.ps1"),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw "$errors"}
-$defs=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Get-Inventory','Get-TreeKey','Read-Sample','Read-SharedText')},$true))
+$defs=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Get-Inventory','Get-TreeKey','Read-Sample','Read-SharedText','Read-CompleteSample')},$true))
 foreach($d in $defs){. ([scriptblock]::Create($d.Extent.Text))}
 $proc=[Diagnostics.Process]::GetCurrentProcess()
 $mode='healthy'; $global:n=0
@@ -45,3 +45,33 @@ try {
  if ((Read-SharedText $logPath) -cne $expected) { throw 'Live shared startup log differs' }
 } finally { $writer.Dispose() }
 "PASS: read-only startup log remains readable while its writer is open"
+
+# The sampling policy retries only an invalid census, with readiness validated
+# each time. All other counter failures and any foreground loss remain fatal.
+$global:retryCalls=0; $global:readinessCalls=0
+$retryMode='transient'
+function Test-Window($App,$IsEdgeRun,$Hwnd) {
+    $global:readinessCalls++
+    return !($retryMode -eq 'lost' -and $global:readinessCalls -gt 1)
+}
+function Read-Probe($Base,$Token) { return @{visible=$true} }
+function Test-Visible($Probe) { return $Probe.visible }
+function Read-Sample($App,$Engine) {
+    $global:retryCalls++
+    if ($retryMode -eq 'missing') { throw 'Counter coverage 2/3; refusing partial result.' }
+    if ($retryMode -in @('persistent','lost') -or ($retryMode -eq 'transient' -and $global:retryCalls -le 2)) {
+        throw 'Process inventory changed inside a sample.'
+    }
+    return [ordered]@{processCount=3;privateWorkingSetBytes=369;privateCommitBytes=1368}
+}
+function Start-Sleep([int]$Milliseconds) {}
+$accepted=Read-CompleteSample $proc 'msedgewebview2.exe' $false ([IntPtr]::Zero) 'loopback' 'fixture'
+if ($accepted.rejectedCensusAttempts -ne 2 -or $global:retryCalls -ne 3 -or $global:readinessCalls -ne 6 -or
+    $accepted.privateWorkingSetBytes -ne 369) { throw 'Transient census retry did not return the single complete sample' }
+foreach($scenario in @(@('persistent',4),@('missing',1),@('lost',1))) {
+    $retryMode=$scenario[0]; $global:retryCalls=0; $global:readinessCalls=0; $failed=$false
+    try { [void](Read-CompleteSample $proc 'msedgewebview2.exe' $false ([IntPtr]::Zero) 'loopback' 'fixture') }
+    catch { $failed=$true; Write-Host "Rejected $($scenario[0]): $_" }
+    if (!$failed -or $global:retryCalls -ne $scenario[1]) { throw "Unexpected retry result for $($scenario[0])" }
+}
+"PASS: bounded census reacquisition, persistent churn/other missing counter/foreground loss fail closed"
