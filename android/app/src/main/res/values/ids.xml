@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="address" type="id"/><item name="go" type="id"/>
+    <item name="back" type="id"/><item name="forward" type="id"/>
+    <item name="reload" type="id"/><item name="tabs" type="id"/>
+    <item name="bookmark" type="id"/><item name="menu" type="id"/>
+    <item name="webview" type="id"/><item name="connection_status" type="id"/>
+    <item name="storage_notice" type="id"/>
+    <item name="direct_notice" type="id"/><item name="home" type="id"/>
+    <item name="open_history" type="id"/><item name="open_bookmarks" type="id"/>
+</resources>

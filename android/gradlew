@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Text-only launcher for a pinned Gradle distribution (Linux). The digest
+# is from https://gradle.org/release-checksums/#gradle-8-11-1.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+version=8.11.1
+digest=f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6
+cache="${GRADLE_USER_HOME:-$HOME/.gradle}/literust-distributions"
+mkdir -p "$cache"
+zip="$cache/gradle-$version-bin.zip"
+# Do not execute an existing, mutable unpacked installation on a cache hit.
+# Verify the archive and extract it into a new private directory on each run.
+if [[ ! -f "$zip" ]]; then
+    temp=$(mktemp "$cache/.gradle-download.XXXXXXXX")
+    curl --fail --show-error --silent --location --retry 3 --proto '=https' --proto-redir '=https' \
+        "https://services.gradle.org/distributions/gradle-$version-bin.zip" -o "$temp"
+    printf '%s  %s\n' "$digest" "$temp" | sha256sum --check --status
+    mv "$temp" "$zip"
+fi
+printf '%s  %s\n' "$digest" "$zip" | sha256sum --check --status
+stage=$(mktemp -d "${TMPDIR:-/tmp}/literust-gradle.XXXXXXXX")
+# stage is a newly created scratch directory containing only this verified dist.
+trap 'rm -rf -- "$stage"' EXIT
+unzip -q "$zip" -d "$stage"
+"$stage/gradle-$version/bin/gradle" --no-daemon --project-dir "$here" "$@"

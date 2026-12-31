@@ -2,6 +2,8 @@
 
 [Русский](README.md)
 
+**Android:** this separate branch contains the first test port ([scope and acceptance notes](docs/ANDROID-ALPHA.ru.md)). It is not a stable Windows release.
+
 LiteRust is a Windows browser built with Rust, Tao, Wry and Microsoft WebView2. Separate profiles keep work and personal browsing apart. Workspaces within a profile share site logins.
 
 ![LiteRust on Windows](docs/assets/alpha7/home.png)

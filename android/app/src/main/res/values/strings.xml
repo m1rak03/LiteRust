@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiteRust</string>
+    <string name="address_hint">Адрес или поиск</string>
+    <string name="go_label">Перейти</string>
+    <string name="back_label">Назад</string>
+    <string name="forward_label">Вперёд</string>
+    <string name="reload_label">Обновить страницу</string>
+    <string name="tabs_label">Вкладки (%1$d)</string>
+    <string name="bookmark_add">Добавить в закладки</string>
+    <string name="bookmark_remove">Убрать из закладок</string>
+    <string name="menu_label">Меню браузера</string>
+    <string name="direct_notice">Сеть устройства · встроенного VPN LiteRust в этой сборке нет</string>
+    <string name="new_tab">Новая вкладка</string>
+    <string name="close_tab">Закрыть вкладку</string>
+    <string name="home_title">LiteRust</string>
+    <string name="home_description">Введите адрес сайта или поисковый запрос вверху.</string>
+    <string name="restore_note">Сохраняются адреса вкладок. Несохранённые формы и переходы «Назад» не восстанавливаются после смены вкладки или перезапуска.</string>
+    <string name="tab_limit">Не удалось открыть новую вкладку. Проверьте число вкладок и свободное место.</string>
+    <string name="history_label">История</string>
+    <string name="bookmarks_label">Закладки</string>
+    <string name="empty_list">Пока пусто</string>
+    <string name="cancel">Отмена</string>
+    <string name="loading">Загрузка…</string>
+    <string name="https_status">HTTPS</string>
+    <string name="http_status">HTTP · без шифрования</string>
+    <string name="blocked_address">Адрес не открыт. Используйте веб-адрес без встроенных паролей или обычный поисковый запрос.</string>
+    <string name="blocked_link">Этот переход не разрешён.</string>
+    <string name="page_error">Не удалось открыть страницу. Проверьте соединение и повторите попытку.</string>
+    <string name="ssl_error">Сертификат сайта не прошёл проверку. Соединение отменено.</string>
+    <string name="renderer_error">Системный WebView остановился. Нажмите «Обновить страницу» для повторной загрузки.</string>
+    <string name="core_error">Компонент LiteRust недоступен. Обновите Android System WebView и установите APK для поддерживаемой архитектуры.</string>
+    <string name="recovery_notice">Исходный профиль не изменён. Открыта отдельная сессия восстановления.</string>
+    <string name="storage_unavailable">Сохранение недоступно. Ранее сохранённые данные не перезаписываются.</string>
+    <string name="save_error">Изменение не сохранено. Проверьте свободное место.</string>
+    <string name="bookmarked">Страница добавлена в закладки.</string>
+    <string name="unbookmarked">Страница убрана из закладок.</string>
+    <string name="page_region">Страница</string>
+</resources>
