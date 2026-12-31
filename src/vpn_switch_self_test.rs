@@ -40,6 +40,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     let direct = port("LITERUST_VPN_TEST_DIRECT")?;
     let mut current = Some(Tunnel::start(&old)?);
     let mut relay = Relay::new(current.as_ref().ok_or("missing engine")?.backend()?)?;
+    // Actual Xray and relay must pass the HTTPS CONNECT to fixture A. It
+    // deliberately refuses; the probe cannot report success or bypass it.
+    if vpn::probe(relay.port()).is_ok() {
+        return Err("VPN probe falsely confirmed fixture A".into());
+    }
     let mut events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_visible(false)
@@ -73,14 +78,14 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
   let js=match (stage,title.as_str()){
    (0,"A")=>"document.querySelector('input').value='draft-kept';window.originalDocument=true;document.title='TEST:ARMED'".into(),
    (1,"ARMED")=>{if switch_browser_route(&vault,&next,&mut relay,&mut current).is_err(){failed=true;*flow=ControlFlow::Exit;return;}check("/fixture-after-switch","SWITCHED")},
-   (2,"SWITCHED")=>{if switch_browser_route(&failed_path,&old,&mut relay,&mut current).is_ok()||!literust_browser::vpn_platform::load(&vault).is_ok_and(|v|v.selected==1){failed=true;*flow=ControlFlow::Exit;return;}check("/fixture-after-failed-save","PRESERVED")},
-   (3,"PRESERVED")=>{drop(current.take());"(async()=>{try{await fetch('/fixture-stopped',{cache:'no-store'});document.title='TEST:FAIL'}catch{document.title='TEST:BLOCKED'}})()".into()},
+   (2,"SWITCHED")=>{if vpn::probe(relay.port()).is_ok()||!switch_browser_route(&failed_path,&old,&mut relay,&mut current).is_err_and(|e| literust_browser::vpn_platform::switch_failure_message(&e) == "Не удалось сохранить защищённые настройки VPN. Маршрут не изменён.")||!literust_browser::vpn_platform::load(&vault).is_ok_and(|v|v.selected==1){failed=true;*flow=ControlFlow::Exit;return;}check("/fixture-after-failed-save","PRESERVED")},
+   (3,"PRESERVED")=>{drop(current.take());if vpn::probe(relay.port()).is_ok(){failed=true;*flow=ControlFlow::Exit;return;}"(async()=>{try{await fetch('/fixture-stopped',{cache:'no-store'});document.title='TEST:FAIL'}catch{document.title='TEST:BLOCKED'}})()".into()},
    (4,"BLOCKED")=>{stage=5;*flow=ControlFlow::Exit;return;},_=>return,
   };stage+=1;if view.evaluate_script(&js).is_err(){failed=true;*flow=ControlFlow::Exit;}
  });
     if failed || stage != 5 {
         return Err("native browser-only route acceptance failed".into());
     }
-    fs::write(root.join("result.txt"),format!("PASS pid={}: original WebView2 document and unsaved input retained; switched to B; failed save retained B; stopped engine blocked\n",std::process::id()))?;
+    fs::write(root.join("result.txt"),format!("PASS pid={}: original WebView2 document and unsaved input retained; switched to B; failed save retained B; stopped engine blocked; HTTPS probe did not confirm refused/stopped routes\n",std::process::id()))?;
     Ok(())
 }

@@ -224,10 +224,28 @@ pub fn switch_browser_route(
     if !candidate.alive() {
         return Err(fail("Новый движок VPN остановился"));
     }
-    save(root, next)?;
+    save(root, next).map_err(|_| fail("Не удалось сохранить защищённые настройки VPN"))?;
     relay.replace(Some(backend));
     *current = Some(candidate);
     Ok(())
+}
+
+/// Present only known, fixed categories. Raw engine/OS errors may contain
+/// private paths or credentials and must never be shown in the hub.
+pub fn switch_failure_message(error: &io::Error) -> &'static str {
+    match error.to_string().as_str() {
+        "Рядом с браузером нет xray.exe. Распакуйте полный комплект LiteRust" =>
+            "Не найден xray.exe. Установите полный комплект LiteRust. Маршрут не изменён.",
+        "Не удалось запустить движок VPN" =>
+            "Не удалось запустить xray.exe. Маршрут не изменён.",
+        "Движок VPN отклонил ключ или не смог запуститься" =>
+            "Движок не принял конфигурацию или завершился. Проверьте параметры ключа. Маршрут не изменён.",
+        "Движок VPN не открыл локальный порт за 5 секунд" =>
+            "VPN не открыл локальный порт за 5 секунд. Маршрут не изменён.",
+        "Не удалось сохранить защищённые настройки VPN" =>
+            "Не удалось сохранить защищённые настройки VPN. Маршрут не изменён.",
+        _ => "Не удалось применить новый VPN-сервер. Маршрут не изменён.",
+    }
 }
 
 /// Exclusive binding prevents another listener from sharing the address pinned by WebView2.

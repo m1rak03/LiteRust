@@ -49,7 +49,9 @@ struct ToolbarState<'a> {
     vpn_running: bool,
     vpn_nodes: Vec<&'a str>,
     vpn_details: Vec<String>,
-    vpn_probe: &'a str,
+    vpn_probe: String,
+    vpn_import_error: String,
+    vpn_apply_error: String,
     vpn_probing: bool,
     vpn_selected: usize,
     vpn_importing: bool,
@@ -334,7 +336,15 @@ impl Browser {
                 .map(|n| n.name.as_str())
                 .collect(),
             vpn_details: self.vpn_vault.nodes.iter().map(vpn::description).collect(),
-            vpn_probe: &self.vpn_probe,
+            vpn_probe: literust_browser::i18n::template(&self.vpn_probe, self.ui_language),
+            vpn_import_error: literust_browser::i18n::template(
+                self.vpn_import_error,
+                self.ui_language,
+            ),
+            vpn_apply_error: literust_browser::i18n::template(
+                self.vpn_apply_error,
+                self.ui_language,
+            ),
             vpn_probing: self.vpn_probing,
             vpn_selected: self.vpn_vault.selected,
             vpn_importing: self.vpn_importing,
@@ -597,6 +607,16 @@ impl Browser {
         } else {
             self.notice_localized("Достигнут лимит 24 вкладок.");
         }
+    }
+
+    pub(super) fn vpn_import_failed(&mut self, message: &'static str) {
+        self.vpn_import_error = message;
+        self.notice_localized(message);
+    }
+
+    pub(super) fn vpn_apply_failed(&mut self, message: &'static str) {
+        self.vpn_apply_error = message;
+        self.notice_localized(message);
     }
 
     pub(super) fn notice_localized(&self, message: &str) {

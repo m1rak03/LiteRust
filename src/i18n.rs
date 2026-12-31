@@ -68,6 +68,23 @@ mod tests {
     }
 
     #[test]
+    fn vpn_diagnostics_are_localized_without_confusing_key_and_connectivity() {
+        for (source, expected) in [
+            ("HTTPS через VPN подтверждён: 42 мс", "HTTPS through the VPN verified: 42 ms"),
+            ("VPN остановился", "VPN stopped"),
+            ("Некорректный UUID в ключе. Скопируйте полный ключ из приложения провайдера.",
+             "The key contains an invalid UUID. Copy the full key from your provider's app."),
+            ("Не удалось сохранить защищённые настройки VPN. Маршрут не изменён.",
+             "Could not save protected VPN settings. The route is unchanged."),
+            ("Сайт проверки ответил, но не вернул HTTP 204. Соединение не подтверждено.",
+             "The check site responded but did not return HTTP 204. Connectivity is not confirmed."),
+        ] {
+            assert_eq!(template(source, Language::En), expected);
+            assert_eq!(template(source, Language::Ru), source);
+        }
+    }
+
+    #[test]
     fn english_notices_and_download_search_are_independent() {
         for (source, expected) in [
             (

@@ -191,26 +191,36 @@ pub(super) fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                 browser.notice_localized("WebView2 не смог сохранить PDF.");
             }
         }
-        AppEvent::VpnProbed(result) => {
+        AppEvent::VpnProbed { worker_id, result } => {
+            if browser.vpn_worker_id != Some(worker_id) || !browser.vpn_probing {
+                return;
+            }
+            browser.vpn_worker_id = None;
             browser.vpn_probing = false;
-            browser.vpn_probe = if !browser.vpn_running {
+            browser.vpn_probe = if !browser.vpn_running
+                || (browser.vpn_vault.system_scope && !browser.system_vpn_running())
+            {
                 "VPN остановился".into()
             } else {
                 match result {
-                    Ok(ms) => format!("HTTPS через VPN: {ms} мс"),
+                    Ok(ms) => format!("HTTPS через VPN подтверждён: {ms} мс"),
                     Err(message) => message.into(),
                 }
             };
             browser.sync_toolbar();
         }
-        AppEvent::VpnImported(result) => {
+        AppEvent::VpnImported { worker_id, result } => {
+            if browser.vpn_worker_id != Some(worker_id) || !browser.vpn_importing {
+                return;
+            }
+            browser.vpn_worker_id = None;
             browser.vpn_importing = false;
             match result {
                 Ok(nodes) => {
                     let active = browser.vpn_vault.enabled;
                     let next = if active {
                         if !browser.vpn_running || browser.private_mode {
-                            browser.notice_localized("Импорт недоступен в этом режиме VPN");
+                            browser.vpn_import_failed("Импорт недоступен в этом режиме VPN");
                             browser.sync_toolbar();
                             return;
                         }
@@ -220,7 +230,7 @@ pub(super) fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                         ) {
                             Ok(next) => next,
                             Err(message) => {
-                                browser.notice_localized(message);
+                                browser.vpn_import_failed(message);
                                 browser.sync_toolbar();
                                 return;
                             }
@@ -240,7 +250,7 @@ pub(super) fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                         .is_err()
                     {
                         browser.vpn_vault = previous;
-                        browser.notice_localized("Не удалось сохранить VPN-ключи");
+                        browser.vpn_import_failed("Не удалось сохранить VPN-ключи");
                     } else if active {
                         browser.notice_localized("Список VPN обновлён. Выберите сервер для переключения без перезапуска.");
                     } else {
@@ -249,10 +259,10 @@ pub(super) fn dispatch_browser_event(browser: &mut Browser, event: AppEvent) {
                     #[cfg(not(windows))]
                     {
                         browser.vpn_vault = previous;
-                        browser.notice_localized("VPN-хаб доступен в Windows-сборке");
+                        browser.vpn_import_failed("VPN-хаб доступен в Windows-сборке");
                     }
                 }
-                Err(message) => browser.notice_localized(message),
+                Err(message) => browser.vpn_import_failed(message),
             }
             browser.sync_toolbar();
         }

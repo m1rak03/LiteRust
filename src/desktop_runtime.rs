@@ -275,6 +275,7 @@ pub(super) fn run_browser(
                 note_diagnostic(diagnostics::Event::ProxyStopped);
                 for browser in &mut windows {
                     browser.vpn_running = false;
+                    browser.vpn_probe.clear();
                     browser.notice_localized("VPN остановился. Прямое соединение не включается. Откройте VPN-хаб.");
                 }
                 refresh = true;
@@ -402,17 +403,22 @@ pub(super) fn run_browser(
             if let Some(next) = windows[index].vpn_hot_request.take() {
                 let result = vpn_relay.as_mut().ok_or_else(|| std::io::Error::other("Не найден локальный маршрут VPN")).and_then(|relay|
                     literust_browser::vpn_platform::switch_browser_route(&profile_root(), &next, relay, &mut vpn_tunnel));
-                if result.is_ok() {
-                    windows[index].vpn_vault = std::rc::Rc::new(next);
-                    for browser in &mut windows {
-                        browser.vpn_running = true;
-                        browser.vpn_probe.clear();
-                        browser.cancel_all_suggestions();
+                match result {
+                    Ok(()) => {
+                        windows[index].vpn_vault = std::rc::Rc::new(next);
+                        for browser in &mut windows {
+                            browser.vpn_running = true;
+                            browser.vpn_probe.clear();
+                            browser.vpn_apply_error = "";
+                            browser.cancel_all_suggestions();
+                        }
+                        windows[index].notice_localized("VPN-сервер изменён без перезапуска. Доступность можно проверить в VPN-хабе.");
+                        refresh = true;
                     }
-                    windows[index].notice_localized("VPN-сервер изменён без перезапуска. Доступность можно проверить в VPN-хабе.");
-                    refresh = true;
-                } else {
-                    windows[index].notice_localized("Не удалось применить новый VPN-сервер. Маршрут не изменён.");
+                    Err(error) => {
+                        windows[index].vpn_apply_failed(literust_browser::vpn_platform::switch_failure_message(&error));
+                        windows[index].sync_toolbar();
+                    }
                 }
             }
         }
@@ -427,6 +433,8 @@ pub(super) fn run_browser(
             let profile = windows[index].data.profile.clone();
             let vpn_vault = windows[index].vpn_vault.clone();
             let vpn_importing = windows[index].vpn_importing;
+            let vpn_import_error = windows[index].vpn_import_error;
+            let vpn_apply_error = windows[index].vpn_apply_error;
             let vpn_probing = windows[index].vpn_probing;
             let vpn_probe = windows[index].vpn_probe.clone();
             home_changed = std::mem::take(&mut windows[index].shared_home_changed);
@@ -445,10 +453,13 @@ pub(super) fn run_browser(
                     browser.sync_toolbar();
                 }
                 if !std::rc::Rc::ptr_eq(&browser.vpn_vault, &vpn_vault)
-                    || (browser.vpn_importing, browser.vpn_probing, &browser.vpn_probe) != (vpn_importing, vpn_probing, &vpn_probe)
+                    || (browser.vpn_importing, browser.vpn_probing, &browser.vpn_probe, browser.vpn_import_error, browser.vpn_apply_error)
+                    != (vpn_importing, vpn_probing, &vpn_probe, vpn_import_error, vpn_apply_error)
                 {
                     browser.vpn_vault = vpn_vault.clone();
                     browser.vpn_importing = vpn_importing;
+                    browser.vpn_import_error = vpn_import_error;
+                    browser.vpn_apply_error = vpn_apply_error;
                     browser.vpn_probing = vpn_probing;
                     browser.vpn_probe.clone_from(&vpn_probe);
                     browser.sync_toolbar();
@@ -547,11 +558,18 @@ pub(super) fn run_browser(
                         browser.use_shared_profile(profile.clone());
                     }
                 }
-                // The worker events from a closed window are dropped with its controllers.
-                if closed.vpn_importing || closed.vpn_probing {
+                // Only closing the worker's originating window cancels its
+                // reply. Closing a peer must not allow a competing operation.
+                if closed.vpn_worker_id.is_some() {
                     for browser in &mut windows {
-                        browser.vpn_importing = false;
-                        browser.vpn_probing = false;
+                        if closed.vpn_importing {
+                            browser.vpn_importing = false;
+                            browser.vpn_import_error = "Импорт отменён при закрытии окна. Ключи не изменены.";
+                        }
+                        if closed.vpn_probing {
+                            browser.vpn_probing = false;
+                            browser.vpn_probe = "Проверка отменена при закрытии окна.".into();
+                        }
                         browser.sync_toolbar();
                     }
                 }

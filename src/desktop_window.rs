@@ -394,6 +394,15 @@ pub(super) fn create_browser_with_fixture_toolbar(
     browser.vpn_vault = options.vpn_vault;
     browser.vpn_port = options.vpn_port;
     browser.vpn_running = options.vpn_running;
+    // New and restored windows cannot reset an in-flight shared worker or
+    // make an old result appear to belong to a different route.
+    if let Some(peer) = sibling {
+        browser.vpn_importing = peer.vpn_importing;
+        browser.vpn_import_error = peer.vpn_import_error;
+        browser.vpn_apply_error = peer.vpn_apply_error;
+        browser.vpn_probing = peer.vpn_probing;
+        browser.vpn_probe.clone_from(&peer.vpn_probe);
+    }
     browser.system_vpn_active = options.system_vpn_active;
     browser.resize();
     startup_trace::phase(StartupPhase::InterfaceCreated);

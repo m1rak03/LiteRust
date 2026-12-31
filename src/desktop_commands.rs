@@ -650,23 +650,39 @@ impl Browser {
                 self.persist();
                 self.sync_toolbar();
             }
-            UiCommand::VpnProbe => {
-                if !self.vpn_running || self.vpn_probing {
+            UiCommand::VpnProbe { active_server } => {
+                if !self.vpn_running
+                    || !self.vpn_vault.enabled
+                    || self.vpn_probing
+                    || self.vpn_importing
+                    || (self.vpn_vault.system_scope && !self.system_vpn_running())
+                {
+                    return;
+                }
+                if active_server != self.vpn_vault.selected {
+                    self.notice_localized(
+                        "Активный сервер изменился. Обновите выбор и повторите проверку.",
+                    );
+                    self.sync_toolbar();
                     return;
                 }
                 if let Some(port) = self.vpn_port {
                     self.vpn_probing = true;
+                    let worker_id = next_vpn_worker_id();
+                    self.vpn_worker_id = Some(worker_id);
                     self.vpn_probe = "Проверяем HTTPS через VPN…".into();
                     self.sync_toolbar();
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let result = vpn::probe(port);
-                        let _ = proxy.send_event(AppEvent::VpnProbed(result));
+                        let _ = proxy.send_event(AppEvent::VpnProbed { worker_id, result });
                     });
                 }
             }
             UiCommand::VpnScope { system } => {
                 if self.private_mode
+                    || self.vpn_importing
+                    || self.vpn_probing
                     || self.vpn_vault.enabled
                     || self.vpn_vault.system_scope == system
                 {
@@ -676,8 +692,10 @@ impl Browser {
                 {
                     let mut next = self.vpn_vault.as_ref().clone();
                     next.system_scope = system;
+                    self.vpn_apply_error = "";
                     if literust_browser::vpn_platform::save(&profile_root(), &next).is_err() {
-                        self.notice_localized("Не удалось сохранить область VPN");
+                        self.vpn_apply_failed("Не удалось сохранить область VPN");
+                        self.sync_toolbar();
                         return;
                     }
                     self.vpn_vault = std::rc::Rc::new(next);
@@ -691,28 +709,37 @@ impl Browser {
                 kind,
                 active_server,
             } => {
+                if self.vpn_importing || self.vpn_probing {
+                    self.notice_localized("Дождитесь окончания текущей операции VPN.");
+                    self.sync_toolbar();
+                    return;
+                }
                 if active_server != self.vpn_vault.enabled.then_some(self.vpn_vault.selected)
                     || self.private_mode
-                    || self.vpn_importing
                     || (self.vpn_vault.enabled
                         && (self.vpn_vault.system_scope
                             || !self.vpn_running
                             || self.vpn_port.is_none()))
                 {
-                    self.notice_localized("Импорт недоступен в этом режиме VPN");
+                    self.vpn_import_failed("Импорт недоступен в этом режиме VPN");
+                    self.sync_toolbar();
                     return;
                 }
                 if value.len() > vpn::MAX_IMPORT {
-                    self.notice_localized("Размер ключей превышает 1 MiB");
+                    self.vpn_import_failed("Размер ключей превышает 1 MiB");
+                    self.sync_toolbar();
                     return;
                 }
+                self.vpn_import_error = "";
                 self.vpn_importing = true;
+                let worker_id = next_vpn_worker_id();
+                self.vpn_worker_id = Some(worker_id);
                 self.sync_toolbar();
                 let proxy = self.proxy.clone();
                 let port = self.vpn_port;
                 std::thread::spawn(move || {
                     let result = vpn::import_with_kind(&value, port, kind);
-                    let _ = proxy.send_event(AppEvent::VpnImported(result));
+                    let _ = proxy.send_event(AppEvent::VpnImported { worker_id, result });
                 });
             }
             UiCommand::VpnApply {
@@ -726,8 +753,15 @@ impl Browser {
                     );
                     return;
                 }
+                if self.vpn_probing {
+                    self.notice_localized("Дождитесь окончания проверки VPN.");
+                    self.sync_toolbar();
+                    return;
+                }
+                self.vpn_apply_error = "";
                 if enabled && selected >= self.vpn_vault.nodes.len() {
-                    self.notice_localized("Сначала импортируйте и выберите сервер");
+                    self.vpn_apply_failed("Сначала импортируйте и выберите сервер");
+                    self.sync_toolbar();
                     return;
                 }
                 if self.pages.values().any(LivePage::busy) {
@@ -737,10 +771,7 @@ impl Browser {
                 #[cfg(windows)]
                 if self.vpn_vault.enabled && enabled && !self.vpn_vault.system_scope && !system {
                     if self.vpn_vault.selected == selected && self.vpn_running {
-                        return;
-                    }
-                    if self.vpn_probing {
-                        self.notice_localized("Дождитесь окончания проверки VPN.");
+                        self.sync_toolbar();
                         return;
                     }
                     let mut candidate = (*self.vpn_vault).clone();
@@ -755,7 +786,8 @@ impl Browser {
                     next.enabled = enabled;
                     next.selected = selected;
                     if literust_browser::vpn_platform::save(&profile_root(), &next).is_err() {
-                        self.notice_localized("Не удалось сохранить защищённые настройки VPN");
+                        self.vpn_apply_failed("Не удалось сохранить защищённые настройки VPN");
+                        self.sync_toolbar();
                         return;
                     }
                     self.vpn_vault = std::rc::Rc::new(next);
